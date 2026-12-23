@@ -18,7 +18,46 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Pure-Kotlin dispatch planner for AUTO mode:
+ * - Phone mode: sorts strictly by measured latency (lowest wins).
+ * - Car mode: prioritizes LAN > REMOTE > BLE > AP so the head unit uses fast ~100-300ms HTTP
+ *   and avoids holding the ESP32's single BLE connection slot.
+ *   If BLE finishes its passive scan first while LAN/REMOTE are still probing, waits up to
+ *   CAR_HTTP_GRACE_MS (900ms) for HTTP before falling back to BLE.
+ */
+object LinkDispatchPlanner {
+    const val CAR_HTTP_GRACE_MS = 900L
+
+    fun priorityOf(link: TransportLink, carMode: Boolean): Int {
+        if (!carMode) return 0
+        return when (link) {
+            TransportLink.LAN -> 0
+            TransportLink.REMOTE -> 1
+            TransportLink.BLE -> 2
+            TransportLink.AP -> 3
+            TransportLink.OFFLINE -> 4
+        }
+    }
+
+    fun sortReadyLinks(links: List<ProbedLink>, carMode: Boolean): List<ProbedLink> =
+        if (!carMode) {
+            links.sortedBy { it.latencyMs }
+        } else {
+            links.sortedWith(compareBy<ProbedLink>({ priorityOf(it.link, true) }, { it.latencyMs }))
+        }
+
+    fun shouldWaitForHttpGrace(
+        winner: ProbedLink,
+        carMode: Boolean,
+        pendingLinks: Set<TransportLink>
+    ): Boolean = carMode &&
+        winner.link == TransportLink.BLE &&
+        (TransportLink.LAN in pendingLinks || TransportLink.REMOTE in pendingLinks)
+}
 
 enum class LinkProbeState {
     READY,
@@ -66,20 +105,35 @@ class LinkProbeManager(
         val profileId: String,
         val fingerprint: String,
         val job: Job,
+        expectedLinks: Set<TransportLink>,
         val lock: Any = Any(),
         val completed: MutableMap<TransportLink, ProbedLink> = HashMap(),
-        val waiters: MutableList<Pair<Set<TransportLink>, CompletableDeferred<ProbedLink?>>> = ArrayList(),
+        val pending: MutableSet<TransportLink> = HashSet(expectedLinks),
+        val waiters: MutableList<RaceWaiter> = ArrayList(),
         var finished: Boolean = false
     ) {
+        data class RaceWaiter(
+            val excluded: Set<TransportLink>,
+            val allowedTargets: Set<TransportLink>?,
+            val allowRemote: Boolean,
+            val carMode: Boolean,
+            val deferred: CompletableDeferred<ProbedLink?>
+        )
+
         fun record(probe: ProbedLink) {
             synchronized(lock) {
+                pending.remove(probe.link)
                 completed[probe.link] = probe
                 if (probe.state == LinkProbeState.READY) {
                     val it = waiters.iterator()
                     while (it.hasNext()) {
-                        val (excluded, def) = it.next()
-                        if (probe.link !in excluded && !def.isCompleted) {
-                            def.complete(probe)
+                        val w = it.next()
+                        if (probe.link !in w.excluded &&
+                            (w.allowRemote || probe.link != TransportLink.REMOTE) &&
+                            (w.allowedTargets == null || probe.link in w.allowedTargets) &&
+                            !w.deferred.isCompleted
+                        ) {
+                            w.deferred.complete(probe)
                             it.remove()
                         }
                     }
@@ -90,32 +144,57 @@ class LinkProbeManager(
         fun completeAll() {
             synchronized(lock) {
                 finished = true
-                for ((_, def) in waiters) {
-                    if (!def.isCompleted) def.complete(null)
+                pending.clear()
+                for (w in waiters) {
+                    if (!w.deferred.isCompleted) w.deferred.complete(null)
                 }
                 waiters.clear()
             }
         }
 
+        fun pendingLinks(excluded: Set<TransportLink>, allowRemote: Boolean): Set<TransportLink> =
+            synchronized(lock) {
+                pending.filterTo(HashSet()) {
+                    it !in excluded && (allowRemote || it != TransportLink.REMOTE)
+                }
+            }
+
+        fun bestReady(
+            excluded: Set<TransportLink>,
+            allowRemote: Boolean,
+            carMode: Boolean,
+            allowedTargets: Set<TransportLink>? = null
+        ): ProbedLink? = synchronized(lock) {
+            val candidates = completed.values.filter {
+                it.state == LinkProbeState.READY &&
+                    it.link !in excluded &&
+                    (allowRemote || it.link != TransportLink.REMOTE) &&
+                    (allowedTargets == null || it.link in allowedTargets)
+            }
+            LinkDispatchPlanner.sortReadyLinks(candidates, carMode).firstOrNull()
+        }
+
         fun registerWaiter(
             excluded: Set<TransportLink>,
-            allowRemote: Boolean
+            allowRemote: Boolean,
+            carMode: Boolean = false,
+            allowedTargets: Set<TransportLink>? = null
         ): CompletableDeferred<ProbedLink?> {
             val def = CompletableDeferred<ProbedLink?>()
             synchronized(lock) {
-                val existing = completed.values
-                    .filter {
-                        it.state == LinkProbeState.READY &&
-                            it.link !in excluded &&
-                            (allowRemote || it.link != TransportLink.REMOTE)
-                    }
-                    .minByOrNull { it.latencyMs }
-                if (existing != null) {
-                    def.complete(existing)
-                } else if (finished) {
+                val existing = completed.values.filter {
+                    it.state == LinkProbeState.READY &&
+                        it.link !in excluded &&
+                        (allowRemote || it.link != TransportLink.REMOTE) &&
+                        (allowedTargets == null || it.link in allowedTargets)
+                }
+                val best = LinkDispatchPlanner.sortReadyLinks(existing, carMode).firstOrNull()
+                if (best != null) {
+                    def.complete(best)
+                } else if (finished || (allowedTargets != null && allowedTargets.none { it in pending })) {
                     def.complete(null)
                 } else {
-                    waiters.add(excluded to def)
+                    waiters.add(RaceWaiter(excluded, allowedTargets, allowRemote, carMode, def))
                 }
             }
             return def
@@ -168,7 +247,11 @@ class LinkProbeManager(
         else -> NET_TTL_MS
     }
 
-    fun getFreshReadyLinks(profile: GateDeviceProfile, allowRemote: Boolean): List<ProbedLink> {
+    fun getFreshReadyLinks(
+        profile: GateDeviceProfile,
+        allowRemote: Boolean,
+        carMode: Boolean = false
+    ): List<ProbedLink> {
         val fp = softAp.networkFingerprint()
         val now = System.currentTimeMillis()
         synchronized(cacheLock) {
@@ -179,13 +262,12 @@ class LinkProbeManager(
                 return emptyList()
             }
             val map = results[profile.id] ?: return emptyList()
-            return map.values
-                .filter { p ->
-                    p.state == LinkProbeState.READY &&
-                        (allowRemote || p.link != TransportLink.REMOTE) &&
-                        (now - p.timestampMs) <= ttlFor(p.link)
-                }
-                .sortedBy { it.latencyMs }
+            val fresh = map.values.filter { p ->
+                p.state == LinkProbeState.READY &&
+                    (allowRemote || p.link != TransportLink.REMOTE) &&
+                    (now - p.timestampMs) <= ttlFor(p.link)
+            }
+            return LinkDispatchPlanner.sortReadyLinks(fresh, carMode)
         }
     }
 
@@ -207,14 +289,51 @@ class LinkProbeManager(
     suspend fun awaitNextReadyLink(
         profile: GateDeviceProfile,
         allowRemote: Boolean,
-        excluded: Set<TransportLink>
+        excluded: Set<TransportLink>,
+        carMode: Boolean = false
     ): ProbedLink? {
         val race = getOrStartRace(profile, allowRemote)
         val filteredExcluded = if (allowRemote) excluded else (excluded + TransportLink.REMOTE)
-        val waiter = race.registerWaiter(filteredExcluded, allowRemote)
-        val hit = waiter.await()
-        if (hit != null && (!allowRemote && hit.link == TransportLink.REMOTE)) return null
-        return hit
+        val first = race.registerWaiter(filteredExcluded, allowRemote, carMode).await() ?: return null
+        if (!allowRemote && first.link == TransportLink.REMOTE) return null
+
+        val pendingNow = race.pendingLinks(filteredExcluded, allowRemote)
+        if (!LinkDispatchPlanner.shouldWaitForHttpGrace(first, carMode, pendingNow)) {
+            return first
+        }
+
+        // Car-mode grace window: BLE passive scan won first, give LAN/REMOTE up to 900ms
+        // so car head unit uses fast HTTP and avoids occupying the ESP32's single BLE slot.
+        val deadlineMs = System.currentTimeMillis() + LinkDispatchPlanner.CAR_HTTP_GRACE_MS
+        val httpTargets = buildSet {
+            add(TransportLink.LAN)
+            if (allowRemote) add(TransportLink.REMOTE)
+        }
+        val lanHit = race.bestReady(filteredExcluded, allowRemote, carMode = true, allowedTargets = setOf(TransportLink.LAN))
+        if (lanHit != null) return lanHit
+
+        while (true) {
+            val rem = deadlineMs - System.currentTimeMillis()
+            if (rem <= 0L) break
+            val curPending = race.pendingLinks(filteredExcluded, allowRemote)
+            val lanStillPending = TransportLink.LAN in curPending
+            val remoteStillPending = allowRemote && (TransportLink.REMOTE in curPending)
+            val remoteReady = race.bestReady(filteredExcluded, allowRemote, carMode = true, allowedTargets = setOf(TransportLink.REMOTE))
+            if (remoteReady != null && !lanStillPending) {
+                return remoteReady
+            }
+            if (!lanStillPending && !remoteStillPending) {
+                break
+            }
+            val targetSet = if (remoteReady != null) setOf(TransportLink.LAN) else httpTargets
+            val waiter = race.registerWaiter(filteredExcluded, allowRemote, carMode = true, allowedTargets = targetSet)
+            val hit = withTimeoutOrNull(rem) { waiter.await() } ?: break
+            if (hit.link == TransportLink.LAN) return hit
+            if (hit.link == TransportLink.REMOTE && TransportLink.LAN !in race.pendingLinks(filteredExcluded, allowRemote)) {
+                return hit
+            }
+        }
+        return race.bestReady(filteredExcluded, allowRemote, carMode = true, allowedTargets = httpTargets) ?: first
     }
 
     private suspend fun getOrStartRace(profile: GateDeviceProfile, allowRemote: Boolean): ActiveRace {
@@ -250,7 +369,12 @@ class LinkProbeManager(
                     activeRaces.remove(key, holder)
                 }
             }
-            holder = ActiveRace(key, profile.id, fp, job)
+            val expected = buildSet {
+                add(TransportLink.BLE)
+                add(TransportLink.LAN)
+                if (allowRemote) add(TransportLink.REMOTE)
+            }
+            holder = ActiveRace(key, profile.id, fp, job, expectedLinks = expected)
             activeRaces[key] = holder
             holder
         }

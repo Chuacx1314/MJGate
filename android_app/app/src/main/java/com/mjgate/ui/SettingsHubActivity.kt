@@ -19,6 +19,8 @@ import com.mjgate.databinding.ActivitySettingsHubBinding
 import com.mjgate.model.GateDeviceProfile
 import com.mjgate.model.KeyRole
 import com.mjgate.model.TransportMode
+import com.mjgate.service.CarKeepAliveJobService
+import com.mjgate.service.FytKeepAliveController
 import com.mjgate.service.ProximityService
 import com.mjgate.transport.GeoMath
 import com.mjgate.update.AppReleaseInfo
@@ -101,6 +103,15 @@ class SettingsHubActivity : AppCompatActivity() {
         binding.swCarMode.setOnCheckedChangeListener { _, checked ->
             if (suppressCarSwitch) return@setOnCheckedChangeListener
             app.prefs.carModeEnabled = checked
+            FytKeepAliveController.sync(this, app.prefs)
+            app.router.ble.setWarmReuseEnabled(checked && app.prefs.carBleWarmReuse)
+            if (checked && app.prefs.floatingOverlayMode != AppPreferences.OVERLAY_OFF) {
+                CarKeepAliveJobService.schedule(this)
+            } else {
+                CarKeepAliveJobService.cancel(this)
+                ProximityService.cancelWatchdogAlarm(this)
+            }
+            ProximityService.refreshIfActive(this)
             UiHelpers.hapticConfirm(binding.swCarMode)
             val target = if (checked) CarDashboardActivity::class.java else MainActivity::class.java
             startActivity(

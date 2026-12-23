@@ -32,6 +32,8 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
     <!-- Optional hardware features so older car head units without BLE/Camera can install -->
@@ -39,6 +41,16 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-feature android:name="android.hardware.wifi" android:required="false" />
+    <uses-feature android:name="android.software.live_wallpaper" android:required="false" />
+
+    <queries>
+        <package android:name="com.syu.ms" />
+        <package android:name="com.syu.settings" />
+        <package android:name="com.syu.carsettings" />
+        <package android:name="com.tw.carsettings" />
+        <package android:name="com.ts.settings" />
+        <package android:name="com.ts.MainUI" />
+    </queries>
 
     <application
         android:name=".MJGateApp"
@@ -139,10 +151,31 @@
         <service
             android:name=".service.ProximityService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="specialUse|connectedDevice|location">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="car_floating_gate_control" />
+        </service>
+
+        <service
+            android:name=".service.CarKeepAliveJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- Disabled by default; dynamically enabled ONLY when carModeEnabled && com.syu.ms is installed -->
+        <service
+            android:name=".service.CarKeepAliveWallpaperService"
+            android:enabled="false"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/car_keepalive_wallpaper" />
         </service>
 
         <receiver
@@ -165,9 +198,15 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
                 <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
                 <action android:name="com.fyt.boot.ACCON" />
+                <action android:name="com.fyt.boot.ACCOFF" />
+                <action android:name="com.glsx.boot.ACCON" />
+                <action android:name="com.glsx.boot.ACCOFF" />
+                <action android:name="android.intent.action.ACTION_MT_COMMAND_SLEEP_IN" />
+                <action android:name="android.intent.action.ACTION_MT_COMMAND_SLEEP_OUT" />
                 <action android:name="com.unisound.intent.action.ACC_ON" />
             </intent-filter>
         </receiver>

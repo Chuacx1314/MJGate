@@ -26,6 +26,7 @@ import com.mjgate.model.RelayChannelConfig
 import com.mjgate.model.RelayMode
 import com.mjgate.model.TransportLink
 import com.mjgate.model.TransportMode
+import com.mjgate.service.RfScanCoordinator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -162,7 +163,10 @@ class TransportRouter(context: Context) {
         RbacGuard.requireAdmin(profile.role, cmd)
 
         val mode = modeOverride ?: prefs.transportMode
+        val carMode = prefs.carModeEnabled
         val mutating = isMutatingCommand(cmd)
+        // Briefly pause background BLE/Wi-Fi scans so 6.0.1 single-chip 2.4GHz gives TX priority.
+        RfScanCoordinator.pauseBackgroundScans(RfScanCoordinator.DEFAULT_COMMAND_PAUSE_MS)
         val payloadJson = JSONObject().apply {
             put("cmd", cmd)
             if (args != null) put("args", args)
@@ -197,6 +201,7 @@ class TransportRouter(context: Context) {
                 var sentNonce = ByteArray(12)
                 val ex = ble.exchangeEncryptedDetailed(
                     targetDeviceId = profile.deviceId,
+                    allowWarmReuse = carMode && prefs.carBleWarmReuse,
                     onBeforeSend = { frameSent = true }
                 ) { nonce ->
                     sentNonce = nonce
@@ -428,16 +433,16 @@ class TransportRouter(context: Context) {
 
                 val tried = HashSet<TransportLink>()
 
-                // 1. Instant dispatch using fresh READY links sorted by measured latency
-                val cachedReady = probeManager.getFreshReadyLinks(profile, allowRemote)
+                // 1. Instant dispatch using fresh READY links (latency on phone; LAN>REMOTE>BLE on car)
+                val cachedReady = probeManager.getFreshReadyLinks(profile, allowRemote, carMode = carMode)
                 for (candidate in cachedReady) {
                     if (!tried.add(candidate.link)) continue
                     dispatchProbed(candidate)?.let { return@withContext it }
                 }
 
-                // 2. Parallel Happy-Eyeballs race: take first arriving READY link, send strictly ONCE
+                // 2. Parallel Happy-Eyeballs race (car mode adds 900ms HTTP grace when BLE wins first)
                 while (true) {
-                    val next = probeManager.awaitNextReadyLink(profile, allowRemote, tried) ?: break
+                    val next = probeManager.awaitNextReadyLink(profile, allowRemote, tried, carMode = carMode) ?: break
                     if (!tried.add(next.link)) continue
                     dispatchProbed(next)?.let { return@withContext it }
                 }

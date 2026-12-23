@@ -33,12 +33,22 @@ import com.mjgate.model.RelayDirtyChecker
 import com.mjgate.model.RelayMode
 import com.mjgate.model.ReverseSharePayload
 import com.mjgate.model.ShareToken
+import com.mjgate.model.TransportLink
 import com.mjgate.model.TransportMode
 import com.mjgate.model.ZoomMath
+import com.mjgate.receiver.BootActionDecision
+import com.mjgate.receiver.BootAutoStartPolicy
+import com.mjgate.service.CarPowerStateMachine
+import com.mjgate.service.FytKeepAlivePolicy
+import com.mjgate.service.RfScanCoordinator
+import com.mjgate.service.ScanSlot
 import com.mjgate.transport.BleTimingProfile
 import com.mjgate.transport.GeoMath
 import com.mjgate.transport.GeoZone
 import com.mjgate.transport.Go2RtcClient
+import com.mjgate.transport.LinkDispatchPlanner
+import com.mjgate.transport.LinkProbeState
+import com.mjgate.transport.ProbedLink
 import com.mjgate.transport.WifiObservation
 import com.mjgate.transport.WifiProximityMatcher
 import com.mjgate.update.AppUpdateParser
@@ -1405,5 +1415,134 @@ class ProtocolAndCryptoTest {
             keyB64 = keyB64, updateUrl = "https://nas.example.com/mj/version.json"
         )
         assertEquals("https://nas.example.com/mj/version.json", ShareToken.decode(tok.encode()).updateUrl)
+    }
+
+    @Test
+    fun v23_bootAutoStartPolicy_andFytKeepAlivePolicy() {
+        // MY_PACKAGE_REPLACED restores active overlay on both phone & car
+        assertEquals(
+            BootActionDecision.RESTORE_UPGRADE,
+            BootAutoStartPolicy.decide(BootAutoStartPolicy.ACTION_MY_PACKAGE_REPLACED, carModeEnabled = false, autoStartOnBoot = false, overlayMode = "PROXIMITY")
+        )
+        assertEquals(
+            BootActionDecision.IGNORE,
+            BootAutoStartPolicy.decide(BootAutoStartPolicy.ACTION_MY_PACKAGE_REPLACED, carModeEnabled = true, autoStartOnBoot = true, overlayMode = "OFF")
+        )
+
+        // Sleep actions notify ONLY in car mode when overlay active
+        assertEquals(
+            BootActionDecision.NOTIFY_SLEEP,
+            BootAutoStartPolicy.decide("com.fyt.boot.ACCOFF", carModeEnabled = true, autoStartOnBoot = false, overlayMode = "PROXIMITY")
+        )
+        assertEquals(
+            BootActionDecision.IGNORE,
+            BootAutoStartPolicy.decide("com.fyt.boot.ACCOFF", carModeEnabled = false, autoStartOnBoot = true, overlayMode = "PROXIMITY")
+        )
+        assertEquals(
+            BootActionDecision.NOTIFY_SLEEP,
+            BootAutoStartPolicy.decide("android.intent.action.ACTION_MT_COMMAND_SLEEP_IN", carModeEnabled = true, autoStartOnBoot = false, overlayMode = "ALWAYS")
+        )
+
+        // Boot/wake respects autoStartOnBoot
+        assertEquals(
+            BootActionDecision.RESTORE_BOOT_OR_WAKE,
+            BootAutoStartPolicy.decide("com.fyt.boot.ACCON", carModeEnabled = true, autoStartOnBoot = true, overlayMode = "PROXIMITY")
+        )
+        assertEquals(
+            BootActionDecision.IGNORE,
+            BootAutoStartPolicy.decide("com.fyt.boot.ACCON", carModeEnabled = true, autoStartOnBoot = false, overlayMode = "PROXIMITY")
+        )
+
+        // FYT wallpaper exemption strictly requires all three conditions
+        assertTrue(FytKeepAlivePolicy.shouldEnableWallpaper(carModeEnabled = true, featureEnabled = true, syuMsInstalled = true))
+        assertFalse(FytKeepAlivePolicy.shouldEnableWallpaper(carModeEnabled = false, featureEnabled = true, syuMsInstalled = true))
+        assertFalse(FytKeepAlivePolicy.shouldEnableWallpaper(carModeEnabled = true, featureEnabled = false, syuMsInstalled = true))
+        assertFalse(FytKeepAlivePolicy.shouldEnableWallpaper(carModeEnabled = true, featureEnabled = true, syuMsInstalled = false))
+    }
+
+    @Test
+    fun v23_carPowerStateMachine_fytAndFallback() {
+        val fyt = CarPowerStateMachine(isFytMode = true, readinessFallbackMs = 4_000L)
+        // Starting awake via sys.sleep=0 scans immediately with no artificial wait
+        fyt.initializeFromSysSleep("0")
+        assertFalse(fyt.isSleeping)
+        assertTrue(fyt.shouldScanNow(100L))
+
+        // ACC OFF immediately sleeps even if ARM is still awake
+        assertTrue(fyt.onAccChanged(false, 500L))
+        assertTrue(fyt.isSleeping)
+        assertFalse(fyt.shouldScanNow(600L))
+
+        // ACC ON wakes into readiness wait (<= 4s)
+        assertTrue(fyt.onAccChanged(true, 1_000L))
+        assertFalse(fyt.isSleeping)
+        assertTrue(fyt.waitingReadiness)
+        assertFalse(fyt.shouldScanNow(2_000L))
+        // Peripheral ready clears wait early
+        assertTrue(fyt.onPeripheralReady())
+        assertTrue(fyt.shouldScanNow(2_000L))
+
+        // ARM sleep also sleeps; wake auto-clears after 4s fallback deadline
+        assertTrue(fyt.onArmWakeChanged(false, 3_000L))
+        assertTrue(fyt.isSleeping)
+        assertTrue(fyt.onArmWakeChanged(true, 4_000L))
+        assertFalse(fyt.shouldScanNow(7_999L))
+        assertTrue(fyt.shouldScanNow(8_000L))
+
+        // Non-FYT fallback tracks screen on/off directly
+        val phone = CarPowerStateMachine(isFytMode = false)
+        assertTrue(phone.shouldScanNow(100L))
+        assertTrue(phone.onScreenChanged(false, 200L))
+        assertFalse(phone.shouldScanNow(300L))
+        assertTrue(phone.onScreenChanged(true, 400L))
+        assertTrue(phone.shouldScanNow(400L))
+    }
+
+    @Test
+    fun v23_rfScanCoordinator_andLinkDispatchPlanner() {
+        var fakeNow = 10_000L
+        RfScanCoordinator.clockMs = { fakeNow }
+        RfScanCoordinator.resetForTest()
+        try {
+            assertEquals(ScanSlot.WIFI, RfScanCoordinator.pickSlot(0))
+            assertEquals(ScanSlot.BLE, RfScanCoordinator.pickSlot(1))
+            assertTrue(RfScanCoordinator.canStartWifiScan())
+            assertTrue(RfScanCoordinator.canStartBleScan())
+
+            RfScanCoordinator.markWifiScanStarted()
+            assertFalse(RfScanCoordinator.canStartBleScan())
+            fakeNow += RfScanCoordinator.MIN_INTER_RADIO_GAP_MS
+            assertTrue(RfScanCoordinator.canStartBleScan())
+
+            RfScanCoordinator.pauseBackgroundScans(2_500L)
+            assertTrue(RfScanCoordinator.isScanPaused())
+            assertFalse(RfScanCoordinator.canStartWifiScan())
+            assertFalse(RfScanCoordinator.canStartBleScan())
+            fakeNow += 2_500L
+            assertFalse(RfScanCoordinator.isScanPaused())
+            assertTrue(RfScanCoordinator.canStartWifiScan())
+        } finally {
+            RfScanCoordinator.clockMs = { System.currentTimeMillis() }
+            RfScanCoordinator.resetForTest()
+        }
+
+        val bleFast = ProbedLink(TransportLink.BLE, LinkProbeState.READY, 180L, 1_000L)
+        val lanSlow = ProbedLink(TransportLink.LAN, LinkProbeState.READY, 320L, 1_000L)
+        val remMid = ProbedLink(TransportLink.REMOTE, LinkProbeState.READY, 250L, 1_000L)
+
+        // Phone mode: strictly lowest latency first
+        val phoneOrder = LinkDispatchPlanner.sortReadyLinks(listOf(lanSlow, remMid, bleFast), carMode = false)
+        assertEquals(listOf(TransportLink.BLE, TransportLink.REMOTE, TransportLink.LAN), phoneOrder.map { it.link })
+
+        // Car mode: LAN > REMOTE > BLE
+        val carOrder = LinkDispatchPlanner.sortReadyLinks(listOf(bleFast, remMid, lanSlow), carMode = true)
+        assertEquals(listOf(TransportLink.LAN, TransportLink.REMOTE, TransportLink.BLE), carOrder.map { it.link })
+
+        // Grace window triggers ONLY in car mode when BLE wins while LAN/REMOTE pending
+        assertTrue(LinkDispatchPlanner.shouldWaitForHttpGrace(bleFast, carMode = true, setOf(TransportLink.LAN)))
+        assertTrue(LinkDispatchPlanner.shouldWaitForHttpGrace(bleFast, carMode = true, setOf(TransportLink.REMOTE)))
+        assertFalse(LinkDispatchPlanner.shouldWaitForHttpGrace(bleFast, carMode = true, emptySet()))
+        assertFalse(LinkDispatchPlanner.shouldWaitForHttpGrace(lanSlow, carMode = true, setOf(TransportLink.REMOTE)))
+        assertFalse(LinkDispatchPlanner.shouldWaitForHttpGrace(bleFast, carMode = false, setOf(TransportLink.LAN)))
     }
 }

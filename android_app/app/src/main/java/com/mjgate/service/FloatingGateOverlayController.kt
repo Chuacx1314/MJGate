@@ -85,7 +85,17 @@ class FloatingGateOverlayController(
         } catch (_: Exception) {
             return
         }
-        val lp = createLayoutParams()
+        val initialExpanded = prefs.floatingKeepExpanded
+        val lp = createLayoutParamsForState(initialExpanded)
+
+        // Pre-apply visibility matching initialExpanded BEFORE addView so the first frame
+        // never flashes the collapsed side ball when launching straight into Dynamic Island.
+        val useIsland = prefs.floatingExpandStyle == AppPreferences.EXPAND_ISLAND
+        view.findViewById<View>(R.id.sysFloatBall).visibility = if (initialExpanded) View.GONE else View.VISIBLE
+        view.findViewById<View>(R.id.sysFloatExpanded).visibility =
+            if (initialExpanded && !useIsland) View.VISIBLE else View.GONE
+        view.findViewById<View>(R.id.sysFloatIsland).visibility =
+            if (initialExpanded && useIsland) View.VISIBLE else View.GONE
 
         // Tap outside to collapse back to floating ball when not pinned open
         view.setOnTouchListener { _, ev ->
@@ -130,9 +140,16 @@ class FloatingGateOverlayController(
         if (attached) {
             rootView = view
             params = lp
+            expanded = initialExpanded
             applyProfile(profile)
             applySizing()
-            setExpanded(prefs.floatingKeepExpanded)
+            setExpanded(initialExpanded, animate = false)
+            // Belt-and-suspenders re-sync once WindowManager finishes attaching (fixes Sofia 6.0.1 left offset).
+            view.post {
+                if (rootView === view && view.isAttachedToWindow) {
+                    if (expanded) positionExpandedView() else updateCollapsedPosition()
+                }
+            }
         }
     }
 
@@ -351,6 +368,8 @@ class FloatingGateOverlayController(
     private fun setExpanded(expand: Boolean, animate: Boolean = true) {
         val v = rootView ?: return
         val lp = params ?: return
+        snapAnimator?.cancel()
+        snapAnimator = null
         expanded = expand
         mainHandler.removeCallbacks(autoCollapseRunnable)
 
@@ -376,6 +395,14 @@ class FloatingGateOverlayController(
             scheduleAutoCollapseIfEnabled(IDLE_COLLAPSE_MS)
         } else {
             updateCollapsedPosition()
+        }
+
+        if (!v.isAttachedToWindow) {
+            v.post {
+                if (rootView === v && v.isAttachedToWindow) {
+                    if (expanded) positionExpandedView() else updateCollapsedPosition()
+                }
+            }
         }
 
         // Guard unused warning if detached
@@ -440,29 +467,41 @@ class FloatingGateOverlayController(
         }
     }
 
-    private fun createLayoutParams(): WindowManager.LayoutParams {
+    private fun createLayoutParamsForState(initialExpanded: Boolean): WindowManager.LayoutParams {
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
-        val edgePad = UiHelpers.dp(context, EDGE_MARGIN_DP)
         val screenH = screenHeight()
-        val startY = (screenH * prefs.floatingPosYRatio).toInt()
-            .coerceIn(UiHelpers.dp(context, 36), (screenH - UiHelpers.dp(context, 84)).coerceAtLeast(36))
-        val sideRight = prefs.floatingSideRight
+        val useIsland = initialExpanded && prefs.floatingExpandStyle == AppPreferences.EXPAND_ISLAND
+        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        if (initialExpanded && !prefs.floatingKeepExpanded) {
+            flags = flags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        }
 
         return WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             type,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            flags,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or if (sideRight) Gravity.END else Gravity.START
-            x = edgePad
-            y = startY
+            if (useIsland) {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                x = 0
+                y = UiHelpers.dp(context, prefs.floatingIslandTopMarginDp)
+                    .coerceIn(0, (screenH / 2).coerceAtLeast(16))
+            } else {
+                val edgePad = UiHelpers.dp(context, EDGE_MARGIN_DP)
+                val sideRight = prefs.floatingSideRight
+                gravity = Gravity.TOP or if (sideRight) Gravity.END else Gravity.START
+                x = edgePad
+                y = (screenH * prefs.floatingPosYRatio).toInt()
+                    .coerceIn(UiHelpers.dp(context, 36), (screenH - UiHelpers.dp(context, 84)).coerceAtLeast(36))
+            }
         }
     }
 

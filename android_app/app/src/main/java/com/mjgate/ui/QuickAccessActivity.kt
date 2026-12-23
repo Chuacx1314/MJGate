@@ -1,6 +1,7 @@
 package com.mjgate.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.appwidget.AppWidgetManager
 import android.content.ClipData
 import android.content.ClipDescription
@@ -13,7 +14,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
+import android.os.PowerManager
 import android.provider.Settings
+import android.view.View
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
@@ -33,6 +36,8 @@ import com.mjgate.model.GateIconCatalog
 import com.mjgate.model.HomeWifiEntry
 import com.mjgate.receiver.GateBroadcastAuth
 import com.mjgate.receiver.GateIntentReceiver
+import com.mjgate.service.CarKeepAliveJobService
+import com.mjgate.service.FytKeepAliveController
 import com.mjgate.service.ProximityService
 import com.mjgate.util.FeedbackKind
 import com.mjgate.util.UiHelpers
@@ -44,6 +49,8 @@ class QuickAccessActivity : AppCompatActivity() {
     private var pendingModeToApply: String? = null
     private var suppressAutoStartSwitch = false
     private var suppressKeepExpandedSwitch = false
+    private var suppressFytKeepAliveSwitch = false
+    private var suppressCarBleWarmSwitch = false
 
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -141,6 +148,53 @@ class QuickAccessActivity : AppCompatActivity() {
         }
 
         binding.rowBroadcastConfig.setOnClickListener { showBroadcastDialog() }
+
+        binding.swFytKeepAlive.setOnCheckedChangeListener { _, checked ->
+            if (suppressFytKeepAliveSwitch) return@setOnCheckedChangeListener
+            app.prefs.carFytWallpaperKeepAlive = checked
+            val enabled = FytKeepAliveController.sync(this, app.prefs)
+            UiHelpers.hapticConfirm(binding.swFytKeepAlive)
+            UiHelpers.showFeedback(
+                this,
+                if (enabled) "已启用 FYT 休眠免杀豁免（无需设为壁纸）" else "已关闭 FYT 休眠免杀豁免",
+                FeedbackKind.INFO
+            )
+            refreshCarKeepAliveCard()
+        }
+
+        binding.rowBatteryOpt.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            requestIgnoreBatteryOptimizations()
+        }
+
+        binding.rowBgLocation.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            openAppDetailsSettings("请将定位权限设为「始终允许」，确保车机开机/唤醒后台定位可用")
+        }
+
+        binding.btnCopyPkg.setOnClickListener {
+            UiHelpers.hapticConfirm(it)
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("MJGate Package", packageName))
+            UiHelpers.showFeedback(this, "已复制包名：$packageName", FeedbackKind.SUCCESS)
+        }
+
+        binding.rowVendorWhitelist.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            openVendorCarSettings()
+        }
+
+        binding.swCarBleWarmReuse.setOnCheckedChangeListener { _, checked ->
+            if (suppressCarBleWarmSwitch) return@setOnCheckedChangeListener
+            app.prefs.carBleWarmReuse = checked
+            app.router.ble.setWarmReuseEnabled(app.prefs.carModeEnabled && checked)
+            UiHelpers.hapticConfirm(binding.swCarBleWarmReuse)
+            UiHelpers.showFeedback(
+                this,
+                if (checked) "已开启车机 BLE 12s 热复用（熄火或闲置自动断开）" else "已关闭 BLE 热复用",
+                FeedbackKind.INFO
+            )
+        }
     }
 
     override fun onResume() {
@@ -203,10 +257,14 @@ class QuickAccessActivity : AppCompatActivity() {
 
     private fun finalizeFloatingMode(mode: String) {
         app.prefs.floatingOverlayMode = mode
+        FytKeepAliveController.sync(this, app.prefs)
         if (mode == AppPreferences.OVERLAY_OFF) {
             ProximityService.stop(this)
             UiHelpers.showFeedback(this, "已关闭系统悬浮按钮", FeedbackKind.INFO)
         } else {
+            if (app.prefs.carModeEnabled) {
+                CarKeepAliveJobService.schedule(this)
+            }
             try {
                 ProximityService.start(this, fromBoot = false)
                 val msg = if (mode == AppPreferences.OVERLAY_ALWAYS) {
@@ -674,5 +732,150 @@ class QuickAccessActivity : AppCompatActivity() {
             binding.tvBroadcastSub.text = "未设置 Token（已默认拒绝外部广播）"
             binding.tvBroadcastSub.setTextColor(ContextCompat.getColor(this, R.color.mj_warn_amber))
         }
+
+        refreshCarKeepAliveCard()
+    }
+
+    private fun refreshCarKeepAliveCard() {
+        val showCar = app.prefs.carModeEnabled
+        binding.tvCarKeepAliveHeader.visibility = if (showCar) View.VISIBLE else View.GONE
+        binding.cardCarKeepAlive.visibility = if (showCar) View.VISIBLE else View.GONE
+        if (!showCar) return
+
+        val hasSyuMs = FytKeepAliveController.isSyuMsInstalled(this)
+        binding.rowFytKeepAlive.visibility = if (hasSyuMs) View.VISIBLE else View.GONE
+        binding.dividerFytKeepAlive.visibility = if (hasSyuMs) View.VISIBLE else View.GONE
+        if (hasSyuMs) {
+            suppressFytKeepAliveSwitch = true
+            binding.swFytKeepAlive.isChecked = app.prefs.carFytWallpaperKeepAlive
+            suppressFytKeepAliveSwitch = false
+            binding.tvFytKeepAliveSub.text = if (app.prefs.carFytWallpaperKeepAlive) {
+                "已激活免杀豁免 · 无需设为壁纸，ACC 熄火停扫"
+            } else {
+                "已关闭 · 休眠时可能被 com.syu.ms 强停"
+            }
+            binding.tvFytKeepAliveSub.setTextColor(
+                ContextCompat.getColor(
+                    this,
+                    if (app.prefs.carFytWallpaperKeepAlive) R.color.mj_dot_online else R.color.mj_warn_amber
+                )
+            )
+        }
+
+        val batteryOk = isIgnoringBatteryOptimizations()
+        binding.tvBatteryOptStatus.text = if (batteryOk) "已放行（后台不受 Doze 限制）" else "未放行 · 点击一键加入白名单"
+        binding.tvBatteryOptStatus.setTextColor(
+            ContextCompat.getColor(this, if (batteryOk) R.color.mj_dot_online else R.color.mj_warn_amber)
+        )
+
+        val showBgLoc = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        binding.rowBgLocation.visibility = if (showBgLoc) View.VISIBLE else View.GONE
+        binding.dividerBgLocation.visibility = if (showBgLoc) View.VISIBLE else View.GONE
+        if (showBgLoc) {
+            val bgOk = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.ACCESS_BACKGROUND_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+            binding.tvBgLocationStatus.text = if (bgOk) "始终允许" else "仅前台 · 点击设为始终允许"
+            binding.tvBgLocationStatus.setTextColor(
+                ContextCompat.getColor(this, if (bgOk) R.color.mj_dot_online else R.color.mj_warn_amber)
+            )
+        }
+
+        val vendor = detectVendorSettingsPackage()
+        binding.tvVendorWhitelistSub.text = when {
+            hasSyuMs -> "FYT 静态白名单内置于系统，请优先保持上方免杀豁免开启"
+            vendor != null -> "已检测到车机设置 (${vendor.first}) · 点击跳转"
+            else -> "点击打开应用详情设置 · 可复制包名 $packageName"
+        }
+
+        suppressCarBleWarmSwitch = true
+        binding.swCarBleWarmReuse.isChecked = app.prefs.carBleWarmReuse
+        suppressCarBleWarmSwitch = false
+    }
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        return try {
+            pm.isIgnoringBatteryOptimizations(packageName)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun requestIgnoreBatteryOptimizations() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        if (isIgnoringBatteryOptimizations()) {
+            UiHelpers.showFeedback(this, "已在电池优化白名单中", FeedbackKind.SUCCESS)
+            return
+        }
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName")
+                )
+            )
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (_: Exception) {
+                openAppDetailsSettings("请在电池/省电设置中将 MJGate 设为无限制")
+            }
+        }
+    }
+
+    private fun openAppDetailsSettings(tip: String) {
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$packageName")
+                )
+            )
+            UiHelpers.showFeedback(this, tip, FeedbackKind.INFO)
+        } catch (_: Exception) {
+            UiHelpers.showFeedback(this, "无法打开系统应用设置，请手动前往设置授权", FeedbackKind.WARN)
+        }
+    }
+
+    private fun detectVendorSettingsPackage(): Pair<String, String>? {
+        val candidates = listOf(
+            "com.syu.settings" to "FYT 设置",
+            "com.syu.carsettings" to "FYT 车机设置",
+            "com.tw.carsettings" to "TS10S 车机设置",
+            "com.ts.settings" to "Topway 设置",
+            "com.ts.MainUI" to "Topway 主界面"
+        )
+        for ((pkg, label) in candidates) {
+            try {
+                if (packageManager.getLaunchIntentForPackage(pkg) != null) {
+                    return pkg to label
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    private fun openVendorCarSettings() {
+        val vendor = detectVendorSettingsPackage()
+        if (vendor != null) {
+            val launch = try {
+                packageManager.getLaunchIntentForPackage(vendor.first)
+            } catch (_: Exception) {
+                null
+            }
+            if (launch != null) {
+                try {
+                    startActivity(launch)
+                    return
+                } catch (_: Exception) {
+                }
+            }
+        }
+        openAppDetailsSettings("未检测到厂商设置入口，已打开系统应用详情")
     }
 }

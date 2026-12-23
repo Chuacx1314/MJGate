@@ -25,7 +25,12 @@ import com.mjgate.model.BleAdParser
 import com.mjgate.model.GateApiException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -137,6 +142,12 @@ data class BlePingResult(
 class BleGattTransport(private val context: Context) {
     private val appContext = context.applicationContext
     private val opMutex = Mutex()
+    private val warmLock = Any()
+    private val warmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var warmSession: WarmGattSession? = null
+    private var warmIdleJob: Job? = null
+    @Volatile
+    private var warmReuseEnabled: Boolean = false
     private val cachedDevices = ConcurrentHashMap<String, Pair<BluetoothDevice, Long>>()
     private val lastBroadcastSeenMs = ConcurrentHashMap<String, Long>()
     private val mtuCache = ConcurrentHashMap<String, Pair<Int, Long>>()
@@ -155,6 +166,60 @@ class BleGattTransport(private val context: Context) {
     @Volatile
     var lastStatusFlags: Int? = null
         private set
+
+    fun setWarmReuseEnabled(enabled: Boolean) {
+        warmReuseEnabled = enabled
+        if (!enabled) {
+            closeWarmSession()
+        }
+    }
+
+    fun closeWarmSession() {
+        val old = synchronized(warmLock) {
+            warmIdleJob?.cancel()
+            warmIdleJob = null
+            val prev = warmSession
+            warmSession = null
+            prev
+        }
+        if (old != null) {
+            disposeGattSession(old)
+        }
+    }
+
+    private fun scheduleWarmIdleClose(target: WarmGattSession) {
+        synchronized(warmLock) {
+            warmIdleJob?.cancel()
+            warmIdleJob = warmScope.launch {
+                delay(WARM_REUSE_TTL_MS)
+                val shouldClose = synchronized(warmLock) {
+                    if (warmSession === target) {
+                        warmSession = null
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (shouldClose) {
+                    disposeGattSession(target)
+                }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun disposeGattSession(session: WarmGattSession) {
+        session.alive = false
+        try {
+            session.gatt.disconnect()
+        } catch (_: Exception) {
+        }
+        try {
+            session.gatt.close()
+        } catch (_: Exception) {
+        }
+        lastGattCloseAtMs = System.currentTimeMillis()
+    }
 
     private fun getAdapter(): BluetoothAdapter? {
         val bm = appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -438,6 +503,7 @@ class BleGattTransport(private val context: Context) {
     @SuppressLint("MissingPermission")
     suspend fun exchangeEncryptedDetailed(
         targetDeviceId: String?,
+        allowWarmReuse: Boolean = false,
         onBeforeSend: () -> Unit = {},
         frameBuilder: (nonce: ByteArray) -> ByteArray
     ): BleExchangeResult = opMutex.withLock {
@@ -447,9 +513,57 @@ class BleGattTransport(private val context: Context) {
 
         val timing = BleTimingProfile.forSdk(Build.VERSION.SDK_INT)
         val t0 = System.currentTimeMillis()
+        val effectiveWarm = allowWarmReuse && warmReuseEnabled
+        val targetKey = normalizeMac(targetDeviceId)
+
+        // Optional 12s short-lived GATT+CCCD warm reuse (car mode only, default OFF).
+        if (effectiveWarm && targetKey.isNotEmpty()) {
+            val activeWarm = synchronized(warmLock) {
+                warmSession?.takeIf {
+                    it.alive && it.deviceKey == targetKey && System.currentTimeMillis() < it.expiresAtMs
+                }
+            }
+            if (activeWarm != null) {
+                var sentFlag = false
+                try {
+                    val res = runExchangeOnSession(
+                        session = activeWarm,
+                        timing = timing,
+                        startMs = t0,
+                        onBeforeSend = {
+                            sentFlag = true
+                            onBeforeSend()
+                        },
+                        frameBuilder = frameBuilder
+                    )
+                    activeWarm.expiresAtMs = System.currentTimeMillis() + WARM_REUSE_TTL_MS
+                    scheduleWarmIdleClose(activeWarm)
+                    return@withLock res
+                } catch (e: CancellationException) {
+                    closeWarmSession()
+                    throw e
+                } catch (e: GateApiException) {
+                    closeWarmSession()
+                    if (sentFlag || e.code == "ERR_LOCKED_OUT" || e.code == "ERR_AUTH_FAILED" ||
+                        e.code == "ERR_NONCE_INVALID" || e.code == "ERR_REPLAY"
+                    ) {
+                        throw e
+                    }
+                    // Pre-send warm session failure: fall through seamlessly to full reconnect.
+                } catch (_: Exception) {
+                    closeWarmSession()
+                    if (sentFlag) throw GateApiException("ERR_BLE_TIMEOUT", "等待门控 BLE 回执超时")
+                }
+            } else {
+                closeWarmSession()
+            }
+        } else {
+            closeWarmSession()
+        }
+
         // Wait out remaining post-close quiet window ONLY when starting a subsequent BLE op
         // instead of blocking the previous transaction's return (§6.5).
-        val sinceClose = t0 - lastGattCloseAtMs
+        val sinceClose = System.currentTimeMillis() - lastGattCloseAtMs
         if (lastGattCloseAtMs > 0L && sinceClose in 0L until timing.interOpGapMs) {
             delay(timing.interOpGapMs - sinceClose)
         }
@@ -458,7 +572,7 @@ class BleGattTransport(private val context: Context) {
         // Only direct-connect cached device when a real broadcast was seen within FRESH_BROADCAST_TTL_MS
         if (cached != null && hasFreshBroadcast(targetDeviceId, FRESH_BROADCAST_TTL_MS)) {
             try {
-                return@withLock connectWithRetry(cached, targetDeviceId, lastRssi, t0, timing, onBeforeSend, frameBuilder)
+                return@withLock connectWithRetry(cached, targetDeviceId, lastRssi, t0, timing, effectiveWarm, onBeforeSend, frameBuilder)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: GateApiException) {
@@ -482,7 +596,7 @@ class BleGattTransport(private val context: Context) {
             delay(timing.postScanDelayMs)
         }
 
-        return@withLock connectWithRetry(device, targetDeviceId, rssi, t0, timing, onBeforeSend, frameBuilder)
+        return@withLock connectWithRetry(device, targetDeviceId, rssi, t0, timing, effectiveWarm, onBeforeSend, frameBuilder)
     }
 
     private suspend fun connectWithRetry(
@@ -491,6 +605,7 @@ class BleGattTransport(private val context: Context) {
         rssi: Int?,
         startMs: Long,
         timing: BleTimingProfile,
+        keepWarmOnSuccess: Boolean,
         onBeforeSend: () -> Unit,
         frameBuilder: (nonce: ByteArray) -> ByteArray
     ): BleExchangeResult {
@@ -500,7 +615,7 @@ class BleGattTransport(private val context: Context) {
             onBeforeSend()
         }
         return try {
-            connectAndExchange(device, targetDeviceId, rssi, startMs, timing, wrappedBeforeSend, frameBuilder, allowRefresh = true)
+            connectAndExchange(device, targetDeviceId, rssi, startMs, timing, keepWarmOnSuccess, wrappedBeforeSend, frameBuilder, allowRefresh = true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: GateApiException) {
@@ -514,7 +629,7 @@ class BleGattTransport(private val context: Context) {
                 )
             if (!retryable) throw e
             delay(if (timing.skipMtuNegotiation) 400L else 250L)
-            connectAndExchange(device, targetDeviceId, rssi, startMs, timing, wrappedBeforeSend, frameBuilder, allowRefresh = true)
+            connectAndExchange(device, targetDeviceId, rssi, startMs, timing, keepWarmOnSuccess, wrappedBeforeSend, frameBuilder, allowRefresh = true)
         }
     }
 
@@ -525,6 +640,7 @@ class BleGattTransport(private val context: Context) {
         rssi: Int?,
         startMs: Long,
         timing: BleTimingProfile,
+        keepWarmOnSuccess: Boolean,
         onBeforeSend: () -> Unit,
         frameBuilder: (nonce: ByteArray) -> ByteArray,
         allowRefresh: Boolean
@@ -533,12 +649,10 @@ class BleGattTransport(private val context: Context) {
         val disconnected = CompletableDeferred<Unit>()
         var servicesReady = CompletableDeferred<Int>()
         val mtuReady = CompletableDeferred<Int>()
-        val infoRead = CompletableDeferred<ByteArray>()
         val cccdWritten = CompletableDeferred<Boolean>()
-        val writeAck = MutableWriteAck()
-        val responseFrame = CompletableDeferred<ByteArray>()
-        val reassembler = BleChunker.BleReassembler(GateCrypto.MAX_RESP_FRAME_LEN)
         var wasConnected = false
+        var activeWaiters: ExchangeWaiters? = null
+        var owningWarmSession: WarmGattSession? = null
 
         val callback = object : BluetoothGattCallback() {
             override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
@@ -550,8 +664,27 @@ class BleGattTransport(private val context: Context) {
                     val ex = GateApiException("ERR_BLE_DISCONNECTED", "BLE 连接已断开 (status=$status)")
                     if (!connected.isCompleted) connected.completeExceptionally(ex)
                     if (!servicesReady.isCompleted) servicesReady.complete(if (status != 0) status else -1)
-                    if (!infoRead.isCompleted) infoRead.completeExceptionally(ex)
-                    if (!responseFrame.isCompleted) responseFrame.completeExceptionally(ex)
+                    activeWaiters?.fail(ex)
+                    owningWarmSession?.let { ws ->
+                        ws.alive = false
+                        val cleared = synchronized(warmLock) {
+                            if (warmSession === ws) {
+                                warmIdleJob?.cancel()
+                                warmIdleJob = null
+                                warmSession = null
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        if (cleared) {
+                            try {
+                                ws.gatt.close()
+                            } catch (_: Exception) {
+                            }
+                            lastGattCloseAtMs = System.currentTimeMillis()
+                        }
+                    }
                 }
             }
 
@@ -574,10 +707,11 @@ class BleGattTransport(private val context: Context) {
                 if (characteristic.uuid == CHR_INFO_UUID) {
                     @Suppress("DEPRECATION")
                     val v = characteristic.value
+                    val w = activeWaiters
                     if (status == BluetoothGatt.GATT_SUCCESS && v != null) {
-                        if (!infoRead.isCompleted) infoRead.complete(v.copyOf())
-                    } else if (!infoRead.isCompleted) {
-                        infoRead.completeExceptionally(GateApiException("ERR_BLE_READ", "读取挑战码失败 ($status)"))
+                        w?.completeInfo(v.copyOf())
+                    } else {
+                        w?.failInfo(GateApiException("ERR_BLE_READ", "读取挑战码失败 ($status)"))
                     }
                 }
             }
@@ -589,10 +723,11 @@ class BleGattTransport(private val context: Context) {
                 status: Int
             ) {
                 if (characteristic.uuid == CHR_INFO_UUID) {
+                    val w = activeWaiters
                     if (status == BluetoothGatt.GATT_SUCCESS) {
-                        if (!infoRead.isCompleted) infoRead.complete(value.copyOf())
-                    } else if (!infoRead.isCompleted) {
-                        infoRead.completeExceptionally(GateApiException("ERR_BLE_READ", "读取挑战码失败 ($status)"))
+                        w?.completeInfo(value.copyOf())
+                    } else {
+                        w?.failInfo(GateApiException("ERR_BLE_READ", "读取挑战码失败 ($status)"))
                     }
                 }
             }
@@ -609,7 +744,7 @@ class BleGattTransport(private val context: Context) {
                 status: Int
             ) {
                 if (characteristic.uuid == CHR_TX_UUID) {
-                    writeAck.complete(status == BluetoothGatt.GATT_SUCCESS)
+                    activeWaiters?.completeWrite(status == BluetoothGatt.GATT_SUCCESS)
                 }
             }
 
@@ -621,9 +756,7 @@ class BleGattTransport(private val context: Context) {
                 if (characteristic.uuid == CHR_RX_UUID) {
                     @Suppress("DEPRECATION")
                     val data = characteristic.value ?: return
-                    reassembler.feed(data)?.let {
-                        if (!responseFrame.isCompleted) responseFrame.complete(it)
-                    }
+                    activeWaiters?.feedNotify(data)
                 }
             }
 
@@ -633,9 +766,7 @@ class BleGattTransport(private val context: Context) {
                 value: ByteArray
             ) {
                 if (characteristic.uuid == CHR_RX_UUID) {
-                    reassembler.feed(value)?.let {
-                        if (!responseFrame.isCompleted) responseFrame.complete(it)
-                    }
+                    activeWaiters?.feedNotify(value)
                 }
             }
         }
@@ -643,21 +774,18 @@ class BleGattTransport(private val context: Context) {
         val gatt = device.connectGatt(appContext, false, callback, BluetoothDevice.TRANSPORT_LE)
             ?: throw GateApiException("ERR_BLE_CONNECT", "无法发起 GATT 连接")
 
+        var keptWarm = false
         try {
             withTimeoutOrNull(timing.connectTimeoutMs) { connected.await() }
                 ?: throw GateApiException("ERR_BLE_TIMEOUT", "BLE 连接超时")
 
-            // §6.5(1): Request high connection priority immediately (11.25~15ms interval)
             try {
                 gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
             } catch (_: Exception) {
             }
 
-            // §6.5(2): Start discoverServices directly (no fixed 80ms delay).
-            // If discovery fails or cached GATT table is stale/missing MJGate service,
-            // clear Android's GATT cache via refresh() and retry discovery once.
             var lastDiscStatus = -999
-            var svc = run {
+            val svc = run {
                 val attempts = if (allowRefresh) 2 else 1
                 var foundSvc: android.bluetooth.BluetoothGattService? = null
                 for (attempt in 0 until attempts) {
@@ -702,8 +830,6 @@ class BleGattTransport(private val context: Context) {
                 }
             }
 
-            // §6.5(3): Cache per-device MTU capability; skip MTU negotiation entirely on API < 26
-            // to prevent Android 6.0.1 Bluedroid queue stalls blocking CCCD / INFO_CHALLENGE.
             val mtuKey = normalizeMac(targetDeviceId).ifBlank { normalizeMac(try { device.address } catch (_: Exception) { "" }) }
             val cachedMtuEntry = if (mtuKey.isNotEmpty()) mtuCache[mtuKey] else null
             val mtu = if (timing.skipMtuNegotiation ||
@@ -735,8 +861,7 @@ class BleGattTransport(private val context: Context) {
             val chrRx = svc.getCharacteristic(CHR_RX_UUID)
                 ?: throw GateApiException("ERR_BLE_SERVICE", "缺少 CMD_RX 特征")
 
-            // Mandatory: Subscribe CCCD Notify on CMD_RX and VERIFY ACK BEFORE sending CMD_TX
-            // so the gate never triggers without a working reply channel.
+            // Mandatory: Subscribe CCCD Notify on CMD_RX and VERIFY ACK BEFORE sending CMD_TX.
             gatt.setCharacteristicNotification(chrRx, true)
             val cccd = chrRx.getDescriptor(CCCD_UUID)
             if (cccd != null) {
@@ -750,11 +875,67 @@ class BleGattTransport(private val context: Context) {
                 }
             }
 
-            // Read 20B INFO_CHALLENGE
-            if (!gatt.readCharacteristic(chrInfo)) {
+            val session = WarmGattSession(
+                deviceKey = mtuKey,
+                gatt = gatt,
+                chrInfo = chrInfo,
+                chrTx = chrTx,
+                mtu = mtu,
+                rssi = rssi,
+                expiresAtMs = System.currentTimeMillis() + WARM_REUSE_TTL_MS,
+                installWaiters = { w -> activeWaiters = w }
+            )
+            val result = runExchangeOnSession(session, timing, startMs, onBeforeSend, frameBuilder)
+
+            if (keepWarmOnSuccess && warmReuseEnabled && mtuKey.isNotEmpty()) {
+                owningWarmSession = session
+                session.expiresAtMs = System.currentTimeMillis() + WARM_REUSE_TTL_MS
+                val prev = synchronized(warmLock) {
+                    val p = warmSession
+                    warmSession = session
+                    p
+                }
+                if (prev != null && prev !== session) {
+                    disposeGattSession(prev)
+                }
+                scheduleWarmIdleClose(session)
+                keptWarm = true
+            }
+            return result
+        } finally {
+            activeWaiters = null
+            if (!keptWarm) {
+                try {
+                    gatt.disconnect()
+                } catch (_: Exception) {
+                }
+                if (wasConnected && !disconnected.isCompleted) {
+                    withTimeoutOrNull(80L) { disconnected.await() }
+                }
+                try {
+                    gatt.close()
+                } catch (_: Exception) {
+                }
+                lastGattCloseAtMs = System.currentTimeMillis()
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun runExchangeOnSession(
+        session: WarmGattSession,
+        timing: BleTimingProfile,
+        startMs: Long,
+        onBeforeSend: () -> Unit,
+        frameBuilder: (nonce: ByteArray) -> ByteArray
+    ): BleExchangeResult {
+        val waiters = ExchangeWaiters()
+        session.installWaiters(waiters)
+        try {
+            if (!session.gatt.readCharacteristic(session.chrInfo)) {
                 throw GateApiException("ERR_BLE_READ", "发起读取挑战码失败")
             }
-            val infoBytes = withTimeoutOrNull(timing.readInfoTimeoutMs) { infoRead.await() }
+            val infoBytes = withTimeoutOrNull(timing.readInfoTimeoutMs) { waiters.infoRead.await() }
                 ?: throw GateApiException("ERR_BLE_TIMEOUT", "读取挑战码超时")
             if (infoBytes.size < 20) {
                 throw GateApiException("ERR_BLE_READ", "INFO_CHALLENGE 长度异常: ${infoBytes.size}")
@@ -773,43 +954,30 @@ class BleGattTransport(private val context: Context) {
             val nonce = infoBytes.copyOfRange(8, 20)
             val frame = frameBuilder(nonce)
 
-            // §6.5(2): WRITE_TYPE_DEFAULT already waits for onCharacteristicWrite ACK callback,
-            // so no fixed inter-chunk delay is needed.
-            val chunks = BleChunker.chunk(frame, mtu)
+            val chunks = BleChunker.chunk(frame, session.mtu)
             for ((idx, pkt) in chunks.withIndex()) {
                 if (idx == chunks.lastIndex) {
                     onBeforeSend()
                 }
-                writeAck.reset()
-                val initiated = writeCharacteristicCompat(gatt, chrTx, pkt)
+                waiters.writeAck.reset()
+                val initiated = writeCharacteristicCompat(session.gatt, session.chrTx, pkt)
                 if (!initiated) throw GateApiException("ERR_BLE_WRITE", "BLE 分包写入失败")
-                val ok = withTimeoutOrNull(timing.writeAckTimeoutMs) { writeAck.await() } ?: false
+                val ok = withTimeoutOrNull(timing.writeAckTimeoutMs) { waiters.writeAck.await() } ?: false
                 if (!ok) throw GateApiException("ERR_BLE_WRITE", "BLE 分包确认失败")
             }
 
-            val resp = withTimeoutOrNull(timing.responseTimeoutMs) { responseFrame.await() }
+            val resp = withTimeoutOrNull(timing.responseTimeoutMs) { waiters.responseFrame.await() }
                 ?: throw GateApiException("ERR_BLE_TIMEOUT", "等待门控 BLE 回执超时")
 
             return BleExchangeResult(
                 responseBytes = resp,
-                rssi = rssi,
-                mtu = mtu,
+                rssi = session.rssi,
+                mtu = session.mtu,
                 statusFlags = statusFlags,
                 totalMs = System.currentTimeMillis() - startMs
             )
         } finally {
-            try {
-                gatt.disconnect()
-            } catch (_: Exception) {
-            }
-            if (wasConnected && !disconnected.isCompleted) {
-                withTimeoutOrNull(80L) { disconnected.await() }
-            }
-            try {
-                gatt.close()
-            } catch (_: Exception) {
-            }
-            lastGattCloseAtMs = System.currentTimeMillis()
+            session.installWaiters(null)
         }
     }
 
@@ -859,6 +1027,49 @@ class BleGattTransport(private val context: Context) {
         }
     }
 
+    private class ExchangeWaiters {
+        val infoRead = CompletableDeferred<ByteArray>()
+        val writeAck = MutableWriteAck()
+        val responseFrame = CompletableDeferred<ByteArray>()
+        private val reassembler = BleChunker.BleReassembler(GateCrypto.MAX_RESP_FRAME_LEN)
+
+        fun completeInfo(bytes: ByteArray) {
+            if (!infoRead.isCompleted) infoRead.complete(bytes)
+        }
+
+        fun failInfo(ex: Throwable) {
+            if (!infoRead.isCompleted) infoRead.completeExceptionally(ex)
+        }
+
+        fun completeWrite(ok: Boolean) {
+            writeAck.complete(ok)
+        }
+
+        fun feedNotify(data: ByteArray) {
+            reassembler.feed(data)?.let {
+                if (!responseFrame.isCompleted) responseFrame.complete(it)
+            }
+        }
+
+        fun fail(ex: Throwable) {
+            if (!infoRead.isCompleted) infoRead.completeExceptionally(ex)
+            if (!responseFrame.isCompleted) responseFrame.completeExceptionally(ex)
+            writeAck.complete(false)
+        }
+    }
+
+    private class WarmGattSession(
+        val deviceKey: String,
+        val gatt: BluetoothGatt,
+        val chrInfo: BluetoothGattCharacteristic,
+        val chrTx: BluetoothGattCharacteristic,
+        val mtu: Int,
+        val rssi: Int?,
+        @Volatile var expiresAtMs: Long,
+        val installWaiters: (ExchangeWaiters?) -> Unit,
+        @Volatile var alive: Boolean = true
+    )
+
     private class MutableWriteAck {
         @Volatile
         private var d: CompletableDeferred<Boolean> = CompletableDeferred()
@@ -892,6 +1103,7 @@ class BleGattTransport(private val context: Context) {
         private const val MTU_CACHE_TTL_MS = 10 * 60 * 1000L
         private const val INTER_OP_GAP_MS = 120L
         const val FRESH_BROADCAST_TTL_MS = 12_000L
+        const val WARM_REUSE_TTL_MS = 12_000L
 
         fun formatFlagsShort(flags: Int): String {
             val parts = ArrayList<String>(4)

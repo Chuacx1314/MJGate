@@ -2,11 +2,13 @@ package com.mjgate.service
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothAdapter
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -16,11 +18,16 @@ import android.content.pm.ServiceInfo
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.mjgate.MJGateApp
@@ -30,6 +37,7 @@ import com.mjgate.model.GateDeviceProfile
 import com.mjgate.receiver.GateInternalTriggerReceiver
 import com.mjgate.transport.GeoMath
 import com.mjgate.transport.GeoZone
+import com.mjgate.transport.WifiProximityMatcher
 import com.mjgate.ui.MainActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -46,11 +54,16 @@ import org.json.JSONObject
  * Unified system-level floating gate ball & car-optimized proximity service.
  *
  * Modes (AppPreferences.floatingOverlayMode):
- * - OFF: stops service immediately.
- * - ALWAYS: permanently shows the draggable floating ball with zero BLE/Wi-Fi/GPS scans.
- * - PROXIMITY: hides completely outside range; continuously shows while in range (no cooldown);
- *   auto-hides after 2 consecutive out-of-range evaluations (debounce).
- *   Because this targets car head units, polling runs every 5s with active GPS updates (3s/10m).
+ * - OFF: stops service immediately and cancels watchdog/alarms.
+ * - ALWAYS: permanently shows the floating ball/Dynamic Island with zero BLE/Wi-Fi/GPS scans.
+ * - PROXIMITY: hides outside range, shows immediately in range, hides after 2 consecutive misses.
+ *
+ * Car-mode anti-kill & ACC power lifecycle (strictly gated on carModeEnabled == true):
+ * - Persistent non-clearable silent notification with CH1/CH2 quick-trigger actions.
+ * - onTaskRemoved() 2s AlarmManager restart + 15-min JobScheduler watchdog.
+ * - FYT com.syu.ms AIDL (U_ACC_ON / U_ARM_SLEEP_WAKEUP) + sys.sleep + broadcasts:
+ *   stops scans & closes warm BLE on ACC OFF / sleep; waits for Wi-Fi/BT/GPS readiness (+4s fallback) on wake.
+ * - RF coexistence via RfScanCoordinator (staggers BLE vs Wi-Fi startScan() and pauses during command TX).
  */
 class ProximityService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -59,25 +72,89 @@ class ProximityService : Service() {
 
     private lateinit var app: MJGateApp
     private lateinit var overlay: FloatingGateOverlayController
+    private var powerState = CarPowerStateMachine(isFytMode = false)
+    private var syuBridge: SyuCarPowerBridge? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
     private var monitorJob: Job? = null
-    private var wakeReceiverRegistered = false
+    private var systemReceiverRegistered = false
+    private var fytReceiverRegistered = false
     private var activeLocationListener: LocationListener? = null
     private var latestFix: Location? = null
     private var lastStartedMode: String = AppPreferences.OVERLAY_OFF
+    private var lastCarModeFlag: Boolean = false
+    private var scanTickIndex: Int = 0
+    private var explicitStopRequested = false
 
-    private val wakeReceiver = object : BroadcastReceiver() {
+    private val readinessFallbackRunnable = Runnable {
+        if (powerState.onPeripheralReady()) {
+            onResumedForScanning(wakeBurst = true)
+        }
+    }
+
+    private val systemReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    if (app.prefs.carModeEnabled) {
+                        val changed = powerState.onScreenChanged(false, SystemClock.elapsedRealtime())
+                        if (changed) applyPowerTransition(sleeping = true)
+                    }
+                }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
-                    app.repo.getActiveDevice()?.let { app.router.invalidateProbes(it.id) }
-                    if (app.prefs.floatingOverlayMode == AppPreferences.OVERLAY_PROXIMITY) {
+                    val changed = powerState.onScreenChanged(true, SystemClock.elapsedRealtime())
+                    if (changed && !powerState.isSleeping) {
+                        applyPowerTransition(sleeping = false)
+                    } else if (!powerState.isSleeping) {
+                        handlePeripheralReady(forceBurst = true)
+                    }
+                }
+                BluetoothAdapter.ACTION_STATE_CHANGED -> {
+                    val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+                    if (state == BluetoothAdapter.STATE_ON) {
+                        handlePeripheralReady(forceBurst = false)
+                    }
+                }
+                LocationManager.PROVIDERS_CHANGED_ACTION -> {
+                    if (app.prefs.floatingOverlayMode == AppPreferences.OVERLAY_PROXIMITY &&
+                        !powerState.isSleeping
+                    ) {
                         val src = app.prefs.floatingTriggerSource
-                        if (src == AppPreferences.TRIGGER_ALL || src == AppPreferences.TRIGGER_BLE_WIFI) {
-                            app.router.softAp.requestProximityScanIfDue(forceWakeBurst = true)
+                        if (src == AppPreferences.TRIGGER_ALL || src == AppPreferences.TRIGGER_GPS) {
+                            startActiveGpsUpdates()
                         }
-                        scope.launch { evaluateOnce() }
-                    } else if (app.prefs.floatingOverlayMode == AppPreferences.OVERLAY_ALWAYS) {
-                        mainHandler.post { overlay.show(app.repo.getActiveDevice()) }
+                        handlePeripheralReady(forceBurst = false)
+                    }
+                }
+            }
+        }
+    }
+
+    private val fytBroadcastReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val now = SystemClock.elapsedRealtime()
+            when (intent.action) {
+                SyuCarPowerBridge.ACTION_FYT_ACCOFF,
+                SyuCarPowerBridge.ACTION_GLSX_ACCOFF -> {
+                    if (powerState.onAccChanged(false, now)) applyPowerTransition(sleeping = true)
+                }
+                SyuCarPowerBridge.ACTION_FYT_ACCON,
+                SyuCarPowerBridge.ACTION_GLSX_ACCON -> {
+                    if (powerState.onAccChanged(true, now)) applyPowerTransition(sleeping = false)
+                }
+                SyuCarPowerBridge.ACTION_SLEEP_IN -> {
+                    if (powerState.onArmWakeChanged(false, now)) applyPowerTransition(sleeping = true)
+                }
+                SyuCarPowerBridge.ACTION_SLEEP_OUT -> {
+                    if (powerState.onArmWakeChanged(true, now)) applyPowerTransition(sleeping = false)
+                }
+                SyuCarPowerBridge.ACTION_SYU_CMD -> {
+                    val accVal = intent.extras?.getInt(SyuCarPowerBridge.EXTRA_CMD_ACC, -1)
+                        ?: intent.getIntExtra(SyuCarPowerBridge.EXTRA_CMD_ACC, -1)
+                    if (accVal == 0 || accVal == 1) {
+                        if (powerState.onAccChanged(accVal == 1, now)) {
+                            applyPowerTransition(sleeping = accVal == 0)
+                        }
                     }
                 }
             }
@@ -88,23 +165,43 @@ class ProximityService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
+        isRunning = true
         app = application as MJGateApp
         overlay = FloatingGateOverlayController(
             context = this,
             prefs = app.prefs,
             onTriggerChannel = { ch -> triggerFromFloating(ch) }
         )
-        ensureChannel()
-        registerWakeReceiver()
+        ensureChannels()
+        registerSystemReceiver()
+        registerNetworkCallback()
+        rebindPowerLifecycle(app.prefs.carModeEnabled)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val fromBoot = intent?.getBooleanExtra(EXTRA_FROM_BOOT, false) == true
         val mode = app.prefs.floatingOverlayMode
         if (mode == AppPreferences.OVERLAY_OFF) {
+            explicitStopRequested = true
+            cancelWatchdogAlarm(this)
+            CarKeepAliveJobService.cancel(this)
             startForegroundSafely(mode, fromBoot = true)
             stopSelf()
             return START_NOT_STICKY
+        }
+
+        explicitStopRequested = false
+        val carMode = app.prefs.carModeEnabled
+        if (carMode != lastCarModeFlag) {
+            rebindPowerLifecycle(carMode)
+        }
+        FytKeepAliveController.sync(this, app.prefs)
+        if (carMode) {
+            CarKeepAliveJobService.schedule(this)
+        } else {
+            cancelWatchdogAlarm(this)
+            CarKeepAliveJobService.cancel(this)
         }
 
         if (!startForegroundSafely(mode, fromBoot)) {
@@ -124,6 +221,7 @@ class ProximityService : Service() {
                     overlay.applyExpandPreference(forcePreviewExpand = forcePreview)
                 }
             }
+            updateForegroundNotification(mode)
         }
 
         if (mode != lastStartedMode || monitorJob?.isActive != true) {
@@ -135,19 +233,168 @@ class ProximityService : Service() {
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (!explicitStopRequested &&
+            app.prefs.carModeEnabled &&
+            app.prefs.floatingOverlayMode != AppPreferences.OVERLAY_OFF
+        ) {
+            scheduleWatchdogAlarm(this, WATCHDOG_RESTART_DELAY_MS)
+        }
+    }
+
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
         mainHandler.post { overlay.onConfigurationChanged() }
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(readinessFallbackRunnable)
         monitorJob?.cancel()
         monitorJob = null
         stopActiveGpsUpdates()
-        unregisterWakeReceiver()
+        app.router.ble.closeWarmSession()
+        unregisterNetworkCallback()
+        unregisterSystemReceiver()
+        unregisterFytReceiver()
+        syuBridge?.unbind()
+        syuBridge = null
         overlay.hide()
         scope.cancel()
+        isRunning = false
+        if (instance === this) instance = null
         super.onDestroy()
+    }
+
+    private fun rebindPowerLifecycle(carMode: Boolean) {
+        lastCarModeFlag = carMode
+        mainHandler.removeCallbacks(readinessFallbackRunnable)
+        unregisterFytReceiver()
+        syuBridge?.unbind()
+        syuBridge = null
+
+        val fytMode = carMode && FytKeepAliveController.isSyuMsInstalled(this)
+        powerState = CarPowerStateMachine(isFytMode = fytMode)
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val screenCurrentlyOn = try {
+            pm?.isInteractive ?: true
+        } catch (_: Exception) {
+            true
+        }
+        powerState.onScreenChanged(screenCurrentlyOn, SystemClock.elapsedRealtime())
+        if (fytMode) {
+            powerState.initializeFromSysSleep(SyuCarPowerBridge.readSysSleep())
+            registerFytReceiver()
+            syuBridge = SyuCarPowerBridge(
+                context = this,
+                onAccChanged = { on ->
+                    mainHandler.post {
+                        if (powerState.onAccChanged(on, SystemClock.elapsedRealtime())) {
+                            applyPowerTransition(sleeping = powerState.isSleeping)
+                        }
+                    }
+                },
+                onArmWakeChanged = { awake ->
+                    mainHandler.post {
+                        if (powerState.onArmWakeChanged(awake, SystemClock.elapsedRealtime())) {
+                            applyPowerTransition(sleeping = powerState.isSleeping)
+                        }
+                    }
+                }
+            ).also { it.bind() }
+        }
+    }
+
+    private fun onExternalSleepSignal() {
+        if (!app.prefs.carModeEnabled) return
+        val changed = if (powerState.isFytMode) {
+            powerState.onAccChanged(false, SystemClock.elapsedRealtime())
+        } else {
+            powerState.onScreenChanged(false, SystemClock.elapsedRealtime())
+        }
+        if (changed) applyPowerTransition(sleeping = true)
+    }
+
+    private fun applyPowerTransition(sleeping: Boolean) {
+        val mode = app.prefs.floatingOverlayMode
+        if (mode == AppPreferences.OVERLAY_OFF) return
+
+        mainHandler.removeCallbacks(readinessFallbackRunnable)
+        if (sleeping) {
+            monitorJob?.cancel()
+            monitorJob = null
+            stopActiveGpsUpdates()
+            app.router.ble.closeWarmSession()
+            if (mode == AppPreferences.OVERLAY_PROXIMITY) {
+                presenceTracker.reset()
+            }
+            updateForegroundNotification(mode)
+            return
+        }
+
+        // Transitioned from sleep -> awake
+        app.repo.getActiveDevice()?.let { app.router.invalidateProbes(it.id) }
+        if (mode == AppPreferences.OVERLAY_ALWAYS) {
+            mainHandler.post { overlay.show(app.repo.getActiveDevice()) }
+            updateForegroundNotification(mode)
+            return
+        }
+
+        val src = app.prefs.floatingTriggerSource
+        if (src == AppPreferences.TRIGGER_ALL || src == AppPreferences.TRIGGER_GPS) {
+            startActiveGpsUpdates()
+        }
+        if (powerState.waitingReadiness) {
+            updateForegroundNotification(mode)
+            mainHandler.postDelayed(readinessFallbackRunnable, CarPowerStateMachine.READINESS_FALLBACK_MS)
+        } else {
+            onResumedForScanning(wakeBurst = true)
+        }
+    }
+
+    private fun handlePeripheralReady(forceBurst: Boolean) {
+        val mode = app.prefs.floatingOverlayMode
+        if (mode == AppPreferences.OVERLAY_OFF || powerState.isSleeping) return
+        val clearedWait = powerState.onPeripheralReady()
+        if (clearedWait) {
+            mainHandler.removeCallbacks(readinessFallbackRunnable)
+            onResumedForScanning(wakeBurst = true)
+            return
+        }
+        if (mode == AppPreferences.OVERLAY_ALWAYS) {
+            mainHandler.post { overlay.show(app.repo.getActiveDevice()) }
+            return
+        }
+        app.repo.getActiveDevice()?.let { app.router.invalidateProbes(it.id) }
+        if (forceBurst || clearedWait) {
+            val src = app.prefs.floatingTriggerSource
+            if ((src == AppPreferences.TRIGGER_ALL || src == AppPreferences.TRIGGER_BLE_WIFI) &&
+                RfScanCoordinator.canStartWifiScan()
+            ) {
+                RfScanCoordinator.markWifiScanStarted()
+                app.router.softAp.requestProximityScanIfDue(forceWakeBurst = true)
+            }
+        }
+        scope.launch { evaluateOnce() }
+    }
+
+    private fun onResumedForScanning(wakeBurst: Boolean) {
+        val mode = app.prefs.floatingOverlayMode
+        if (mode != AppPreferences.OVERLAY_PROXIMITY || powerState.isSleeping) return
+        updateForegroundNotification(mode)
+        app.repo.getActiveDevice()?.let { app.router.invalidateProbes(it.id) }
+        val src = app.prefs.floatingTriggerSource
+        if (src == AppPreferences.TRIGGER_ALL || src == AppPreferences.TRIGGER_GPS) {
+            startActiveGpsUpdates()
+        }
+        if (wakeBurst &&
+            (src == AppPreferences.TRIGGER_ALL || src == AppPreferences.TRIGGER_BLE_WIFI) &&
+            RfScanCoordinator.canStartWifiScan()
+        ) {
+            RfScanCoordinator.markWifiScanStarted()
+            app.router.softAp.requestProximityScanIfDue(forceWakeBurst = true)
+        }
+        startMonitorLoop()
     }
 
     private fun startForegroundSafely(mode: String, fromBoot: Boolean): Boolean {
@@ -196,10 +443,12 @@ class ProximityService : Service() {
     }
 
     private fun reconfigureMode(mode: String) {
+        mainHandler.removeCallbacks(readinessFallbackRunnable)
         monitorJob?.cancel()
         monitorJob = null
         stopActiveGpsUpdates()
         presenceTracker.reset()
+        updateForegroundNotification(mode)
 
         val dev = app.repo.getActiveDevice()
         when (mode) {
@@ -208,47 +457,57 @@ class ProximityService : Service() {
             }
             AppPreferences.OVERLAY_PROXIMITY -> {
                 mainHandler.post { overlay.hide() }
+                if (powerState.isSleeping) return
                 val source = app.prefs.floatingTriggerSource
                 if (source == AppPreferences.TRIGGER_ALL || source == AppPreferences.TRIGGER_GPS) {
                     startActiveGpsUpdates()
                 }
-                monitorJob = scope.launch {
-                    while (isActive) {
-                        if (app.prefs.floatingOverlayMode != AppPreferences.OVERLAY_PROXIMITY) {
-                            break
-                        }
-                        try {
-                            evaluateOnce()
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                        }
-                        delay(POLL_INTERVAL_MS)
-                    }
-                }
+                startMonitorLoop()
             }
             else -> stopSelf()
         }
     }
 
+    private fun startMonitorLoop() {
+        monitorJob?.cancel()
+        monitorJob = scope.launch {
+            while (isActive) {
+                if (app.prefs.floatingOverlayMode != AppPreferences.OVERLAY_PROXIMITY) {
+                    break
+                }
+                try {
+                    if (powerState.shouldScanNow(SystemClock.elapsedRealtime())) {
+                        evaluateOnce()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+                delay(POLL_INTERVAL_MS)
+            }
+        }
+    }
+
     private suspend fun evaluateOnce() {
+        if (!powerState.shouldScanNow(SystemClock.elapsedRealtime())) return
         val dev = app.repo.getActiveDevice() ?: run {
             applyPresence(false, null)
             return
         }
         val source = app.prefs.floatingTriggerSource
+        val slot = RfScanCoordinator.pickSlot(scanTickIndex++)
         var inRange = false
 
-        // 1. GPS Geofence check (active fix + cached fix fallback)
+        // 1. GPS Geofence check (passive fix evaluation; no 2.4GHz contention)
         if (!inRange && (source == AppPreferences.TRIGGER_ALL || source == AppPreferences.TRIGGER_GPS)) {
             inRange = checkGpsInRange(dev)
         }
 
-        // 2. Home Wi-Fi / SoftAP check (connected SSID+BSSID + API-adaptive fresh nearby scan)
+        // 2. Home Wi-Fi / SoftAP cached match (zero radio scan) + staggered startScan()
         if (!inRange && (source == AppPreferences.TRIGGER_ALL || source == AppPreferences.TRIGGER_BLE_WIFI)) {
             val rules = dev.homeWifis
             val connected = app.router.softAp.currentWifiIdentity()
-            if (connected != null && com.mjgate.transport.WifiProximityMatcher.matchesConnected(
+            if (connected != null && WifiProximityMatcher.matchesConnected(
                     rules = rules,
                     apSsid = dev.apSsid,
                     connectedSsid = connected.first,
@@ -257,20 +516,26 @@ class ProximityService : Service() {
             ) {
                 inRange = true
             } else {
-                app.router.softAp.requestProximityScanIfDue(forceWakeBurst = false)
                 if (app.router.softAp.hasFreshNearbyHomeWifi(rules, dev.apSsid)) {
                     inRange = true
+                } else if (slot == ScanSlot.WIFI && RfScanCoordinator.canStartWifiScan()) {
+                    RfScanCoordinator.markWifiScanStarted()
+                    app.router.softAp.requestProximityScanIfDue(forceWakeBurst = false)
                 }
             }
         }
 
-        // 3. BLE proximity scan (auto-skipped if car head unit has no BLE)
+        // 3. BLE proximity scan (staggered against Wi-Fi startScan and paused during command TX)
         if (!inRange && (source == AppPreferences.TRIGGER_ALL || source == AppPreferences.TRIGGER_BLE_WIFI)) {
-            if (app.router.ble.isHardwareSupported() &&
+            val allowBleNow = (slot == ScanSlot.BLE || !app.router.softAp.isWifiEnabled()) &&
+                RfScanCoordinator.canStartBleScan()
+            if (allowBleNow &&
+                app.router.ble.isHardwareSupported() &&
                 app.router.ble.hasBlePermissions() &&
                 app.router.ble.isAdapterEnabled()
             ) {
-                val hit = app.router.ble.scanForDevice(dev.deviceId, 2000L)
+                RfScanCoordinator.markBleScanStarted()
+                val hit = app.router.ble.scanForDevice(dev.deviceId, 1800L)
                 if (hit != null && hit.second >= app.prefs.proximityRssiThreshold) {
                     inRange = true
                 }
@@ -330,7 +595,15 @@ class ProximityService : Service() {
 
             @Deprecated("Deprecated in Java")
             override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
-            override fun onProviderEnabled(provider: String) {}
+
+            override fun onProviderEnabled(provider: String) {
+                if (!powerState.isSleeping &&
+                    app.prefs.floatingOverlayMode == AppPreferences.OVERLAY_PROXIMITY
+                ) {
+                    handlePeripheralReady(forceBurst = false)
+                }
+            }
+
             override fun onProviderDisabled(provider: String) {}
         }
         activeLocationListener = listener
@@ -385,17 +658,37 @@ class ProximityService : Service() {
         }
     }
 
-    private fun ensureChannel() {
+    private fun ensureChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val ch = NotificationChannel(
+            val proxCh = NotificationChannel(
                 CHANNEL_ID,
                 getString(R.string.notif_channel_proximity),
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = getString(R.string.notif_channel_proximity_desc)
             }
-            nm.createNotificationChannel(ch)
+            val carCh = NotificationChannel(
+                CAR_CHANNEL_ID,
+                getString(R.string.notif_channel_car_keepalive),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = getString(R.string.notif_channel_car_keepalive_desc)
+                setShowBadge(false)
+                enableVibration(false)
+                setSound(null, null)
+            }
+            nm.createNotificationChannel(proxCh)
+            nm.createNotificationChannel(carCh)
+        }
+    }
+
+    private fun updateForegroundNotification(mode: String) {
+        if (mode == AppPreferences.OVERLAY_OFF) return
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIF_ID, buildForegroundNotification(mode))
+        } catch (_: Exception) {
         }
     }
 
@@ -405,23 +698,66 @@ class ProximityService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val title = if (mode == AppPreferences.OVERLAY_ALWAYS) {
-            "MJGate 悬浮按钮常驻中"
-        } else {
-            "MJGate 靠近自动浮现运行中"
+        val carMode = app.prefs.carModeEnabled
+        val dev = app.repo.getActiveDevice()
+
+        val channelId = if (carMode) CAR_CHANNEL_ID else CHANNEL_ID
+        val title = when {
+            carMode && powerState.isSleeping -> "MJGate 车机守卫 · 休眠暂停中"
+            carMode && powerState.waitingReadiness -> "MJGate 车机守卫 · 等待外设就绪"
+            carMode && mode == AppPreferences.OVERLAY_ALWAYS -> "MJGate 车机守卫 · 悬浮常驻"
+            carMode -> "MJGate 车机守卫 · 靠近自动浮现"
+            mode == AppPreferences.OVERLAY_ALWAYS -> "MJGate 悬浮按钮常驻中"
+            else -> "MJGate 靠近自动浮现运行中"
         }
-        val text = if (mode == AppPreferences.OVERLAY_ALWAYS) {
-            "点按屏幕上悬浮球可快捷开关门"
-        } else {
-            "进入范围即自动浮现，离开后自动隐藏"
+        val text = when {
+            carMode && powerState.isSleeping -> if (powerState.isFytMode) {
+                "ACC 熄火 / 休眠期间已停止扫描与连接"
+            } else {
+                "息屏休眠期间已暂停扫描"
+            }
+            carMode && powerState.waitingReadiness -> "等待 Wi-Fi / 蓝牙 / GPS 初始化完成..."
+            mode == AppPreferences.OVERLAY_ALWAYS -> "点按屏幕上悬浮按钮可快捷开关门"
+            else -> "进入范围即自动浮现，离开后自动隐藏"
         }
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+
+        val builder = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(R.drawable.ic_gate_double)
             .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(openPi)
             .setOngoing(true)
-            .build()
+            .setOnlyAlertOnce(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+
+        if (carMode && dev != null) {
+            val pi1 = PendingIntent.getBroadcast(
+                this, 201,
+                Intent(this, GateInternalTriggerReceiver::class.java).apply {
+                    action = GateInternalTriggerReceiver.ACTION_INTERNAL_TRIGGER
+                    putExtra(GateInternalTriggerReceiver.EXTRA_CHANNEL, 1)
+                    putExtra(GateInternalTriggerReceiver.EXTRA_SOURCE, "车机常驻栏")
+                },
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val pi2 = PendingIntent.getBroadcast(
+                this, 202,
+                Intent(this, GateInternalTriggerReceiver::class.java).apply {
+                    action = GateInternalTriggerReceiver.ACTION_INTERNAL_TRIGGER
+                    putExtra(GateInternalTriggerReceiver.EXTRA_CHANNEL, 2)
+                    putExtra(GateInternalTriggerReceiver.EXTRA_SOURCE, "车机常驻栏")
+                },
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            builder.addAction(0, dev.ch1Label, pi1)
+            builder.addAction(0, dev.ch2Label, pi2)
+        }
+
+        return builder.build().apply {
+            if (carMode) {
+                flags = flags or Notification.FLAG_NO_CLEAR or Notification.FLAG_ONGOING_EVENT
+            }
+        }
     }
 
     private fun showFallbackNotification(dev: GateDeviceProfile) {
@@ -463,24 +799,83 @@ class ProximityService : Service() {
         }
     }
 
-    private fun registerWakeReceiver() {
-        if (wakeReceiverRegistered) return
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_USER_PRESENT)
+    private fun registerNetworkCallback() {
+        if (networkCallback != null) return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                mainHandler.post { handlePeripheralReady(forceBurst = false) }
+            }
         }
         try {
-            ContextCompat.registerReceiver(this, wakeReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-            wakeReceiverRegistered = true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                cm.registerDefaultNetworkCallback(cb)
+            } else {
+                cm.registerNetworkCallback(NetworkRequest.Builder().build(), cb)
+            }
+            networkCallback = cb
         } catch (_: Exception) {
         }
     }
 
-    private fun unregisterWakeReceiver() {
-        if (!wakeReceiverRegistered) return
-        wakeReceiverRegistered = false
+    private fun unregisterNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
         try {
-            unregisterReceiver(wakeReceiver)
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun registerSystemReceiver() {
+        if (systemReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(LocationManager.PROVIDERS_CHANGED_ACTION)
+        }
+        try {
+            ContextCompat.registerReceiver(this, systemReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            systemReceiverRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterSystemReceiver() {
+        if (!systemReceiverRegistered) return
+        systemReceiverRegistered = false
+        try {
+            unregisterReceiver(systemReceiver)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun registerFytReceiver() {
+        if (fytReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(SyuCarPowerBridge.ACTION_FYT_ACCON)
+            addAction(SyuCarPowerBridge.ACTION_FYT_ACCOFF)
+            addAction(SyuCarPowerBridge.ACTION_GLSX_ACCON)
+            addAction(SyuCarPowerBridge.ACTION_GLSX_ACCOFF)
+            addAction(SyuCarPowerBridge.ACTION_SLEEP_IN)
+            addAction(SyuCarPowerBridge.ACTION_SLEEP_OUT)
+            addAction(SyuCarPowerBridge.ACTION_SYU_CMD)
+        }
+        try {
+            ContextCompat.registerReceiver(this, fytBroadcastReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+            fytReceiverRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterFytReceiver() {
+        if (!fytReceiverRegistered) return
+        fytReceiverRegistered = false
+        try {
+            unregisterReceiver(fytBroadcastReceiver)
         } catch (_: Exception) {
         }
     }
@@ -500,8 +895,11 @@ class ProximityService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "mjgate_proximity"
+        private const val CAR_CHANNEL_ID = "mjgate_car_keepalive"
         private const val NOTIF_ID = 1001
         private const val ALERT_NOTIF_ID = 1002
+        private const val WATCHDOG_ALARM_REQ_CODE = 7101
+        private const val WATCHDOG_RESTART_DELAY_MS = 2_000L
         private const val POLL_INTERVAL_MS = 5000L
         private const val GPS_MIN_TIME_MS = 3000L
         private const val GPS_MIN_DISTANCE_M = 10f
@@ -509,6 +907,19 @@ class ProximityService : Service() {
         const val EXTRA_FROM_BOOT = "extra_from_boot"
         const val ACTION_REFRESH = "com.mjgate.service.ACTION_REFRESH_OVERLAY"
         const val ACTION_PREVIEW_EXPAND = "com.mjgate.service.ACTION_PREVIEW_EXPAND"
+        private const val ACTION_WATCHDOG_RESTART = "com.mjgate.service.ACTION_WATCHDOG_RESTART"
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        @Volatile
+        private var instance: ProximityService? = null
+
+        fun notifyExternalSleep() {
+            val svc = instance ?: return
+            svc.mainHandler.post { svc.onExternalSleepSignal() }
+        }
 
         fun start(context: Context, fromBoot: Boolean = false) {
             val intent = Intent(context, ProximityService::class.java).apply {
@@ -542,7 +953,59 @@ class ProximityService : Service() {
         }
 
         fun stop(context: Context) {
+            cancelWatchdogAlarm(context)
+            CarKeepAliveJobService.cancel(context)
+            instance?.explicitStopRequested = true
             context.stopService(Intent(context, ProximityService::class.java))
+        }
+
+        fun scheduleWatchdogAlarm(context: Context, delayMs: Long = WATCHDOG_RESTART_DELAY_MS) {
+            val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val pi = buildWatchdogPendingIntent(context) ?: return
+            val triggerAt = SystemClock.elapsedRealtime() + delayMs
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                } else {
+                    am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        fun cancelWatchdogAlarm(context: Context) {
+            val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val pi = buildWatchdogPendingIntent(context) ?: return
+            try {
+                am.cancel(pi)
+            } catch (_: Exception) {
+            }
+        }
+
+        private fun buildWatchdogPendingIntent(context: Context): PendingIntent? {
+            val intent = Intent(context, ProximityService::class.java).apply {
+                action = ACTION_WATCHDOG_RESTART
+                putExtra(EXTRA_FROM_BOOT, true)
+            }
+            return try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    PendingIntent.getForegroundService(
+                        context,
+                        WATCHDOG_ALARM_REQ_CODE,
+                        intent,
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                    )
+                } else {
+                    PendingIntent.getService(
+                        context,
+                        WATCHDOG_ALARM_REQ_CODE,
+                        intent,
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                    )
+                }
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 }

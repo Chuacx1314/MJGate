@@ -2,6 +2,7 @@ package com.mjgate
 
 import android.app.Activity
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -9,6 +10,8 @@ import android.os.Bundle
 import com.mjgate.crypto.GateCrypto
 import com.mjgate.data.AppPreferences
 import com.mjgate.data.DeviceRepository
+import com.mjgate.service.CarKeepAliveJobService
+import com.mjgate.service.FytKeepAliveController
 import com.mjgate.transport.TransportRouter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -124,6 +127,10 @@ class CameraSnapshotCache(context: Context) {
         }
     }
 
+    fun clearMemory() {
+        memory.clear()
+    }
+
     fun clearDevice(deviceId: String) {
         val prefix = "$deviceId|"
         val it = memory.entries.iterator()
@@ -207,6 +214,14 @@ class MJGateApp : Application() {
         router = TransportRouter(this)
         snapshotCache = CameraSnapshotCache(this)
 
+        FytKeepAliveController.sync(this, prefs)
+        router.ble.setWarmReuseEnabled(prefs.carModeEnabled && prefs.carBleWarmReuse)
+        if (prefs.carModeEnabled && prefs.floatingOverlayMode != AppPreferences.OVERLAY_OFF) {
+            CarKeepAliveJobService.schedule(this)
+        } else {
+            CarKeepAliveJobService.cancel(this)
+        }
+
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
                 aliveActivities++
@@ -221,9 +236,27 @@ class MJGateApp : Application() {
             override fun onActivityDestroyed(activity: Activity) {
                 aliveActivities = (aliveActivities - 1).coerceAtLeast(0)
                 if (aliveActivities == 0 && activity.isFinishing) {
-                    router.softAp.disconnectActive()
+                    val keepSoftApForCarOverlay = prefs.carModeEnabled &&
+                        prefs.floatingOverlayMode != AppPreferences.OVERLAY_OFF
+                    if (!keepSoftApForCarOverlay) {
+                        router.softAp.disconnectActive()
+                    }
                 }
             }
         })
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+            level == ComponentCallbacks2.TRIM_MEMORY_MODERATE ||
+            level == ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        ) {
+            if (::snapshotCache.isInitialized) {
+                snapshotCache.clearMemory()
+            }
+        }
     }
 }

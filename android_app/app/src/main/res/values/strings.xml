@@ -3,4 +3,7 @@
     <string name="app_name">MJGate</string>
     <string name="notif_channel_proximity">MJGate 靠近提醒</string>
     <string name="notif_channel_proximity_desc">靠近家门时显示快捷开门提醒</string>
+    <string name="notif_channel_car_keepalive">MJGate 车机守卫</string>
+    <string name="notif_channel_car_keepalive_desc">仅在车机模式启用时保持常驻快捷控制与状态提示</string>
+    <string name="car_keepalive_wallpaper_desc">MJGate 车机深色静态壁纸（仅用于车机休眠免杀，无需手动设为壁纸）</string>
 </resources>

@@ -12,11 +12,27 @@ class AppPreferences(context: Context) {
 
     var carModeEnabled: Boolean
         get() = prefs.getBoolean("car_mode_enabled", false)
-        set(value) = prefs.edit().putBoolean("car_mode_enabled", value).apply()
+        set(value) { prefs.edit().putBoolean("car_mode_enabled", value).commit() }
 
     var autoStartOnBoot: Boolean
         get() = prefs.getBoolean("auto_start_on_boot", false)
-        set(value) = prefs.edit().putBoolean("auto_start_on_boot", value).apply()
+        set(value) { prefs.edit().putBoolean("auto_start_on_boot", value).commit() }
+
+    /**
+     * Enables dormant static-dark WallpaperService ONLY when carModeEnabled && com.syu.ms exists,
+     * keeping MJGate in FYT's killAllAppButSome() dynamicWhite exemption list.
+     */
+    var carFytWallpaperKeepAlive: Boolean
+        get() = prefs.getBoolean("car_fyt_wallpaper_keep_alive", true)
+        set(value) { prefs.edit().putBoolean("car_fyt_wallpaper_keep_alive", value).commit() }
+
+    /**
+     * Optional 12s short-lived GATT+CCCD reuse in car mode for faster rapid double-presses.
+     * Disabled by default to avoid holding the ESP32's single BLE connection slot.
+     */
+    var carBleWarmReuse: Boolean
+        get() = prefs.getBoolean("car_ble_warm_reuse", false)
+        set(value) { prefs.edit().putBoolean("car_ble_warm_reuse", value).commit() }
 
     /**
      * System-wide floating gate button mode:
@@ -36,7 +52,7 @@ class AppPreferences(context: Context) {
             prefs.edit()
                 .putString("floating_overlay_mode", normalized)
                 .putBoolean("proximity_enabled", normalized == OVERLAY_PROXIMITY)
-                .apply()
+                .commit()
         }
 
     /**
@@ -65,7 +81,7 @@ class AppPreferences(context: Context) {
      */
     var floatingKeepExpanded: Boolean
         get() = prefs.getBoolean("floating_keep_expanded", false)
-        set(value) = prefs.edit().putBoolean("floating_keep_expanded", value).apply()
+        set(value) { prefs.edit().putBoolean("floating_keep_expanded", value).commit() }
 
     /**
      * Expanded floating UI style:
@@ -74,7 +90,7 @@ class AppPreferences(context: Context) {
      */
     var floatingExpandStyle: String
         get() = normalizeExpandStyle(prefs.getString("floating_expand_style", EXPAND_ISLAND).orEmpty())
-        set(value) = prefs.edit().putString("floating_expand_style", normalizeExpandStyle(value)).apply()
+        set(value) { prefs.edit().putString("floating_expand_style", normalizeExpandStyle(value)).commit() }
 
     var floatingBallSizeDp: Int
         get() = prefs.getInt("floating_ball_size_dp", DEFAULT_BALL_SIZE_DP).coerceIn(MIN_BALL_SIZE_DP, MAX_BALL_SIZE_DP)
@@ -122,7 +138,7 @@ class AppPreferences(context: Context) {
 
     var intentBroadcastToken: String
         get() = prefs.getString("intent_broadcast_token", "") ?: ""
-        set(value) = prefs.edit().putString("intent_broadcast_token", value.trim()).apply()
+        set(value) { prefs.edit().putString("intent_broadcast_token", value.trim()).commit() }
 
     var homeWifiSsid: String
         get() = prefs.getString("home_wifi_ssid", "") ?: ""
