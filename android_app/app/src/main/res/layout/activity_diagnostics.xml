@@ -65,7 +65,7 @@
                     </FrameLayout>
                     <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:orientation="vertical">
                         <TextView android:id="@+id/tvDiagSummaryTitle" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="正在检测..." android:textColor="@color/mj_text_primary" android:textSize="18sp" android:textStyle="bold" />
-                        <TextView android:id="@+id/tvDiagSummarySub" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="自动模式：三路并行竞速 · 最快链路" android:textColor="@color/mj_text_secondary" android:textSize="12sp" />
+                        <TextView android:id="@+id/tvDiagSummarySub" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="—" android:textColor="@color/mj_text_secondary" android:textSize="12sp" />
                     </LinearLayout>
                 </LinearLayout>
 
@@ -116,7 +116,7 @@
                 </LinearLayout>
                 <View style="@style/MJGate.RowDivider" />
 
-                <LinearLayout android:layout_width="match_parent" android:layout_height="48dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                <LinearLayout android:id="@+id/rowPhoneWifiSsid" android:layout_width="match_parent" android:layout_height="48dp" android:background="?attr/selectableItemBackground" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
                     <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="当前 Wi-Fi 名称" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
                     <TextView android:id="@+id/tvPhoneWifiSsid" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="—" android:textColor="@color/mj_text_primary" android:textSize="13sp" />
                 </LinearLayout>
@@ -162,7 +162,7 @@
                     <ImageView android:layout_width="18dp" android:layout_height="18dp" android:src="@drawable/ic_tune" app:tint="@color/mj_text_secondary" />
                     <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="12dp" android:layout_weight="1" android:orientation="vertical">
                         <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="蓝牙加密 Ping 实测" android:textColor="@color/mj_text_primary" android:textSize="14sp" />
-                        <TextView android:id="@+id/tvDiagBlePing" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="点击上方「实测蓝牙通信」单独测试 BLE" android:textColor="@color/mj_text_secondary" android:textSize="12sp" />
+                        <TextView android:id="@+id/tvDiagBlePing" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="未测试" android:textColor="@color/mj_text_secondary" android:textSize="12sp" />
                     </LinearLayout>
                 </LinearLayout>
             </LinearLayout>

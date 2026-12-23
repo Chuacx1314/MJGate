@@ -109,7 +109,7 @@
                     android:paddingTop="10dp"
                     android:paddingEnd="18dp"
                     android:paddingBottom="14dp"
-                    android:text="关闭后停止后台服务与悬浮球显示"
+                    android:text=""
                     android:textColor="@color/mj_text_secondary"
                     android:textSize="12sp" />
 
@@ -140,7 +140,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
-                            android:text="开启后不再自动收起，需手动点箭头收起"
+                            android:text="关闭 5s 自动收起"
                             android:textColor="@color/mj_text_secondary"
                             android:textSize="12sp" />
                     </LinearLayout>
@@ -374,7 +374,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
-                            android:text="默认关闭 · 仅后台静默恢复，不抢占导航前台"
+                            android:text="后台静默恢复"
                             android:textColor="@color/mj_text_secondary"
                             android:textSize="12sp" />
                     </LinearLayout>
@@ -386,19 +386,6 @@
                         android:thumb="@drawable/switch_thumb"
                         app:track="@drawable/switch_track" />
                 </LinearLayout>
-
-                <View style="@style/MJGate.RowDivider" />
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:paddingStart="18dp"
-                    android:paddingTop="12dp"
-                    android:paddingEnd="18dp"
-                    android:paddingBottom="14dp"
-                    android:text="车机提示：FYT / Joying 与 TS10S 在 ACC 熄火休眠时会清理非白名单后台，请在车机模式下方「车机防杀与后台保活」卡片中完成配置。"
-                    android:textColor="@color/mj_text_muted"
-                    android:textSize="12sp" />
             </LinearLayout>
 
             <TextView
@@ -442,7 +429,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
-                            android:text="静态壁纸豁免 · 无需设为壁纸，熄火停扫不耗电"
+                            android:text="无需设为壁纸"
                             android:textColor="@color/mj_text_secondary"
                             android:textSize="12sp" />
                     </LinearLayout>
@@ -630,7 +617,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
-                            android:text="默认关闭 · 开启后连按更快，闲置 12s 或熄火即断"
+                            android:text="闲置 12s 或熄火自动断开"
                             android:textColor="@color/mj_text_secondary"
                             android:textSize="12sp" />
                     </LinearLayout>

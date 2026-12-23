@@ -364,9 +364,9 @@ class OnboardingActivity : AppCompatActivity() {
         }
         binding.tvCarBleStatus.setTextColor(ContextCompat.getColor(this, R.color.mj_text_secondary))
         binding.tvCarBleStatus.text = when {
-            bonded.isNotEmpty() -> "点选上方已配对手机输入 6 位码，或点击扫描 BLE"
-            bleShareTransport.hasLeScanner() -> "可先在系统蓝牙配对手机，或点击上方扫描 BLE"
-            else -> "当前车机仅支持经典蓝牙，请在系统蓝牙与手机配对后点刷新"
+            bonded.isNotEmpty() -> ""
+            bleShareTransport.hasLeScanner() -> ""
+            else -> "仅支持经典蓝牙，请先在系统蓝牙配对手机"
         }
     }
 

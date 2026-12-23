@@ -94,7 +94,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
-                            android:text="默认关闭防旧设备卡顿；进首页仅拉首帧快照，手动点播放才拉流"
+                            android:text="进首页拉快照，点播放才拉流"
                             android:textColor="@color/mj_text_secondary"
                             android:textSize="12sp" />
                     </LinearLayout>

@@ -1,6 +1,9 @@
 package com.mjgate.ui
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
@@ -11,6 +14,7 @@ import com.mjgate.model.GateApiException
 import com.mjgate.transport.BleGattTransport
 import com.mjgate.transport.GeoZone
 import com.mjgate.transport.TlsCompat
+import com.mjgate.transport.WifiSsidStatusHelper
 import com.mjgate.util.FeedbackKind
 import com.mjgate.util.UiHelpers
 import kotlinx.coroutines.CancellationException
@@ -59,6 +63,25 @@ class DiagnosticsActivity : AppCompatActivity() {
                 UiHelpers.showFeedback(this, "已断开临时热点", FeedbackKind.INFO)
             }
         }
+        binding.rowPhoneWifiSsid.setOnClickListener {
+            when (binding.tvPhoneWifiSsid.text?.toString()) {
+                WifiSsidStatusHelper.MSG_NEED_LOCATION_SWITCH -> {
+                    UiHelpers.hapticTap(it)
+                    try {
+                        startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                    } catch (_: Exception) {
+                        UiHelpers.showFeedback(this, "请在系统下拉栏开启「位置信息 / GPS」开关", FeedbackKind.WARN)
+                    }
+                }
+                WifiSsidStatusHelper.MSG_MISSING_PERM -> {
+                    UiHelpers.hapticTap(it)
+                    try {
+                        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
 
         runDiagnostics(fromPull = false)
     }
@@ -80,6 +103,14 @@ class DiagnosticsActivity : AppCompatActivity() {
         val net = app.router.softAp.getPhoneNetworkSummary()
         binding.tvPhoneNetType.text = net.networkType
         binding.tvPhoneWifiSsid.text = net.wifiSsid
+        val ssidIssue = net.wifiSsid == WifiSsidStatusHelper.MSG_NEED_LOCATION_SWITCH ||
+            net.wifiSsid == WifiSsidStatusHelper.MSG_MISSING_PERM
+        binding.tvPhoneWifiSsid.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (ssidIssue) R.color.mj_warn_amber else R.color.mj_text_primary
+            )
+        )
         binding.tvPhoneLocalIp.text = net.localIpv4
         binding.tvSoftApState.text = if (net.softApActive) {
             "● 已保持 ${net.softApSsid.orEmpty()}（点此断开）"

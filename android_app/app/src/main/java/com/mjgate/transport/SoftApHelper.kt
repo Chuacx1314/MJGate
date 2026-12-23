@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -15,7 +16,9 @@ import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
 import android.os.SystemClock
+import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 import com.mjgate.model.HomeWifiEntry
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -74,6 +77,28 @@ data class NearbyWifiCandidate(
     }
 }
 
+object WifiSsidStatusHelper {
+    const val MSG_DISCONNECTED = "未连接"
+    const val MSG_MISSING_PERM = "缺少定位权限"
+    const val MSG_NEED_LOCATION_SWITCH = "需开系统定位"
+    const val MSG_HIDDEN_OR_BLOCKED = "系统隐藏/未读取"
+
+    fun resolveDisplayText(
+        isWifiConnected: Boolean,
+        ssid: String,
+        hasFineLocationPerm: Boolean,
+        isLocationEnabled: Boolean
+    ): String {
+        if (ssid.isNotBlank()) return ssid
+        if (!isWifiConnected) return MSG_DISCONNECTED
+        return when {
+            !hasFineLocationPerm -> MSG_MISSING_PERM
+            !isLocationEnabled -> MSG_NEED_LOCATION_SWITCH
+            else -> MSG_HIDDEN_OR_BLOCKED
+        }
+    }
+}
+
 /**
  * Dual-track persistent encrypted SoftAP connector:
  * - Android 6.0.1–9 (API 23–28): silent WifiManager WPA2 connect + bind Wi-Fi Network
@@ -93,7 +118,54 @@ class SoftApHelper(context: Context) {
     @Volatile
     private var activeSession: ActiveSoftAp? = null
 
+    @Volatile
+    private var cachedLiveWifiInfo: WifiInfo? = null
+
     private val sessionListeners = CopyOnWriteArraySet<(Boolean, String?) -> Unit>()
+
+    init {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            registerLocationAwareWifiCallback()
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private fun registerLocationAwareWifiCallback() {
+        val manager = cm ?: return
+        try {
+            val req = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+            val cb = object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    (networkCapabilities.transportInfo as? WifiInfo)?.let {
+                        cachedLiveWifiInfo = it
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    cachedLiveWifiInfo = null
+                }
+            }
+            manager.registerNetworkCallback(req, cb)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun hasFineLocationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+
+    fun isLocationServiceEnabled(): Boolean {
+        val lm = appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return false
+        return try {
+            LocationManagerCompat.isLocationEnabled(lm)
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     fun addSessionListener(listener: (Boolean, String?) -> Unit) {
         sessionListeners.add(listener)
@@ -344,7 +416,15 @@ class SoftApHelper(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val active = cm?.activeNetwork
                 val caps = active?.let { cm?.getNetworkCapabilities(it) }
-                (caps?.transportInfo as? WifiInfo) ?: @Suppress("DEPRECATION") wifiManager?.connectionInfo
+                val fromActive = caps?.transportInfo as? WifiInfo
+                val live = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) cachedLiveWifiInfo else null
+                val candidate = sequenceOf(fromActive, live, @Suppress("DEPRECATION") wifiManager?.connectionInfo)
+                    .filterNotNull()
+                    .firstOrNull { wi ->
+                        HomeWifiEntry.normalizeSsid(wi.ssid).isNotEmpty() ||
+                            HomeWifiEntry.normalizeBssid(wi.bssid).isNotEmpty()
+                    }
+                candidate ?: fromActive ?: @Suppress("DEPRECATION") wifiManager?.connectionInfo
             } else {
                 @Suppress("DEPRECATION")
                 wifiManager?.connectionInfo
@@ -492,10 +572,17 @@ class SoftApHelper(context: Context) {
             ""
         }
         val ssid = currentSsid().orEmpty()
+        val isWifiConnected = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        val wifiLabel = WifiSsidStatusHelper.resolveDisplayText(
+            isWifiConnected = isWifiConnected,
+            ssid = ssid,
+            hasFineLocationPerm = hasFineLocationPermission(),
+            isLocationEnabled = isLocationServiceEnabled()
+        )
         val activeAp = activeSession
         return PhoneNetworkInfo(
             networkType = netType,
-            wifiSsid = if (ssid.isNotBlank()) ssid else if (baseType == "Wi-Fi") "未授权读取" else "未连接",
+            wifiSsid = wifiLabel,
             localIpv4 = ipv4.ifBlank { "无" },
             softApActive = activeAp != null,
             softApSsid = activeAp?.ssid,

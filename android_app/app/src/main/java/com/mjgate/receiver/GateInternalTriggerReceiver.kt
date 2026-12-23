@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.mjgate.MJGateApp
+import com.mjgate.widget.GateWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -16,6 +17,12 @@ import org.json.JSONObject
  */
 class GateInternalTriggerReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == ACTION_WIDGET_PINNED) {
+            lastPinnedAtMs = System.currentTimeMillis()
+            GateWidgetProvider.refreshAll(context)
+            onWidgetPinnedListener?.invoke()
+            return
+        }
         if (intent.action != ACTION_INTERNAL_TRIGGER) return
         val app = context.applicationContext as MJGateApp
         val ch = intent.getIntExtra(EXTRA_CHANNEL, 1).coerceIn(1, 2)
@@ -44,8 +51,15 @@ class GateInternalTriggerReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTION_INTERNAL_TRIGGER = "com.mjgate.internal.ACTION_TRIGGER"
+        const val ACTION_WIDGET_PINNED = "com.mjgate.internal.ACTION_WIDGET_PINNED"
         const val EXTRA_CHANNEL = "channel"
         const val EXTRA_DEVICE_ID = "device_id"
         const val EXTRA_SOURCE = "source"
+
+        @Volatile
+        var lastPinnedAtMs: Long = 0L
+
+        @Volatile
+        var onWidgetPinnedListener: (() -> Unit)? = null
     }
 }

@@ -2,6 +2,8 @@ package com.mjgate.ui
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AppOpsManager
+import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.content.ClipData
 import android.content.ClipDescription
@@ -15,14 +17,17 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
 import android.os.PowerManager
+import android.os.Process
 import android.provider.Settings
 import android.view.View
 import android.widget.LinearLayout
+import android.widget.RemoteViews
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.delay
@@ -36,6 +41,7 @@ import com.mjgate.model.GateIconCatalog
 import com.mjgate.model.HomeWifiEntry
 import com.mjgate.receiver.GateBroadcastAuth
 import com.mjgate.receiver.GateIntentReceiver
+import com.mjgate.receiver.GateInternalTriggerReceiver
 import com.mjgate.service.CarKeepAliveJobService
 import com.mjgate.service.FytKeepAliveController
 import com.mjgate.service.ProximityService
@@ -199,7 +205,18 @@ class QuickAccessActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        GateInternalTriggerReceiver.onWidgetPinnedListener = {
+            runOnUiThread {
+                UiHelpers.hapticConfirm(binding.btnPinWidget)
+                UiHelpers.showFeedback(this, "✓ 小组件已添加到桌面", FeedbackKind.SUCCESS)
+            }
+        }
         refreshUi()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        GateInternalTriggerReceiver.onWidgetPinnedListener = null
     }
 
     private fun requestAndApplyFloatingMode(targetMode: String) {
@@ -560,22 +577,107 @@ class QuickAccessActivity : AppCompatActivity() {
     private fun requestPinWidget() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val mgr = AppWidgetManager.getInstance(this)
-            if (mgr.isRequestPinAppWidgetSupported) {
-                val ok = mgr.requestPinAppWidget(
-                    ComponentName(this, GateWidgetProvider::class.java),
-                    null,
-                    null
+            val provider = ComponentName(this, GateWidgetProvider::class.java)
+            if (isXiaomiFamily() && isMiuiHomeShortcutDenied()) {
+                showWidgetPermissionOrManualDialog(
+                    "检测到系统已拒绝「桌面快捷方式」权限，导致无法一键添加。\n\n请前往权限页开启「桌面快捷方式」，或长按桌面空白处手动添加 MJGate 4×1 小组件。"
                 )
-                if (ok) {
-                    UiHelpers.hapticConfirm(binding.btnPinWidget)
-                    UiHelpers.showFeedback(this, "已拉起系统添加小组件确认框", FeedbackKind.SUCCESS)
+                return
+            }
+            if (mgr.isRequestPinAppWidgetSupported) {
+                val beforeCount = mgr.getAppWidgetIds(provider).size
+                val reqAtMs = System.currentTimeMillis()
+                val dev = app.repo.getActiveDevice()
+                val preview = RemoteViews(packageName, R.layout.widget_gate).apply {
+                    setTextViewText(R.id.tvWidgetTitle, dev?.displayName ?: "MJGate")
+                    setTextViewText(R.id.tvWidgetCh1, (dev?.ch1Label ?: "大门").take(3))
+                    setTextViewText(R.id.tvWidgetCh2, (dev?.ch2Label ?: "单扇").take(3))
+                }
+                val extras = Bundle().apply {
+                    putParcelable(AppWidgetManager.EXTRA_APPWIDGET_PREVIEW, preview)
+                }
+                val successCallback = PendingIntent.getBroadcast(
+                    this,
+                    3101,
+                    Intent(this, GateInternalTriggerReceiver::class.java).apply {
+                        action = GateInternalTriggerReceiver.ACTION_WIDGET_PINNED
+                    },
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
+                val accepted = try {
+                    mgr.requestPinAppWidget(provider, extras, successCallback)
+                } catch (_: Exception) {
+                    false
+                }
+                if (accepted) {
+                    lifecycleScope.launch {
+                        delay(1500L)
+                        if (isFinishing || isDestroyed) return@launch
+                        // If a real system confirmation dialog popped up on top, Activity is paused — do not interrupt it.
+                        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@launch
+                        val confirmed = GateInternalTriggerReceiver.lastPinnedAtMs >= reqAtMs ||
+                            mgr.getAppWidgetIds(provider).size > beforeCount
+                        if (!confirmed) {
+                            showWidgetPermissionOrManualDialog(
+                                "已发送添加请求，但系统未返回添加确认。\n\n在小米 / OnePlus 上常见原因为「桌面快捷方式」权限被拦截或桌面布局已锁定。"
+                            )
+                        }
+                    }
                     return
                 }
             }
         }
+        showManualWidgetDialog()
+    }
+
+    private fun isXiaomiFamily(): Boolean {
+        val m = Build.MANUFACTURER.lowercase(java.util.Locale.US)
+        val b = Build.BRAND.lowercase(java.util.Locale.US)
+        return m.contains("xiaomi") || m.contains("redmi") || m.contains("poco") ||
+            b.contains("xiaomi") || b.contains("redmi") || b.contains("poco")
+    }
+
+    private fun isMiuiHomeShortcutDenied(): Boolean = try {
+        val ops = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+        val method = ops.javaClass.getMethod(
+            "checkOpNoThrow",
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+            String::class.java
+        )
+        val mode = method.invoke(ops, 10017 /* OP_INSTALL_SHORTCUT */, Process.myUid(), packageName) as Int
+        mode != AppOpsManager.MODE_ALLOWED
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun showWidgetPermissionOrManualDialog(message: String) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("未能确认添加小组件")
+            .setMessage(message)
+            .setNegativeButton("手动添加步骤") { _, _ -> showManualWidgetDialog() }
+            .setPositiveButton("去检查权限") { _, _ -> openShortcutOrAppPermissionSettings() }
+            .show()
+    }
+
+    private fun openShortcutOrAppPermissionSettings() {
+        if (isXiaomiFamily()) {
+            val miuiIntent = Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                putExtra("extra_pkgname", packageName)
+            }
+            try {
+                startActivity(miuiIntent)
+                return
+            } catch (_: Exception) {
+            }
+        }
+        openAppDetailsSettings("请检查「桌面快捷方式 / 创建桌面图标」相关权限")
+    }
+
+    private fun showManualWidgetDialog() {
         MaterialAlertDialogBuilder(this)
             .setTitle("手动添加桌面小组件")
-            .setMessage("当前系统版本或车机桌面不支持一键添加（Android 6.0.1 及部分定制桌面常见）。\n\n请按以下步骤操作：\n1. 返回桌面，长按空白处\n2. 选择「小组件 / 窗口小工具」\n3. 找到「MJGate」4×1 快捷组件并拖到桌面")
+            .setMessage("1. 返回桌面，长按空白处\n2. 选择「小组件 / 窗口小工具」\n3. 找到「MJGate」4×1 组件并拖到桌面")
             .setPositiveButton("知道了", null)
             .show()
     }
@@ -668,10 +770,19 @@ class QuickAccessActivity : AppCompatActivity() {
             tv.setTextColor(if (active) darkText else mutedText)
         }
 
-        binding.tvFloatModeDesc.text = when (mode) {
-            AppPreferences.OVERLAY_PROXIMITY -> "范围外完全隐藏，进入范围即持续浮现（无冷却）；连续 2 次离开自动隐藏。"
-            AppPreferences.OVERLAY_ALWAYS -> "悬浮球常驻屏幕任意应用上方，不运行蓝牙 / Wi-Fi / GPS 后台扫描。"
-            else -> "关闭后停止后台服务与悬浮球显示。"
+        when (mode) {
+            AppPreferences.OVERLAY_PROXIMITY -> {
+                binding.tvFloatModeDesc.text = "范围外隐藏，进入即浮现"
+                binding.tvFloatModeDesc.visibility = View.VISIBLE
+            }
+            AppPreferences.OVERLAY_ALWAYS -> {
+                binding.tvFloatModeDesc.text = "常驻屏幕，不运行后台扫描"
+                binding.tvFloatModeDesc.visibility = View.VISIBLE
+            }
+            else -> {
+                binding.tvFloatModeDesc.text = ""
+                binding.tvFloatModeDesc.visibility = View.GONE
+            }
         }
 
         binding.tvTriggerSource.text = when (app.prefs.floatingTriggerSource) {

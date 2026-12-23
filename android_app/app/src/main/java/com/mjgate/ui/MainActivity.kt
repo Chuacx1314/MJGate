@@ -571,10 +571,12 @@ class MainActivity : AppCompatActivity() {
         setChannelStatusText(2, null)
 
         val lastEv = app.repo.getLastEventText()
-        binding.tvFooterWhisper.text = when {
-            lastEv.isNotBlank() -> lastEv
-            dev.role == KeyRole.USER -> "仅授权基础门控与本机设置"
-            else -> "点击门控按钮立即触发"
+        if (lastEv.isNotBlank()) {
+            binding.tvFooterWhisper.text = lastEv
+            binding.tvFooterWhisper.visibility = View.VISIBLE
+        } else {
+            binding.tvFooterWhisper.text = ""
+            binding.tvFooterWhisper.visibility = View.GONE
         }
 
         val statusSuffix = if (dev.role == KeyRole.USER) " · 普通用户" else ""

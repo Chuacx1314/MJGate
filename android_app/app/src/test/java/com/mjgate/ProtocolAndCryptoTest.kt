@@ -54,6 +54,7 @@ import com.mjgate.transport.PreSendArbiter
 import com.mjgate.transport.ProbedLink
 import com.mjgate.transport.TransitionalRacePolicy
 import com.mjgate.transport.WifiObservation
+import com.mjgate.transport.WifiSsidStatusHelper
 import com.mjgate.transport.WifiProximityMatcher
 import com.mjgate.update.AppUpdateParser
 import java.io.File
@@ -1620,6 +1621,30 @@ class ProtocolAndCryptoTest {
             TransitionalRacePolicy.shouldUseTransitionalWifiBleRace(
                 carMode = true, wifiEnabled = true, wifiOrEthActive = false, hasInternet = true, hasRemoteConfig = true
             )
+        )
+    }
+
+    @Test
+    fun v232_wifiSsidStatusHelper_distinguishesPermissionAndLocationSwitch() {
+        assertEquals(
+            "Home_5G",
+            WifiSsidStatusHelper.resolveDisplayText(true, "Home_5G", hasFineLocationPerm = false, isLocationEnabled = false)
+        )
+        assertEquals(
+            WifiSsidStatusHelper.MSG_DISCONNECTED,
+            WifiSsidStatusHelper.resolveDisplayText(false, "", hasFineLocationPerm = true, isLocationEnabled = true)
+        )
+        assertEquals(
+            WifiSsidStatusHelper.MSG_MISSING_PERM,
+            WifiSsidStatusHelper.resolveDisplayText(true, "", hasFineLocationPerm = false, isLocationEnabled = true)
+        )
+        assertEquals(
+            WifiSsidStatusHelper.MSG_NEED_LOCATION_SWITCH,
+            WifiSsidStatusHelper.resolveDisplayText(true, "", hasFineLocationPerm = true, isLocationEnabled = false)
+        )
+        assertEquals(
+            WifiSsidStatusHelper.MSG_HIDDEN_OR_BLOCKED,
+            WifiSsidStatusHelper.resolveDisplayText(true, "", hasFineLocationPerm = true, isLocationEnabled = true)
         )
     }
 }

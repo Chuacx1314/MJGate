@@ -42,9 +42,10 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:gravity="center"
-            android:text="本地端到端加密 · 无需注册账号"
+            android:text=""
             android:textColor="@color/mj_text_secondary"
-            android:textSize="14sp" />
+            android:textSize="14sp"
+            android:visibility="gone" />
 
         <!-- Soft Pill Segmented Switcher -->
         <LinearLayout
@@ -445,7 +446,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:gravity="center"
-                    android:text="已配对手机可直接点选，或点击上方扫描 BLE"
+                    android:text=""
                     android:textColor="@color/mj_text_secondary"
                     android:textSize="13sp" />
 
