@@ -22,18 +22,19 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Pure-Kotlin dispatch planner for AUTO mode:
- * - Phone mode: sorts strictly by measured latency (lowest wins).
- * - Car mode: prioritizes LAN > REMOTE > BLE > AP so the head unit uses fast ~100-300ms HTTP
- *   and avoids holding the ESP32's single BLE connection slot.
- *   If BLE finishes its passive scan first while LAN/REMOTE are still probing, waits up to
- *   CAR_HTTP_GRACE_MS (900ms) for HTTP before falling back to BLE.
+ * Pure-Kotlin dispatch planner for AUTO mode (both phone & car):
+ * - Always prioritizes LAN > REMOTE > BLE > AP so devices use fast ~50-300ms HTTP
+ *   and avoid wasting 1.2-4s on cold BLE GATT handshakes or occupying the ESP32's single BLE slot.
+ * - If BLE finishes its passive broadcast scan first while LAN/REMOTE are still probing, waits up to
+ *   HTTP_GRACE_MS (900ms) for HTTP before falling back to BLE.
+ * - When offline / pure-BLE (neither LAN nor REMOTE pending), dispatches BLE immediately (0ms wait).
  */
 object LinkDispatchPlanner {
-    const val CAR_HTTP_GRACE_MS = 900L
+    const val HTTP_GRACE_MS = 900L
+    const val CAR_HTTP_GRACE_MS = HTTP_GRACE_MS
 
-    fun priorityOf(link: TransportLink, carMode: Boolean): Int {
-        if (!carMode) return 0
+    fun priorityOf(link: TransportLink, preferHttp: Boolean = true): Int {
+        if (!preferHttp) return 0
         return when (link) {
             TransportLink.LAN -> 0
             TransportLink.REMOTE -> 1
@@ -43,8 +44,8 @@ object LinkDispatchPlanner {
         }
     }
 
-    fun sortReadyLinks(links: List<ProbedLink>, carMode: Boolean): List<ProbedLink> =
-        if (!carMode) {
+    fun sortReadyLinks(links: List<ProbedLink>, preferHttp: Boolean = true): List<ProbedLink> =
+        if (!preferHttp) {
             links.sortedBy { it.latencyMs }
         } else {
             links.sortedWith(compareBy<ProbedLink>({ priorityOf(it.link, true) }, { it.latencyMs }))
@@ -52,9 +53,9 @@ object LinkDispatchPlanner {
 
     fun shouldWaitForHttpGrace(
         winner: ProbedLink,
-        carMode: Boolean,
+        preferHttp: Boolean = true,
         pendingLinks: Set<TransportLink>
-    ): Boolean = carMode &&
+    ): Boolean = preferHttp &&
         winner.link == TransportLink.BLE &&
         (TransportLink.LAN in pendingLinks || TransportLink.REMOTE in pendingLinks)
 }
@@ -250,7 +251,7 @@ class LinkProbeManager(
     fun getFreshReadyLinks(
         profile: GateDeviceProfile,
         allowRemote: Boolean,
-        carMode: Boolean = false
+        preferHttp: Boolean = true
     ): List<ProbedLink> {
         val fp = softAp.networkFingerprint()
         val now = System.currentTimeMillis()
@@ -267,7 +268,7 @@ class LinkProbeManager(
                     (allowRemote || p.link != TransportLink.REMOTE) &&
                     (now - p.timestampMs) <= ttlFor(p.link)
             }
-            return LinkDispatchPlanner.sortReadyLinks(fresh, carMode)
+            return LinkDispatchPlanner.sortReadyLinks(fresh, preferHttp)
         }
     }
 
@@ -290,21 +291,21 @@ class LinkProbeManager(
         profile: GateDeviceProfile,
         allowRemote: Boolean,
         excluded: Set<TransportLink>,
-        carMode: Boolean = false
+        preferHttp: Boolean = true
     ): ProbedLink? {
         val race = getOrStartRace(profile, allowRemote)
         val filteredExcluded = if (allowRemote) excluded else (excluded + TransportLink.REMOTE)
-        val first = race.registerWaiter(filteredExcluded, allowRemote, carMode).await() ?: return null
+        val first = race.registerWaiter(filteredExcluded, allowRemote, preferHttp).await() ?: return null
         if (!allowRemote && first.link == TransportLink.REMOTE) return null
 
         val pendingNow = race.pendingLinks(filteredExcluded, allowRemote)
-        if (!LinkDispatchPlanner.shouldWaitForHttpGrace(first, carMode, pendingNow)) {
+        if (!LinkDispatchPlanner.shouldWaitForHttpGrace(first, preferHttp, pendingNow)) {
             return first
         }
 
-        // Car-mode grace window: BLE passive scan won first, give LAN/REMOTE up to 900ms
-        // so car head unit uses fast HTTP and avoids occupying the ESP32's single BLE slot.
-        val deadlineMs = System.currentTimeMillis() + LinkDispatchPlanner.CAR_HTTP_GRACE_MS
+        // HTTP grace window (both phone & car): BLE passive scan finished first,
+        // give LAN/REMOTE up to 900ms so devices use fast HTTP instead of slow cold BLE GATT.
+        val deadlineMs = System.currentTimeMillis() + LinkDispatchPlanner.HTTP_GRACE_MS
         val httpTargets = buildSet {
             add(TransportLink.LAN)
             if (allowRemote) add(TransportLink.REMOTE)
@@ -542,8 +543,8 @@ class LinkProbeManager(
         const val NET_TTL_MS = 25_000L
         const val BLE_TTL_MS = 12_000L
         private const val BLE_SCAN_MS = 1600L
-        // Passive scan finds adv in ~200-300ms; add modest GATT handshake estimate so LAN (30ms) wins
-        // when both are available, while fast remote HTTPS still competes fairly.
-        private const val BLE_HANDSHAKE_ESTIMATE_MS = 280L
+        // Passive scan finds adv in ~100-300ms without connecting; reflect realistic cold GATT handshake (~1.8s)
+        // so diagnostics and latency displays match real-world BLE execution speed.
+        private const val BLE_HANDSHAKE_ESTIMATE_MS = 1800L
     }
 }

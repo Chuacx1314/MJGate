@@ -466,16 +466,16 @@ class TransportRouter(context: Context) {
                     tried.add(TransportLink.LAN)
                 }
 
-                // 1. Instant dispatch using fresh READY links (latency on phone; LAN>REMOTE>BLE on car)
-                val cachedReady = probeManager.getFreshReadyLinks(profile, allowRemote, carMode = carMode)
+                // 1. Instant dispatch using fresh READY links (unified LAN > REMOTE > BLE > AP)
+                val cachedReady = probeManager.getFreshReadyLinks(profile, allowRemote, preferHttp = true)
                 for (candidate in cachedReady) {
                     if (!tried.add(candidate.link)) continue
                     dispatchProbed(candidate)?.let { return@withContext it }
                 }
 
-                // 2. Parallel Happy-Eyeballs race (car mode adds 900ms HTTP grace when BLE wins first)
+                // 2. Parallel Happy-Eyeballs race (900ms HTTP grace when BLE wins first and HTTP is pending)
                 while (true) {
-                    val next = probeManager.awaitNextReadyLink(profile, allowRemote, tried, carMode = carMode) ?: break
+                    val next = probeManager.awaitNextReadyLink(profile, allowRemote, tried, preferHttp = true) ?: break
                     if (!tried.add(next.link)) continue
                     dispatchProbed(next)?.let { return@withContext it }
                 }

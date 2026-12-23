@@ -1535,20 +1535,20 @@ class ProtocolAndCryptoTest {
         val lanSlow = ProbedLink(TransportLink.LAN, LinkProbeState.READY, 320L, 1_000L)
         val remMid = ProbedLink(TransportLink.REMOTE, LinkProbeState.READY, 250L, 1_000L)
 
-        // Phone mode: strictly lowest latency first
-        val phoneOrder = LinkDispatchPlanner.sortReadyLinks(listOf(lanSlow, remMid, bleFast), carMode = false)
-        assertEquals(listOf(TransportLink.BLE, TransportLink.REMOTE, TransportLink.LAN), phoneOrder.map { it.link })
+        // Pure latency sort when preferHttp = false (legacy comparator)
+        val rawOrder = LinkDispatchPlanner.sortReadyLinks(listOf(lanSlow, remMid, bleFast), preferHttp = false)
+        assertEquals(listOf(TransportLink.BLE, TransportLink.REMOTE, TransportLink.LAN), rawOrder.map { it.link })
 
-        // Car mode: LAN > REMOTE > BLE
-        val carOrder = LinkDispatchPlanner.sortReadyLinks(listOf(bleFast, remMid, lanSlow), carMode = true)
-        assertEquals(listOf(TransportLink.LAN, TransportLink.REMOTE, TransportLink.BLE), carOrder.map { it.link })
+        // Unified AUTO default (both phone & car): LAN > REMOTE > BLE even if BLE probe returned fastest
+        val httpFirstOrder = LinkDispatchPlanner.sortReadyLinks(listOf(bleFast, remMid, lanSlow))
+        assertEquals(listOf(TransportLink.LAN, TransportLink.REMOTE, TransportLink.BLE), httpFirstOrder.map { it.link })
 
-        // Grace window triggers ONLY in car mode when BLE wins while LAN/REMOTE pending
-        assertTrue(LinkDispatchPlanner.shouldWaitForHttpGrace(bleFast, carMode = true, setOf(TransportLink.LAN)))
-        assertTrue(LinkDispatchPlanner.shouldWaitForHttpGrace(bleFast, carMode = true, setOf(TransportLink.REMOTE)))
-        assertFalse(LinkDispatchPlanner.shouldWaitForHttpGrace(bleFast, carMode = true, emptySet()))
-        assertFalse(LinkDispatchPlanner.shouldWaitForHttpGrace(lanSlow, carMode = true, setOf(TransportLink.REMOTE)))
-        assertFalse(LinkDispatchPlanner.shouldWaitForHttpGrace(bleFast, carMode = false, setOf(TransportLink.LAN)))
+        // Grace window triggers whenever BLE wins first while LAN/REMOTE are still pending; 0ms wait when pure-BLE
+        assertTrue(LinkDispatchPlanner.shouldWaitForHttpGrace(bleFast, preferHttp = true, setOf(TransportLink.LAN)))
+        assertTrue(LinkDispatchPlanner.shouldWaitForHttpGrace(bleFast, preferHttp = true, setOf(TransportLink.REMOTE)))
+        assertFalse(LinkDispatchPlanner.shouldWaitForHttpGrace(bleFast, preferHttp = true, emptySet()))
+        assertFalse(LinkDispatchPlanner.shouldWaitForHttpGrace(lanSlow, preferHttp = true, setOf(TransportLink.REMOTE)))
+        assertFalse(LinkDispatchPlanner.shouldWaitForHttpGrace(bleFast, preferHttp = false, setOf(TransportLink.LAN)))
     }
 
     @Test
