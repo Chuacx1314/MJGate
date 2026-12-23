@@ -113,11 +113,15 @@ class ProximityService : Service() {
         }
 
         val dev = app.repo.getActiveDevice()
-        if (intent?.action == ACTION_REFRESH) {
+        if (intent?.action == ACTION_REFRESH || intent?.action == ACTION_PREVIEW_EXPAND) {
+            val forcePreview = intent.action == ACTION_PREVIEW_EXPAND
             mainHandler.post {
+                if (forcePreview && !overlay.isShowing()) {
+                    overlay.show(dev)
+                }
                 if (overlay.isShowing()) {
                     overlay.updateProfile(dev)
-                    overlay.applyExpandPreference()
+                    overlay.applyExpandPreference(forcePreviewExpand = forcePreview)
                 }
             }
         }
@@ -504,12 +508,25 @@ class ProximityService : Service() {
 
         const val EXTRA_FROM_BOOT = "extra_from_boot"
         const val ACTION_REFRESH = "com.mjgate.service.ACTION_REFRESH_OVERLAY"
+        const val ACTION_PREVIEW_EXPAND = "com.mjgate.service.ACTION_PREVIEW_EXPAND"
 
         fun start(context: Context, fromBoot: Boolean = false) {
             val intent = Intent(context, ProximityService::class.java).apply {
                 putExtra(EXTRA_FROM_BOOT, fromBoot)
             }
             ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun previewExpandedIfActive(context: Context) {
+            val prefs = AppPreferences.get(context)
+            if (prefs.floatingOverlayMode == AppPreferences.OVERLAY_OFF) return
+            val intent = Intent(context, ProximityService::class.java).apply {
+                action = ACTION_PREVIEW_EXPAND
+            }
+            try {
+                ContextCompat.startForegroundService(context, intent)
+            } catch (_: Exception) {
+            }
         }
 
         fun refreshIfActive(context: Context) {

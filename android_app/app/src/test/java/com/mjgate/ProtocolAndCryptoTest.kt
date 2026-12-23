@@ -35,11 +35,13 @@ import com.mjgate.model.ReverseSharePayload
 import com.mjgate.model.ShareToken
 import com.mjgate.model.TransportMode
 import com.mjgate.model.ZoomMath
+import com.mjgate.transport.BleTimingProfile
 import com.mjgate.transport.GeoMath
 import com.mjgate.transport.GeoZone
 import com.mjgate.transport.Go2RtcClient
 import com.mjgate.transport.WifiObservation
 import com.mjgate.transport.WifiProximityMatcher
+import com.mjgate.update.AppUpdateParser
 import java.io.File
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
@@ -1333,5 +1335,75 @@ class ProtocolAndCryptoTest {
                 nowElapsedMs = nowMs, maxAgeMs = 12_000L, minRssiDbm = -80
             )
         )
+    }
+
+    @Test
+    fun appUpdateParser_githubAndVersionJsonAndAuthGuard() {
+        assertEquals(
+            "https://api.github.com/repos/Chuacx1314/MJGate/releases/latest",
+            AppUpdateParser.normalizeCheckUrl("https://github.com/Chuacx1314/MJGate")
+        )
+        assertEquals(
+            "https://api.github.com/repos/Chuacx1314/MJGate/releases/latest",
+            AppUpdateParser.normalizeCheckUrl("https://github.com/Chuacx1314/MJGate/releases/")
+        )
+        assertEquals(
+            "https://nas.example.com/mj/version.json",
+            AppUpdateParser.normalizeCheckUrl("https://nas.example.com/mj/version.json")
+        )
+
+        // Same-origin auth isolation: NEVER leak remote gate headers to GitHub
+        assertTrue(AppUpdateParser.isSameOrigin("https://gate.example.com/up/v.json", "https://gate.example.com/api"))
+        assertFalse(AppUpdateParser.isSameOrigin("https://api.github.com/repos/Chuacx1314/MJGate/releases/latest", "https://gate.example.com"))
+        assertFalse(AppUpdateParser.isSameOrigin("http://gate.example.com/v.json", "https://gate.example.com"))
+
+        // GitHub Releases API parsing (prefers *release*.apk + extracts sha256 digest)
+        val sha = "a".repeat(64)
+        val ghBody = """
+            {
+              "tag_name": "v2.3.0",
+              "body": "新增功能说明",
+              "assets": [
+                {"name": "app-debug.apk", "browser_download_url": "https://github.com/Chuacx1314/MJGate/releases/download/v2.3.0/app-debug.apk"},
+                {"name": "MJGate-v2.3.0-release.apk", "browser_download_url": "https://github.com/Chuacx1314/MJGate/releases/download/v2.3.0/MJGate-v2.3.0-release.apk", "digest": "sha256:$sha"}
+              ]
+            }
+        """.trimIndent()
+        val ghInfo = AppUpdateParser.parseReleaseJson("https://api.github.com/repos/Chuacx1314/MJGate/releases/latest", ghBody)
+        assertEquals("2.3.0", ghInfo.versionName)
+        assertTrue(ghInfo.apkUrl.endsWith("MJGate-v2.3.0-release.apk"))
+        assertEquals(sha, ghInfo.sha256)
+        assertTrue(AppUpdateParser.isNewerThan(ghInfo, 17, "2.2.0"))
+        assertFalse(AppUpdateParser.isNewerThan(ghInfo, 17, "2.3.0"))
+        assertFalse(AppUpdateParser.isNewerThan(ghInfo, 17, "2.3.1"))
+
+        // Self-hosted version.json with relative apkUrl
+        val selfBody = """{"versionCode":18,"versionName":"2.2.1","apkUrl":"MJGate-v2.2.1-release.apk","sha256":"${"b".repeat(64)}","changelog":"fix"}"""
+        val selfInfo = AppUpdateParser.parseReleaseJson("https://nas.example.com/mj/version.json", selfBody)
+        assertEquals(18, selfInfo.versionCode)
+        assertEquals("https://nas.example.com/mj/MJGate-v2.2.1-release.apk", selfInfo.apkUrl)
+        assertTrue(AppUpdateParser.isNewerThan(selfInfo, 17, "2.2.0"))
+        assertFalse(AppUpdateParser.isNewerThan(selfInfo, 18, "2.2.1"))
+    }
+
+    @Test
+    fun bleTimingProfile_legacyAndModernAndShareTokenUpd() {
+        val legacy = BleTimingProfile.forSdk(23)
+        assertTrue(legacy.skipMtuNegotiation)
+        assertEquals(180L, legacy.postScanDelayMs)
+        assertTrue(legacy.connectTimeoutMs >= 5000L)
+        assertTrue(legacy.responseTimeoutMs >= 7000L)
+
+        val modern = BleTimingProfile.forSdk(35)
+        assertFalse(modern.skipMtuNegotiation)
+        assertEquals(0L, modern.postScanDelayMs)
+        assertEquals(800L, modern.mtuTimeoutMs)
+
+        val keyB64 = Base64Codec.encode(GateCrypto.hexToBytes("00112233445566778899aabbccddeeff"))
+        val tok = ShareToken(
+            deviceId = "844693E6F7E0", slotId = 1, role = KeyRole.USER, name = "Car",
+            keyB64 = keyB64, updateUrl = "https://nas.example.com/mj/version.json"
+        )
+        assertEquals("https://nas.example.com/mj/version.json", ShareToken.decode(tok.encode()).updateUrl)
     }
 }

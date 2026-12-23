@@ -259,6 +259,14 @@
                     <TextView android:id="@+id/tvRowBackupVal" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="仅设备配置" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
                     <ImageView android:layout_width="18dp" android:layout_height="18dp" android:layout_marginStart="6dp" android:src="@drawable/ic_chevron_right" />
                 </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:id="@+id/rowAppUpdate" android:layout_width="match_parent" android:layout_height="@dimen/mj_row_height" android:background="?attr/selectableItemBackground" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="14dp">
+                    <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_ota" app:tint="@color/mj_text_primary" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="应用版本与更新" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <TextView android:id="@+id/tvRowAppUpdateVal" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="v2.2.0" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                    <ImageView android:layout_width="18dp" android:layout_height="18dp" android:layout_marginStart="6dp" android:src="@drawable/ic_chevron_right" />
+                </LinearLayout>
             </LinearLayout>
         </LinearLayout>
     </ScrollView>

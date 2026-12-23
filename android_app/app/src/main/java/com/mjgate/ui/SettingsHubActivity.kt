@@ -3,11 +3,17 @@ package com.mjgate.ui
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.mjgate.BuildConfig
 import com.mjgate.MJGateApp
+import com.mjgate.R
 import com.mjgate.data.AppPreferences
 import com.mjgate.databinding.ActivitySettingsHubBinding
 import com.mjgate.model.GateDeviceProfile
@@ -15,8 +21,12 @@ import com.mjgate.model.KeyRole
 import com.mjgate.model.TransportMode
 import com.mjgate.service.ProximityService
 import com.mjgate.transport.GeoMath
+import com.mjgate.update.AppReleaseInfo
+import com.mjgate.update.AppUpdateManager
+import com.mjgate.update.AppUpdateParser
 import com.mjgate.util.BackupUiHelper
 import com.mjgate.util.FeedbackKind
+import java.io.File
 import com.mjgate.util.SyncBannerController
 import com.mjgate.util.UiHelpers
 import com.mjgate.widget.GateWidgetProvider
@@ -31,6 +41,8 @@ class SettingsHubActivity : AppCompatActivity() {
     private var syncJob: Job? = null
     private var suppressCarSwitch = false
     private var pendingExportPassword: String? = null
+    private var pendingInstallApk: File? = null
+    private val updateManager by lazy { AppUpdateManager(this) }
 
     private val exportBackupLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -101,6 +113,7 @@ class SettingsHubActivity : AppCompatActivity() {
         binding.rowDiagnostics.setOnClickListener { startActivity(Intent(this, DiagnosticsActivity::class.java)) }
         binding.rowLocalDevices.setOnClickListener { showLocalDeviceDialog() }
         binding.rowBackupRestore.setOnClickListener { showBackupRestoreDialog() }
+        binding.rowAppUpdate.setOnClickListener { showAppUpdateDialog() }
 
         binding.swConfirmTrigger.setOnCheckedChangeListener { _, checked ->
             app.prefs.confirmBeforeTrigger = checked
@@ -111,6 +124,16 @@ class SettingsHubActivity : AppCompatActivity() {
         super.onResume()
         refreshSummary()
         syncLiveStatus(fromPull = false)
+        // If user just returned from granting "Install unknown apps", prompt pending APK install
+        val apk = pendingInstallApk
+        if (apk != null && apk.exists() && !updateManager.needsInstallPermission()) {
+            pendingInstallApk = null
+            try {
+                updateManager.launchInstaller(this, apk)
+            } catch (e: Exception) {
+                UiHelpers.showFeedback(this, "拉起安装器失败：${e.message}", FeedbackKind.ERROR)
+            }
+        }
     }
 
     private fun syncLiveStatus(fromPull: Boolean) {
@@ -196,6 +219,7 @@ class SettingsHubActivity : AppCompatActivity() {
         }
         binding.tvRowKeyLabel.text = dev.keyLabel
         binding.tvRowBackupVal.text = "共 ${app.repo.getDevices().size} 台"
+        binding.tvRowAppUpdateVal.text = "v${BuildConfig.VERSION_NAME}"
 
         binding.swConfirmTrigger.isChecked = app.prefs.confirmBeforeTrigger
     }
@@ -246,6 +270,169 @@ class SettingsHubActivity : AppCompatActivity() {
                 }
             }
             .show()
+    }
+
+    private fun showAppUpdateDialog() {
+        val curUrl = app.prefs.appUpdateUrl
+        val isDefault = curUrl.equals(AppPreferences.DEFAULT_UPDATE_URL, ignoreCase = true)
+        val sourceLabel = if (isDefault) "默认 GitHub（Chuacx1314/MJGate）" else curUrl
+        val options = arrayOf(
+            "立即检查更新",
+            "设置自定义更新源（当前：${if (isDefault) "默认 GitHub" else "自定义"}）",
+            "同源远程鉴权：${if (app.prefs.appUpdateUseRemoteAuth) "开" else "关"}（仅自建同域名生效）",
+            "恢复默认 GitHub 更新源"
+        )
+        MaterialAlertDialogBuilder(this)
+            .setTitle("应用更新（当前 v${BuildConfig.VERSION_NAME}）")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> checkForAppUpdate(curUrl)
+                    1 -> UiHelpers.showTextInputDialog(
+                        context = this,
+                        title = "设置更新源 URL",
+                        initial = curUrl,
+                        hint = "GitHub 仓库链接或 version.json 地址"
+                    ) { raw ->
+                        app.prefs.appUpdateUrl = raw.trim()
+                        UiHelpers.showFeedback(
+                            this,
+                            if (raw.isBlank()) "已恢复默认 GitHub 更新源" else "已保存更新源",
+                            FeedbackKind.SUCCESS
+                        )
+                    }
+                    2 -> {
+                        app.prefs.appUpdateUseRemoteAuth = !app.prefs.appUpdateUseRemoteAuth
+                        UiHelpers.showFeedback(
+                            this,
+                            "同源鉴权已${if (app.prefs.appUpdateUseRemoteAuth) "开启（绝不发给 GitHub）" else "关闭"}",
+                            FeedbackKind.INFO
+                        )
+                    }
+                    3 -> {
+                        app.prefs.appUpdateUrl = ""
+                        UiHelpers.showFeedback(this, "已恢复默认：$sourceLabel", FeedbackKind.SUCCESS)
+                    }
+                }
+            }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    private fun checkForAppUpdate(rawUrl: String) {
+        UiHelpers.showFeedback(this, "正在检查新版本...", FeedbackKind.INFO)
+        val dev = app.repo.getActiveDevice()
+        lifecycleScope.launch {
+            try {
+                val info = updateManager.checkLatest(rawUrl, app.prefs.appUpdateUseRemoteAuth, dev)
+                val isNewer = AppUpdateParser.isNewerThan(info, BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)
+                if (!isNewer) {
+                    UiHelpers.showFeedback(
+                        this@SettingsHubActivity,
+                        "已是最新版本 v${BuildConfig.VERSION_NAME}（线上 v${info.versionName}）",
+                        FeedbackKind.SUCCESS
+                    )
+                    return@launch
+                }
+                val codeLine = info.versionCode?.let { "（Build $it）" }.orEmpty()
+                val shaLine = if (!info.sha256.isNullOrBlank()) "\n校验：已附带 SHA-256" else "\n校验：未附带 SHA-256"
+                val logText = info.changelog.ifBlank { "无更新说明" }
+                MaterialAlertDialogBuilder(this@SettingsHubActivity)
+                    .setTitle("发现新版本 v${info.versionName}$codeLine")
+                    .setMessage("来源：${info.sourceKind}$shaLine\n\n$logText")
+                    .setNegativeButton("稍后再说", null)
+                    .setPositiveButton("立即下载安装") { _, _ ->
+                        startApkDownloadAndInstall(info)
+                    }
+                    .show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                UiHelpers.showFeedback(this@SettingsHubActivity, "检查更新失败：${e.message}", FeedbackKind.ERROR)
+            }
+        }
+    }
+
+    private fun startApkDownloadAndInstall(info: AppReleaseInfo) {
+        val padH = UiHelpers.dp(this, 22)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padH, UiHelpers.dp(this@SettingsHubActivity, 14), padH, UiHelpers.dp(this@SettingsHubActivity, 8))
+        }
+        val tvMsg = TextView(this).apply {
+            text = "正在连接下载..."
+            setTextColor(ContextCompat.getColor(context, R.color.mj_text_primary))
+            textSize = 14f
+        }
+        val pb = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                UiHelpers.dp(this@SettingsHubActivity, 6)
+            ).apply { topMargin = UiHelpers.dp(this@SettingsHubActivity, 12) }
+        }
+        container.addView(tvMsg)
+        container.addView(pb)
+
+        val dlJobHolder = arrayOfNulls<Job>(1)
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("正在下载 v${info.versionName}")
+            .setView(container)
+            .setCancelable(false)
+            .setNegativeButton("取消") { _, _ -> dlJobHolder[0]?.cancel() }
+            .show()
+
+        val dev = app.repo.getActiveDevice()
+        dlJobHolder[0] = lifecycleScope.launch {
+            try {
+                val apkFile = updateManager.downloadAndVerifyApk(
+                    info = info,
+                    useRemoteAuth = app.prefs.appUpdateUseRemoteAuth,
+                    activeProfile = dev
+                ) { pct, written, total ->
+                    runOnUiThread {
+                        if (pct >= 0 && total > 0L) {
+                            pb.isIndeterminate = false
+                            pb.progress = pct
+                            tvMsg.text = String.format(
+                                java.util.Locale.US,
+                                "已下载 %d%%（%.1f / %.1f MB）",
+                                pct,
+                                written / (1024.0 * 1024.0),
+                                total / (1024.0 * 1024.0)
+                            )
+                        } else {
+                            pb.isIndeterminate = true
+                            tvMsg.text = String.format(
+                                java.util.Locale.US,
+                                "已下载 %.1f MB...",
+                                written / (1024.0 * 1024.0)
+                            )
+                        }
+                    }
+                }
+                dialog.dismiss()
+                if (updateManager.needsInstallPermission()) {
+                    pendingInstallApk = apkFile
+                    MaterialAlertDialogBuilder(this@SettingsHubActivity)
+                        .setTitle("需要允许安装未知应用")
+                        .setMessage("下载并校验完成。请在系统设置中开启 MJGate 的「安装未知应用」权限，返回后将自动继续安装。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("去开启") { _, _ ->
+                            updateManager.openInstallPermissionSettings(this@SettingsHubActivity)
+                        }
+                        .show()
+                } else {
+                    updateManager.launchInstaller(this@SettingsHubActivity, apkFile)
+                }
+            } catch (e: CancellationException) {
+                dialog.dismiss()
+                throw e
+            } catch (e: Exception) {
+                dialog.dismiss()
+                UiHelpers.showFeedback(this@SettingsHubActivity, "更新失败：${e.message}", FeedbackKind.ERROR)
+            }
+        }
     }
 
     private fun showBackupRestoreDialog() {

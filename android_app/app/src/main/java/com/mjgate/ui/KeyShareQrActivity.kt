@@ -80,6 +80,7 @@ class KeyShareQrActivity : AppCompatActivity() {
     private var camBasicUser = ""
     private var camBasicPass = ""
     private var homeWifis: List<HomeWifiEntry> = emptyList()
+    private var updateUrl: String? = null
     private var currentToken = ""
     private var currentBitmap: Bitmap? = null
     private var bleSenderSession: KeyShareBleTransport.SenderSession? = null
@@ -155,6 +156,7 @@ class KeyShareQrActivity : AppCompatActivity() {
                 emptyList()
             }
         }.orEmpty()
+        updateUrl = intent.getStringExtra("update_url")?.takeIf { it.isNotBlank() }
 
         binding.btnBack.setOnClickListener { finish() }
         binding.btnDone.setOnClickListener { finish() }
@@ -415,7 +417,8 @@ class KeyShareQrActivity : AppCompatActivity() {
             camReuseGateAuth = if (binding.swIncludeCam.isChecked) camReuseGateAuth else true,
             camBasicUser = if (binding.swIncludeCam.isChecked) camBasicUser.ifBlank { null } else null,
             camBasicPass = if (binding.swIncludeCam.isChecked) camBasicPass.ifBlank { null } else null,
-            homeWifis = if (binding.swIncludeHomeWifi.isChecked && homeWifis.isNotEmpty()) homeWifis else null
+            homeWifis = if (binding.swIncludeHomeWifi.isChecked && homeWifis.isNotEmpty()) homeWifis else null,
+            updateUrl = updateUrl
         )
         currentToken = tok.encode()
         // Never expose raw key token plaintext on screen

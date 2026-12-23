@@ -32,6 +32,60 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
+data class BleTimingProfile(
+    val skipMtuNegotiation: Boolean,
+    val postScanDelayMs: Long,
+    val scanTimeoutMs: Long,
+    val connectTimeoutMs: Long,
+    val discoverTimeoutMs: Long,
+    val mtuTimeoutMs: Long,
+    val postMtuTimeoutDelayMs: Long,
+    val cccdTimeoutMs: Long,
+    val readInfoTimeoutMs: Long,
+    val writeAckTimeoutMs: Long,
+    val responseTimeoutMs: Long,
+    val interOpGapMs: Long
+) {
+    companion object {
+        /**
+         * Android 6.0.1–7.1 (API < 26) Bluedroid stack frequently stalls when requestMtu(247)
+         * times out or connectGatt starts 0ms after stopLeScan(). Use conservative timings
+         * and skip MTU negotiation (stable 23B chunks) on legacy head units.
+         */
+        fun forSdk(sdkInt: Int): BleTimingProfile = if (sdkInt < Build.VERSION_CODES.O) {
+            BleTimingProfile(
+                skipMtuNegotiation = true,
+                postScanDelayMs = 180L,
+                scanTimeoutMs = 3000L,
+                connectTimeoutMs = 5500L,
+                discoverTimeoutMs = 5500L,
+                mtuTimeoutMs = 0L,
+                postMtuTimeoutDelayMs = 0L,
+                cccdTimeoutMs = 2500L,
+                readInfoTimeoutMs = 3500L,
+                writeAckTimeoutMs = 2500L,
+                responseTimeoutMs = 7000L,
+                interOpGapMs = 260L
+            )
+        } else {
+            BleTimingProfile(
+                skipMtuNegotiation = false,
+                postScanDelayMs = 0L,
+                scanTimeoutMs = 1600L,
+                connectTimeoutMs = 3000L,
+                discoverTimeoutMs = 4000L,
+                mtuTimeoutMs = 800L,
+                postMtuTimeoutDelayMs = 120L,
+                cccdTimeoutMs = 1500L,
+                readInfoTimeoutMs = 2200L,
+                writeAckTimeoutMs = 1800L,
+                responseTimeoutMs = 5500L,
+                interOpGapMs = 120L
+            )
+        }
+    }
+}
+
 data class BleDiagnosis(
     val hardwareSupported: Boolean,
     val adapterEnabled: Boolean,
@@ -391,19 +445,20 @@ class BleGattTransport(private val context: Context) {
         if (!hasBlePermissions()) throw GateApiException("ERR_BLE_PERM", "缺少蓝牙扫描/连接权限")
         if (!isAdapterEnabled()) throw GateApiException("ERR_BLE_OFF", "蓝牙未开启")
 
+        val timing = BleTimingProfile.forSdk(Build.VERSION.SDK_INT)
         val t0 = System.currentTimeMillis()
         // Wait out remaining post-close quiet window ONLY when starting a subsequent BLE op
         // instead of blocking the previous transaction's return (§6.5).
         val sinceClose = t0 - lastGattCloseAtMs
-        if (lastGattCloseAtMs > 0L && sinceClose in 0L until INTER_OP_GAP_MS) {
-            delay(INTER_OP_GAP_MS - sinceClose)
+        if (lastGattCloseAtMs > 0L && sinceClose in 0L until timing.interOpGapMs) {
+            delay(timing.interOpGapMs - sinceClose)
         }
 
         val cached = getCachedDevice(targetDeviceId)
         // Only direct-connect cached device when a real broadcast was seen within FRESH_BROADCAST_TTL_MS
         if (cached != null && hasFreshBroadcast(targetDeviceId, FRESH_BROADCAST_TTL_MS)) {
             try {
-                return@withLock connectWithRetry(cached, targetDeviceId, lastRssi, t0, onBeforeSend, frameBuilder)
+                return@withLock connectWithRetry(cached, targetDeviceId, lastRssi, t0, timing, onBeforeSend, frameBuilder)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: GateApiException) {
@@ -420,10 +475,14 @@ class BleGattTransport(private val context: Context) {
             }
         }
 
-        val (device, rssi, _) = scanForDeviceInternal(targetDeviceId, 1600L)
+        val (device, rssi, _) = scanForDeviceInternal(targetDeviceId, timing.scanTimeoutMs)
             ?: throw GateApiException("ERR_BLE_NOT_FOUND", "附近未发现门控蓝牙信号")
 
-        return@withLock connectWithRetry(device, targetDeviceId, rssi, t0, onBeforeSend, frameBuilder)
+        if (timing.postScanDelayMs > 0L) {
+            delay(timing.postScanDelayMs)
+        }
+
+        return@withLock connectWithRetry(device, targetDeviceId, rssi, t0, timing, onBeforeSend, frameBuilder)
     }
 
     private suspend fun connectWithRetry(
@@ -431,6 +490,7 @@ class BleGattTransport(private val context: Context) {
         targetDeviceId: String?,
         rssi: Int?,
         startMs: Long,
+        timing: BleTimingProfile,
         onBeforeSend: () -> Unit,
         frameBuilder: (nonce: ByteArray) -> ByteArray
     ): BleExchangeResult {
@@ -440,7 +500,7 @@ class BleGattTransport(private val context: Context) {
             onBeforeSend()
         }
         return try {
-            connectAndExchange(device, targetDeviceId, rssi, startMs, wrappedBeforeSend, frameBuilder, allowRefresh = true)
+            connectAndExchange(device, targetDeviceId, rssi, startMs, timing, wrappedBeforeSend, frameBuilder, allowRefresh = true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: GateApiException) {
@@ -448,11 +508,13 @@ class BleGattTransport(private val context: Context) {
                 e.code == "ERR_BLE_DISCOVER" ||
                     e.code == "ERR_BLE_SERVICE" ||
                     e.code == "ERR_BLE_DISCONNECTED" ||
-                    e.code == "ERR_BLE_CONNECT"
+                    e.code == "ERR_BLE_CONNECT" ||
+                    e.code == "ERR_BLE_TIMEOUT" ||
+                    e.code == "ERR_BLE_CCCD"
                 )
             if (!retryable) throw e
-            delay(250L)
-            connectAndExchange(device, targetDeviceId, rssi, startMs, wrappedBeforeSend, frameBuilder, allowRefresh = true)
+            delay(if (timing.skipMtuNegotiation) 400L else 250L)
+            connectAndExchange(device, targetDeviceId, rssi, startMs, timing, wrappedBeforeSend, frameBuilder, allowRefresh = true)
         }
     }
 
@@ -462,6 +524,7 @@ class BleGattTransport(private val context: Context) {
         targetDeviceId: String?,
         rssi: Int?,
         startMs: Long,
+        timing: BleTimingProfile,
         onBeforeSend: () -> Unit,
         frameBuilder: (nonce: ByteArray) -> ByteArray,
         allowRefresh: Boolean
@@ -581,7 +644,7 @@ class BleGattTransport(private val context: Context) {
             ?: throw GateApiException("ERR_BLE_CONNECT", "无法发起 GATT 连接")
 
         try {
-            withTimeoutOrNull(3000L) { connected.await() }
+            withTimeoutOrNull(timing.connectTimeoutMs) { connected.await() }
                 ?: throw GateApiException("ERR_BLE_TIMEOUT", "BLE 连接超时")
 
             // §6.5(1): Request high connection priority immediately (11.25~15ms interval)
@@ -608,7 +671,7 @@ class BleGattTransport(private val context: Context) {
                         lastDiscStatus = -1
                         continue
                     }
-                    val st = withTimeoutOrNull(4000L) { discDeferred.await() } ?: -2
+                    val st = withTimeoutOrNull(timing.discoverTimeoutMs) { discDeferred.await() } ?: -2
                     lastDiscStatus = st
                     if (st == BluetoothGatt.GATT_SUCCESS) {
                         val s = gatt.getService(SVC_UUID)
@@ -639,15 +702,22 @@ class BleGattTransport(private val context: Context) {
                 }
             }
 
-            // §6.5(3): Cache per-device MTU capability; skip 500ms negotiation wait if stuck at 23
+            // §6.5(3): Cache per-device MTU capability; skip MTU negotiation entirely on API < 26
+            // to prevent Android 6.0.1 Bluedroid queue stalls blocking CCCD / INFO_CHALLENGE.
             val mtuKey = normalizeMac(targetDeviceId).ifBlank { normalizeMac(try { device.address } catch (_: Exception) { "" }) }
             val cachedMtuEntry = if (mtuKey.isNotEmpty()) mtuCache[mtuKey] else null
-            val mtu = if (cachedMtuEntry != null && (System.currentTimeMillis() - cachedMtuEntry.second) <= MTU_CACHE_TTL_MS && cachedMtuEntry.first == 23) {
+            val mtu = if (timing.skipMtuNegotiation ||
+                (cachedMtuEntry != null && (System.currentTimeMillis() - cachedMtuEntry.second) <= MTU_CACHE_TTL_MS && cachedMtuEntry.first == 23)
+            ) {
                 23
             } else {
                 val negotiated = try {
                     gatt.requestMtu(247)
-                    withTimeoutOrNull(500L) { mtuReady.await() } ?: 23
+                    val res = withTimeoutOrNull(timing.mtuTimeoutMs) { mtuReady.await() }
+                    if (res == null && timing.postMtuTimeoutDelayMs > 0L) {
+                        delay(timing.postMtuTimeoutDelayMs)
+                    }
+                    res ?: 23
                 } catch (_: Exception) {
                     23
                 }
@@ -665,19 +735,26 @@ class BleGattTransport(private val context: Context) {
             val chrRx = svc.getCharacteristic(CHR_RX_UUID)
                 ?: throw GateApiException("ERR_BLE_SERVICE", "缺少 CMD_RX 特征")
 
-            // Mandatory: Subscribe CCCD Notify on CMD_RX BEFORE sending CMD_TX
+            // Mandatory: Subscribe CCCD Notify on CMD_RX and VERIFY ACK BEFORE sending CMD_TX
+            // so the gate never triggers without a working reply channel.
             gatt.setCharacteristicNotification(chrRx, true)
             val cccd = chrRx.getDescriptor(CCCD_UUID)
             if (cccd != null) {
-                writeDescriptorCompat(gatt, cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-                withTimeoutOrNull(1500L) { cccdWritten.await() }
+                val started = writeDescriptorCompat(gatt, cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                if (!started) {
+                    throw GateApiException("ERR_BLE_CCCD", "发起 BLE 通知订阅失败")
+                }
+                val cccdOk = withTimeoutOrNull(timing.cccdTimeoutMs) { cccdWritten.await() } ?: false
+                if (!cccdOk) {
+                    throw GateApiException("ERR_BLE_CCCD", "BLE 通知订阅未确认，已取消发包")
+                }
             }
 
             // Read 20B INFO_CHALLENGE
             if (!gatt.readCharacteristic(chrInfo)) {
                 throw GateApiException("ERR_BLE_READ", "发起读取挑战码失败")
             }
-            val infoBytes = withTimeoutOrNull(2200L) { infoRead.await() }
+            val infoBytes = withTimeoutOrNull(timing.readInfoTimeoutMs) { infoRead.await() }
                 ?: throw GateApiException("ERR_BLE_TIMEOUT", "读取挑战码超时")
             if (infoBytes.size < 20) {
                 throw GateApiException("ERR_BLE_READ", "INFO_CHALLENGE 长度异常: ${infoBytes.size}")
@@ -706,11 +783,11 @@ class BleGattTransport(private val context: Context) {
                 writeAck.reset()
                 val initiated = writeCharacteristicCompat(gatt, chrTx, pkt)
                 if (!initiated) throw GateApiException("ERR_BLE_WRITE", "BLE 分包写入失败")
-                val ok = withTimeoutOrNull(1800L) { writeAck.await() } ?: false
+                val ok = withTimeoutOrNull(timing.writeAckTimeoutMs) { writeAck.await() } ?: false
                 if (!ok) throw GateApiException("ERR_BLE_WRITE", "BLE 分包确认失败")
             }
 
-            val resp = withTimeoutOrNull(5500L) { responseFrame.await() }
+            val resp = withTimeoutOrNull(timing.responseTimeoutMs) { responseFrame.await() }
                 ?: throw GateApiException("ERR_BLE_TIMEOUT", "等待门控 BLE 回执超时")
 
             return BleExchangeResult(

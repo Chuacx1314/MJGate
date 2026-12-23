@@ -722,6 +722,9 @@ class OnboardingActivity : AppCompatActivity() {
                 camBasicPass = token.camBasicPass.orEmpty(),
                 homeWifis = token.homeWifis.orEmpty()
             )
+            if (!token.updateUrl.isNullOrBlank()) {
+                app.prefs.appUpdateUrl = token.updateUrl
+            }
             app.repo.upsertDevice(profile, setActive = true)
             GateWidgetProvider.refreshAll(this)
             UiHelpers.toast(this, "已导入 ${token.name}（Slot ${token.slotId}）")

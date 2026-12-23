@@ -44,7 +44,8 @@ data class ShareToken(
     val camReuseGateAuth: Boolean = true,
     val camBasicUser: String? = null,
     val camBasicPass: String? = null,
-    val homeWifis: List<HomeWifiEntry>? = null
+    val homeWifis: List<HomeWifiEntry>? = null,
+    val updateUrl: String? = null
 ) {
     fun encode(): String {
         val j = JSONObject()
@@ -107,6 +108,9 @@ data class ShareToken(
             val arr = org.json.JSONArray()
             for (hw in cleanHws) arr.put(hw.toCompactWire())
             j.put("hw", arr)
+        }
+        if (!updateUrl.isNullOrBlank()) {
+            j.put("upd", updateUrl.trim())
         }
         val encoded = Base64Codec.encodeUrlNoPad(j.toString().toByteArray(Charsets.UTF_8))
         return "$PREFIX$encoded"
@@ -222,7 +226,8 @@ data class ShareToken(
                         HomeWifiEntry.fromCompactWire(arr.optString(i, ""))?.let { list.add(it) }
                     }
                     HomeWifiEntry.mergeDedupe(list).takeIf { it.isNotEmpty() }
-                }
+                },
+                updateUrl = j.optString("upd", "").ifBlank { null }
             )
         }
     }

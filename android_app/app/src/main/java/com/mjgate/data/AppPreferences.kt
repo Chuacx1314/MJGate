@@ -67,6 +67,55 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean("floating_keep_expanded", false)
         set(value) = prefs.edit().putBoolean("floating_keep_expanded", value).apply()
 
+    /**
+     * Expanded floating UI style:
+     * - "ISLAND" (default): Top-center car Dynamic Island with wide side-by-side buttons
+     * - "CAPSULE": Edge-anchored side capsule
+     */
+    var floatingExpandStyle: String
+        get() = normalizeExpandStyle(prefs.getString("floating_expand_style", EXPAND_ISLAND).orEmpty())
+        set(value) = prefs.edit().putString("floating_expand_style", normalizeExpandStyle(value)).apply()
+
+    var floatingBallSizeDp: Int
+        get() = prefs.getInt("floating_ball_size_dp", DEFAULT_BALL_SIZE_DP).coerceIn(MIN_BALL_SIZE_DP, MAX_BALL_SIZE_DP)
+        set(value) = prefs.edit().putInt("floating_ball_size_dp", value.coerceIn(MIN_BALL_SIZE_DP, MAX_BALL_SIZE_DP)).apply()
+
+    var floatingExpandedScalePct: Int
+        get() = prefs.getInt("floating_expanded_scale_pct", DEFAULT_EXPANDED_SCALE_PCT).coerceIn(MIN_EXPANDED_SCALE_PCT, MAX_EXPANDED_SCALE_PCT)
+        set(value) = prefs.edit().putInt("floating_expanded_scale_pct", value.coerceIn(MIN_EXPANDED_SCALE_PCT, MAX_EXPANDED_SCALE_PCT)).apply()
+
+    var floatingButtonSizeDp: Int
+        get() = prefs.getInt("floating_button_size_dp", DEFAULT_BUTTON_SIZE_DP).coerceIn(MIN_BUTTON_SIZE_DP, MAX_BUTTON_SIZE_DP)
+        set(value) = prefs.edit().putInt("floating_button_size_dp", value.coerceIn(MIN_BUTTON_SIZE_DP, MAX_BUTTON_SIZE_DP)).apply()
+
+    var floatingIslandTopMarginDp: Int
+        get() = prefs.getInt("floating_island_top_margin_dp", DEFAULT_ISLAND_TOP_MARGIN_DP).coerceIn(MIN_ISLAND_TOP_MARGIN_DP, MAX_ISLAND_TOP_MARGIN_DP)
+        set(value) = prefs.edit().putInt("floating_island_top_margin_dp", value.coerceIn(MIN_ISLAND_TOP_MARGIN_DP, MAX_ISLAND_TOP_MARGIN_DP)).apply()
+
+    fun resetFloatingSizingDefaults() {
+        prefs.edit()
+            .putInt("floating_ball_size_dp", DEFAULT_BALL_SIZE_DP)
+            .putInt("floating_expanded_scale_pct", DEFAULT_EXPANDED_SCALE_PCT)
+            .putInt("floating_button_size_dp", DEFAULT_BUTTON_SIZE_DP)
+            .putInt("floating_island_top_margin_dp", DEFAULT_ISLAND_TOP_MARGIN_DP)
+            .apply()
+    }
+
+    /**
+     * In-app update source URL. Defaults to the official GitHub repository Releases API
+     * (https://github.com/Chuacx1314/MJGate). Blank reverts to DEFAULT_UPDATE_URL.
+     */
+    var appUpdateUrl: String
+        get() {
+            val saved = prefs.getString("app_update_url", "").orEmpty().trim()
+            return saved.ifBlank { DEFAULT_UPDATE_URL }
+        }
+        set(value) = prefs.edit().putString("app_update_url", value.trim()).apply()
+
+    var appUpdateUseRemoteAuth: Boolean
+        get() = prefs.getBoolean("app_update_use_remote_auth", false)
+        set(value) = prefs.edit().putBoolean("app_update_use_remote_auth", value).apply()
+
     var proximityRssiThreshold: Int
         get() = prefs.getInt("proximity_rssi_threshold", -72)
         set(value) = prefs.edit().putInt("proximity_rssi_threshold", value.coerceIn(-95, -40)).apply()
@@ -101,6 +150,32 @@ class AppPreferences(context: Context) {
         const val TRIGGER_ALL = "ALL"
         const val TRIGGER_GPS = "GPS"
         const val TRIGGER_BLE_WIFI = "BLE_WIFI"
+
+        const val EXPAND_ISLAND = "ISLAND"
+        const val EXPAND_CAPSULE = "CAPSULE"
+
+        const val DEFAULT_BALL_SIZE_DP = 50
+        const val MIN_BALL_SIZE_DP = 36
+        const val MAX_BALL_SIZE_DP = 76
+
+        const val DEFAULT_EXPANDED_SCALE_PCT = 115
+        const val MIN_EXPANDED_SCALE_PCT = 80
+        const val MAX_EXPANDED_SCALE_PCT = 160
+
+        const val DEFAULT_BUTTON_SIZE_DP = 56
+        const val MIN_BUTTON_SIZE_DP = 40
+        const val MAX_BUTTON_SIZE_DP = 88
+
+        const val DEFAULT_ISLAND_TOP_MARGIN_DP = 14
+        const val MIN_ISLAND_TOP_MARGIN_DP = 0
+        const val MAX_ISLAND_TOP_MARGIN_DP = 120
+
+        const val DEFAULT_UPDATE_URL = "https://github.com/Chuacx1314/MJGate"
+
+        private fun normalizeExpandStyle(raw: String): String = when (raw.trim().uppercase()) {
+            EXPAND_CAPSULE -> EXPAND_CAPSULE
+            else -> EXPAND_ISLAND
+        }
 
         private fun normalizeOverlayMode(raw: String): String = when (raw.trim().uppercase()) {
             OVERLAY_PROXIMITY -> OVERLAY_PROXIMITY

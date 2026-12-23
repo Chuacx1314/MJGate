@@ -14,6 +14,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
 import android.provider.Settings
+import android.widget.LinearLayout
+import android.widget.SeekBar
+import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -85,6 +88,9 @@ class QuickAccessActivity : AppCompatActivity() {
                 FeedbackKind.INFO
             )
         }
+
+        binding.rowExpandStyle.setOnClickListener { showExpandStylePicker() }
+        binding.rowFloatingSizing.setOnClickListener { showFloatingSizingDialog() }
 
         binding.rowTriggerSource.setOnClickListener {
             val labels = arrayOf(
@@ -214,6 +220,136 @@ class QuickAccessActivity : AppCompatActivity() {
             }
         }
         refreshUi()
+    }
+
+    private fun showExpandStylePicker() {
+        val labels = arrayOf(
+            "顶部居中灵动岛（推荐，大按钮盲操 + 点外部收起）",
+            "贴边小胶囊（紧凑停靠左侧/右侧边缘）"
+        )
+        val keys = arrayOf(AppPreferences.EXPAND_ISLAND, AppPreferences.EXPAND_CAPSULE)
+        MaterialAlertDialogBuilder(this)
+            .setTitle("悬浮窗展开样式")
+            .setItems(labels) { _, which ->
+                app.prefs.floatingExpandStyle = keys[which]
+                ProximityService.previewExpandedIfActive(this)
+                refreshUi()
+            }
+            .show()
+    }
+
+    private fun showFloatingSizingDialog() {
+        val padH = UiHelpers.dp(this, 20)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padH, UiHelpers.dp(this@QuickAccessActivity, 8), padH, 0)
+        }
+
+        fun addSlider(
+            label: String,
+            min: Int,
+            max: Int,
+            initial: Int,
+            unit: String,
+            onChange: (Int) -> Unit
+        ): Pair<SeekBar, TextView> {
+            val header = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = UiHelpers.dp(this@QuickAccessActivity, 12) }
+            }
+            val tvTitle = TextView(this).apply {
+                text = label
+                setTextColor(ContextCompat.getColor(context, R.color.mj_text_primary))
+                textSize = 14f
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val tvVal = TextView(this).apply {
+                text = "$initial$unit"
+                setTextColor(ContextCompat.getColor(context, R.color.mj_text_secondary))
+                textSize = 13f
+            }
+            header.addView(tvTitle)
+            header.addView(tvVal)
+            root.addView(header)
+
+            val sb = SeekBar(this).apply {
+                this.max = (max - min).coerceAtLeast(1)
+                progress = (initial - min).coerceIn(0, this.max)
+                var lastPushMs = 0L
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(seekBar: SeekBar?, p: Int, fromUser: Boolean) {
+                        val v = min + p
+                        tvVal.text = "$v$unit"
+                        if (fromUser) {
+                            onChange(v)
+                            val now = System.currentTimeMillis()
+                            if (now - lastPushMs >= 90L) {
+                                lastPushMs = now
+                                ProximityService.refreshIfActive(this@QuickAccessActivity)
+                                refreshUi()
+                            }
+                        }
+                    }
+
+                    override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                    override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                        ProximityService.refreshIfActive(this@QuickAccessActivity)
+                        refreshUi()
+                    }
+                })
+            }
+            root.addView(sb)
+            return sb to tvVal
+        }
+
+        addSlider(
+            "小球大小",
+            AppPreferences.MIN_BALL_SIZE_DP,
+            AppPreferences.MAX_BALL_SIZE_DP,
+            app.prefs.floatingBallSizeDp,
+            " dp"
+        ) { app.prefs.floatingBallSizeDp = it }
+
+        addSlider(
+            "展开面板缩放",
+            AppPreferences.MIN_EXPANDED_SCALE_PCT,
+            AppPreferences.MAX_EXPANDED_SCALE_PCT,
+            app.prefs.floatingExpandedScalePct,
+            "%"
+        ) { app.prefs.floatingExpandedScalePct = it }
+
+        addSlider(
+            "门控按钮大小",
+            AppPreferences.MIN_BUTTON_SIZE_DP,
+            AppPreferences.MAX_BUTTON_SIZE_DP,
+            app.prefs.floatingButtonSizeDp,
+            " dp"
+        ) { app.prefs.floatingButtonSizeDp = it }
+
+        addSlider(
+            "灵动岛距顶避让",
+            AppPreferences.MIN_ISLAND_TOP_MARGIN_DP,
+            AppPreferences.MAX_ISLAND_TOP_MARGIN_DP,
+            app.prefs.floatingIslandTopMarginDp,
+            " dp"
+        ) { app.prefs.floatingIslandTopMarginDp = it }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("悬浮尺寸与顶栏避让")
+            .setView(root)
+            .setNeutralButton("恢复默认") { _, _ ->
+                app.prefs.resetFloatingSizingDefaults()
+                ProximityService.refreshIfActive(this)
+                refreshUi()
+            }
+            .setNegativeButton("展开预览") { _, _ ->
+                ProximityService.previewExpandedIfActive(this)
+            }
+            .setPositiveButton("完成", null)
+            .show()
     }
 
     private fun showHomeWifiListDialog() {
@@ -490,6 +626,15 @@ class QuickAccessActivity : AppCompatActivity() {
         binding.swKeepExpanded.isChecked = app.prefs.floatingKeepExpanded
         suppressKeepExpandedSwitch = false
         binding.rowKeepExpanded.alpha = if (mode == AppPreferences.OVERLAY_OFF) 0.45f else 1f
+        binding.tvExpandStyle.text = if (app.prefs.floatingExpandStyle == AppPreferences.EXPAND_ISLAND) {
+            "顶部居中灵动岛"
+        } else {
+            "贴边小胶囊"
+        }
+        binding.rowExpandStyle.alpha = if (mode == AppPreferences.OVERLAY_OFF) 0.45f else 1f
+        binding.tvFloatingSizing.text =
+            "球${app.prefs.floatingBallSizeDp} · 面板${app.prefs.floatingExpandedScalePct}% · 钮${app.prefs.floatingButtonSizeDp}"
+        binding.rowFloatingSizing.alpha = if (mode == AppPreferences.OVERLAY_OFF) 0.45f else 1f
 
         val overlayOk = canDrawOverlays()
         binding.tvOverlayStatus.text = if (overlayOk) "已授权（可显示系统悬浮球）" else "未授权 · 点击前往系统设置开启"

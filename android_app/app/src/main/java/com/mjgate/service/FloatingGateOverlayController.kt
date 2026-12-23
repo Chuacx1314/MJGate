@@ -1,5 +1,7 @@
 package com.mjgate.service
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
@@ -9,6 +11,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.TypedValue
 import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -31,11 +34,12 @@ import com.mjgate.util.UiHelpers
 import kotlin.math.hypot
 
 /**
- * System-wide Calm Monochrome draggable floating gate ball over all apps (nav/music).
- * - Collapsed: 50dp semi-transparent ball snapped to left/right screen edge (persisted).
- * - Expanded: compact CH1/CH2 capsule honoring custom names, icons, and white/dark circle style.
- * - Auto-collapses 5s after idle or briefly after a trigger completes.
- * - Compatible with API 26+ (TYPE_APPLICATION_OVERLAY) and API 23~25 FYT 6.0.1 (TYPE_PHONE / TYPE_SYSTEM_ALERT).
+ * Dual-style system floating gate controller over all apps (nav / music):
+ * - Collapsed: draggable edge-snapping semi-transparent floating ball (custom dp size).
+ * - Expanded Style A (default "ISLAND"): Top-center car Dynamic Island with wide blind-tap buttons,
+ *   configurable top offset to clear head unit status bars, and tap-outside-to-collapse.
+ * - Expanded Style B ("CAPSULE"): Edge-anchored draggable side capsule.
+ * - Full real-time sizing controls (ball size, expanded scale %, button size, top offset).
  */
 class FloatingGateOverlayController(
     private val context: Context,
@@ -71,6 +75,7 @@ class FloatingGateOverlayController(
         if (!canDrawOverlays()) return
         if (rootView != null) {
             applyProfile(profile)
+            applySizing()
             return
         }
 
@@ -82,30 +87,51 @@ class FloatingGateOverlayController(
         }
         val lp = createLayoutParams()
 
+        // Tap outside to collapse back to floating ball when not pinned open
+        view.setOnTouchListener { _, ev ->
+            if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE && expanded && !prefs.floatingKeepExpanded) {
+                setExpanded(false)
+                true
+            } else {
+                false
+            }
+        }
+
         view.findViewById<View>(R.id.sysFloatBall).setOnTouchListener(createDragTouchListener(expandOnTap = true))
         view.findViewById<View>(R.id.sysFloatExpanded).setOnTouchListener(createDragTouchListener(expandOnTap = false))
+
         view.findViewById<ImageButton>(R.id.btnSysFloatCollapse).setOnClickListener {
             UiHelpers.hapticTap(it)
             setExpanded(false)
         }
-        view.findViewById<View>(R.id.btnSysFloatCh1).setOnClickListener {
+        view.findViewById<ImageButton>(R.id.btnIslandCollapse).setOnClickListener {
+            UiHelpers.hapticTap(it)
+            setExpanded(false)
+        }
+
+        val clickCh1 = View.OnClickListener {
             UiHelpers.hapticTap(it)
             showStatus("正在触发...", R.color.mj_text_secondary)
             scheduleAutoCollapseIfEnabled(IDLE_COLLAPSE_MS)
             onTriggerChannel(1)
         }
-        view.findViewById<View>(R.id.btnSysFloatCh2).setOnClickListener {
+        val clickCh2 = View.OnClickListener {
             UiHelpers.hapticTap(it)
             showStatus("正在触发...", R.color.mj_text_secondary)
             scheduleAutoCollapseIfEnabled(IDLE_COLLAPSE_MS)
             onTriggerChannel(2)
         }
+        view.findViewById<View>(R.id.btnSysFloatCh1).setOnClickListener(clickCh1)
+        view.findViewById<View>(R.id.btnSysFloatCh2).setOnClickListener(clickCh2)
+        view.findViewById<View>(R.id.btnIslandCh1).setOnClickListener(clickCh1)
+        view.findViewById<View>(R.id.btnIslandCh2).setOnClickListener(clickCh2)
 
         val attached = tryAddViewWithFallback(view, lp)
         if (attached) {
             rootView = view
             params = lp
             applyProfile(profile)
+            applySizing()
             setExpanded(prefs.floatingKeepExpanded)
         }
     }
@@ -115,31 +141,39 @@ class FloatingGateOverlayController(
         applyProfile(profile)
     }
 
-    fun applyExpandPreference() {
+    fun applyExpandPreference(forcePreviewExpand: Boolean = false) {
         if (rootView == null) return
-        if (prefs.floatingKeepExpanded) {
-            if (!expanded) {
-                setExpanded(true)
-            } else {
-                mainHandler.removeCallbacks(autoCollapseRunnable)
+        applySizing()
+        when {
+            forcePreviewExpand -> {
+                setExpanded(true, animate = true)
             }
-        } else if (expanded) {
-            scheduleAutoCollapseIfEnabled(IDLE_COLLAPSE_MS)
+            prefs.floatingKeepExpanded -> {
+                if (!expanded) {
+                    setExpanded(true, animate = true)
+                } else {
+                    setExpanded(true, animate = false)
+                }
+            }
+            expanded -> {
+                setExpanded(true, animate = false)
+                scheduleAutoCollapseIfEnabled(IDLE_COLLAPSE_MS)
+            }
+            else -> {
+                updateWindowFlagsForState(isExpanded = false)
+                updateCollapsedPosition()
+            }
         }
     }
 
     fun onConfigurationChanged() {
         val v = rootView ?: return
-        val lp = params ?: return
-        val screenH = screenHeight()
-        val sideRight = prefs.floatingSideRight
-        lp.gravity = Gravity.TOP or if (sideRight) Gravity.END else Gravity.START
-        lp.x = UiHelpers.dp(context, EDGE_MARGIN_DP)
-        lp.y = (screenH * prefs.floatingPosYRatio).toInt()
-            .coerceIn(UiHelpers.dp(context, 36), (screenH - UiHelpers.dp(context, 84)).coerceAtLeast(36))
-        try {
-            if (v.isAttachedToWindow) wm.updateViewLayout(v, lp)
-        } catch (_: Exception) {
+        if (!v.isAttachedToWindow) return
+        applySizing()
+        if (expanded) {
+            positionExpandedView()
+        } else {
+            updateCollapsedPosition()
         }
     }
 
@@ -189,24 +223,122 @@ class FloatingGateOverlayController(
         val ch1Style = dev?.ch1Style ?: ButtonCircleStyle.WHITE
         val ch2Style = dev?.ch2Style ?: ButtonCircleStyle.WHITE
 
+        // Ball icon
         v.findViewById<ImageView>(R.id.ivSysFloatBallIcon).apply {
             setImageResource(ch1Icon)
             imageTintList = ColorStateList.valueOf(ContextCompat.getColor(context, R.color.mj_white))
         }
-        v.findViewById<ImageButton>(R.id.btnSysFloatCollapse).imageTintList =
-            ColorStateList.valueOf(ContextCompat.getColor(context, R.color.mj_text_secondary))
+        val secondaryTint = ColorStateList.valueOf(ContextCompat.getColor(context, R.color.mj_text_secondary))
+        v.findViewById<ImageButton>(R.id.btnSysFloatCollapse).imageTintList = secondaryTint
+        v.findViewById<ImageButton>(R.id.btnIslandCollapse).imageTintList = secondaryTint
+
+        // Side capsule
         v.findViewById<TextView>(R.id.tvSysFloatCh1).text = ch1Label
         v.findViewById<TextView>(R.id.tvSysFloatCh2).text = ch2Label
+        val capBg1 = v.findViewById<FrameLayout>(R.id.bgSysFloatCh1)
+        val capIv1 = v.findViewById<ImageView>(R.id.ivSysFloatCh1Icon)
+        capIv1.setImageResource(ch1Icon)
+        applyCircleStyle(capBg1, capIv1, ch1Style)
 
-        val bg1 = v.findViewById<FrameLayout>(R.id.bgSysFloatCh1)
-        val iv1 = v.findViewById<ImageView>(R.id.ivSysFloatCh1Icon)
-        iv1.setImageResource(ch1Icon)
-        applyCircleStyle(bg1, iv1, ch1Style)
+        val capBg2 = v.findViewById<FrameLayout>(R.id.bgSysFloatCh2)
+        val capIv2 = v.findViewById<ImageView>(R.id.ivSysFloatCh2Icon)
+        capIv2.setImageResource(ch2Icon)
+        applyCircleStyle(capBg2, capIv2, ch2Style)
 
-        val bg2 = v.findViewById<FrameLayout>(R.id.bgSysFloatCh2)
-        val iv2 = v.findViewById<ImageView>(R.id.ivSysFloatCh2Icon)
-        iv2.setImageResource(ch2Icon)
-        applyCircleStyle(bg2, iv2, ch2Style)
+        // Top-center Dynamic Island
+        v.findViewById<TextView>(R.id.tvIslandCh1).text = ch1Label
+        v.findViewById<TextView>(R.id.tvIslandCh2).text = ch2Label
+        val islBg1 = v.findViewById<FrameLayout>(R.id.bgIslandCh1)
+        val islIv1 = v.findViewById<ImageView>(R.id.ivIslandCh1Icon)
+        islIv1.setImageResource(ch1Icon)
+        applyCircleStyle(islBg1, islIv1, ch1Style)
+
+        val islBg2 = v.findViewById<FrameLayout>(R.id.bgIslandCh2)
+        val islIv2 = v.findViewById<ImageView>(R.id.ivIslandCh2Icon)
+        islIv2.setImageResource(ch2Icon)
+        applyCircleStyle(islBg2, islIv2, ch2Style)
+    }
+
+    private fun applySizing() {
+        val v = rootView ?: return
+        val ballDp = prefs.floatingBallSizeDp
+        val btnDp = prefs.floatingButtonSizeDp
+        val scale = prefs.floatingExpandedScalePct / 100f
+
+        // 1. Collapsed ball
+        val ballPx = UiHelpers.dp(context, ballDp)
+        val ballIconPx = (ballPx * 0.48f).toInt().coerceAtLeast(UiHelpers.dp(context, 16))
+        v.findViewById<FrameLayout>(R.id.sysFloatBall).apply {
+            layoutParams = layoutParams.apply {
+                width = ballPx
+                height = ballPx
+            }
+        }
+        v.findViewById<ImageView>(R.id.ivSysFloatBallIcon).apply {
+            layoutParams = layoutParams.apply {
+                width = ballIconPx
+                height = ballIconPx
+            }
+        }
+
+        // 2. Button circles & icons (scaled cleanly for both Capsule & Dynamic Island)
+        val capCirclePx = UiHelpers.dp(context, (btnDp * 0.85f).toInt().coerceIn(36, 80))
+        val capIconPx = (capCirclePx * 0.50f).toInt().coerceAtLeast(UiHelpers.dp(context, 16))
+        val capTextSp = (11f * (0.75f + 0.25f * scale)).coerceIn(10f, 16f)
+
+        listOf(
+            Triple(R.id.bgSysFloatCh1, R.id.ivSysFloatCh1Icon, R.id.tvSysFloatCh1),
+            Triple(R.id.bgSysFloatCh2, R.id.ivSysFloatCh2Icon, R.id.tvSysFloatCh2)
+        ).forEach { (bgId, ivId, tvId) ->
+            v.findViewById<FrameLayout>(bgId).apply {
+                layoutParams = layoutParams.apply { width = capCirclePx; height = capCirclePx }
+            }
+            v.findViewById<ImageView>(ivId).apply {
+                layoutParams = layoutParams.apply { width = capIconPx; height = capIconPx }
+            }
+            v.findViewById<TextView>(tvId).setTextSize(TypedValue.COMPLEX_UNIT_SP, capTextSp)
+        }
+
+        val islCirclePx = UiHelpers.dp(context, (btnDp * (0.78f + 0.22f * scale)).toInt().coerceIn(38, 96))
+        val islIconPx = (islCirclePx * 0.50f).toInt().coerceAtLeast(UiHelpers.dp(context, 18))
+        val islTextSp = (15f * scale).coerceIn(13f, 24f)
+        val islPadH = UiHelpers.dp(context, (12 * scale).toInt().coerceIn(8, 24))
+        val islPadV = UiHelpers.dp(context, (8 * scale).toInt().coerceIn(6, 18))
+        val islBtnMinW = UiHelpers.dp(context, (118 * scale).toInt().coerceIn(96, 220))
+        val screenMaxBtnW = ((screenWidth() * 0.40f).toInt()).coerceAtLeast(islBtnMinW)
+
+        listOf(
+            Triple(R.id.btnIslandCh1, R.id.bgIslandCh1, R.id.ivIslandCh1Icon) to R.id.tvIslandCh1,
+            Triple(R.id.btnIslandCh2, R.id.bgIslandCh2, R.id.ivIslandCh2Icon) to R.id.tvIslandCh2
+        ).forEach { (ids, tvId) ->
+            v.findViewById<View>(ids.first).apply {
+                minimumWidth = minOf(islBtnMinW, screenMaxBtnW)
+                setPadding(islPadH, islPadV, islPadH + UiHelpers.dp(context, 4), islPadV)
+            }
+            v.findViewById<FrameLayout>(ids.second).apply {
+                layoutParams = layoutParams.apply { width = islCirclePx; height = islCirclePx }
+            }
+            v.findViewById<ImageView>(ids.third).apply {
+                layoutParams = layoutParams.apply { width = islIconPx; height = islIconPx }
+            }
+            v.findViewById<TextView>(tvId).setTextSize(TypedValue.COMPLEX_UNIT_SP, islTextSp)
+        }
+
+        // Dynamic Island container padding
+        val islandPadH = UiHelpers.dp(context, (12 * scale).toInt().coerceIn(8, 22))
+        val islandPadV = UiHelpers.dp(context, (10 * scale).toInt().coerceIn(7, 18))
+        v.findViewById<View>(R.id.sysFloatIsland).setPadding(
+            islandPadH,
+            islandPadV,
+            (islandPadH * 0.7f).toInt().coerceAtLeast(UiHelpers.dp(context, 6)),
+            islandPadV
+        )
+
+        val collapsePx = UiHelpers.dp(context, (34 * scale).toInt().coerceIn(30, 52))
+        v.findViewById<View>(R.id.btnIslandCollapse).apply {
+            layoutParams = layoutParams.apply { width = collapsePx; height = collapsePx + UiHelpers.dp(context, 8) }
+        }
+        v.requestLayout()
     }
 
     private fun applyCircleStyle(bg: FrameLayout, icon: ImageView, style: ButtonCircleStyle) {
@@ -216,7 +348,7 @@ class FloatingGateOverlayController(
         icon.imageTintList = ColorStateList.valueOf(ContextCompat.getColor(context, tintRes))
     }
 
-    private fun setExpanded(expand: Boolean) {
+    private fun setExpanded(expand: Boolean, animate: Boolean = true) {
         val v = rootView ?: return
         val lp = params ?: return
         expanded = expand
@@ -224,29 +356,81 @@ class FloatingGateOverlayController(
 
         val ball = v.findViewById<View>(R.id.sysFloatBall)
         val capsule = v.findViewById<View>(R.id.sysFloatExpanded)
-        val collapseIcon = v.findViewById<ImageButton>(R.id.btnSysFloatCollapse)
+        val island = v.findViewById<View>(R.id.sysFloatIsland)
+        val useIsland = prefs.floatingExpandStyle == AppPreferences.EXPAND_ISLAND
 
         ball.visibility = if (expand) View.GONE else View.VISIBLE
-        capsule.visibility = if (expand) View.VISIBLE else View.GONE
+        capsule.visibility = if (expand && !useIsland) View.VISIBLE else View.GONE
+        island.visibility = if (expand && useIsland) View.VISIBLE else View.GONE
 
-        // Snap cleanly to the remembered side so expanding never clips off-screen
-        val screenW = screenWidth()
-        val edgePad = UiHelpers.dp(context, EDGE_MARGIN_DP)
-        val sideRight = prefs.floatingSideRight
-        lp.gravity = Gravity.TOP or if (sideRight) Gravity.END else Gravity.START
-        lp.x = edgePad
-        collapseIcon.rotation = if (sideRight) 0f else 180f
+        updateWindowFlagsForState(isExpanded = expand)
+        if (expand) {
+            positionExpandedView()
+            if (animate) {
+                val target = if (useIsland) island else capsule
+                target.alpha = 0f
+                target.translationY = if (useIsland) -UiHelpers.dp(context, 14).toFloat() else 0f
+                target.animate().alpha(1f).translationY(0f).setDuration(160L)
+                    .setInterpolator(DecelerateInterpolator()).start()
+            }
+            scheduleAutoCollapseIfEnabled(IDLE_COLLAPSE_MS)
+        } else {
+            updateCollapsedPosition()
+        }
 
+        // Guard unused warning if detached
+        if (lp.width == -99) return
+    }
+
+    private fun updateWindowFlagsForState(isExpanded: Boolean) {
+        val lp = params ?: return
+        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        if (isExpanded && !prefs.floatingKeepExpanded) {
+            flags = flags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        }
+        lp.flags = flags
+    }
+
+    private fun positionExpandedView() {
+        val v = rootView ?: return
+        val lp = params ?: return
+        val screenH = screenHeight()
+        if (prefs.floatingExpandStyle == AppPreferences.EXPAND_ISLAND) {
+            lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            lp.x = 0
+            lp.y = UiHelpers.dp(context, prefs.floatingIslandTopMarginDp)
+                .coerceIn(0, (screenH / 2).coerceAtLeast(16))
+        } else {
+            val edgePad = UiHelpers.dp(context, EDGE_MARGIN_DP)
+            val sideRight = prefs.floatingSideRight
+            val collapseIcon = v.findViewById<ImageButton>(R.id.btnSysFloatCollapse)
+            collapseIcon.rotation = if (sideRight) 0f else 180f
+            lp.gravity = Gravity.TOP or if (sideRight) Gravity.END else Gravity.START
+            lp.x = edgePad
+            lp.y = (screenH * prefs.floatingPosYRatio).toInt()
+                .coerceIn(UiHelpers.dp(context, 36), (screenH - UiHelpers.dp(context, 84)).coerceAtLeast(36))
+        }
         try {
             if (v.isAttachedToWindow) wm.updateViewLayout(v, lp)
         } catch (_: Exception) {
         }
+    }
 
-        if (expand) {
-            scheduleAutoCollapseIfEnabled(IDLE_COLLAPSE_MS)
+    private fun updateCollapsedPosition() {
+        val v = rootView ?: return
+        val lp = params ?: return
+        val screenH = screenHeight()
+        val edgePad = UiHelpers.dp(context, EDGE_MARGIN_DP)
+        val sideRight = prefs.floatingSideRight
+        lp.gravity = Gravity.TOP or if (sideRight) Gravity.END else Gravity.START
+        lp.x = edgePad
+        lp.y = (screenH * prefs.floatingPosYRatio).toInt()
+            .coerceIn(UiHelpers.dp(context, 36), (screenH - UiHelpers.dp(context, 84)).coerceAtLeast(36))
+        try {
+            if (v.isAttachedToWindow) wm.updateViewLayout(v, lp)
+        } catch (_: Exception) {
         }
-        // Keep compiler happy about screenW if needed on legacy resize
-        if (screenW <= 0) return
     }
 
     private fun scheduleAutoCollapseIfEnabled(delayMs: Long) {
@@ -266,7 +450,7 @@ class FloatingGateOverlayController(
         val edgePad = UiHelpers.dp(context, EDGE_MARGIN_DP)
         val screenH = screenHeight()
         val startY = (screenH * prefs.floatingPosYRatio).toInt()
-            .coerceIn(UiHelpers.dp(context, 48), (screenH - UiHelpers.dp(context, 100)).coerceAtLeast(48))
+            .coerceIn(UiHelpers.dp(context, 36), (screenH - UiHelpers.dp(context, 84)).coerceAtLeast(36))
         val sideRight = prefs.floatingSideRight
 
         return WindowManager.LayoutParams(
@@ -314,8 +498,8 @@ class FloatingGateOverlayController(
             val lp = params ?: return@OnTouchListener false
             val screenW = screenWidth()
             val screenH = screenHeight()
-            val dragWidth = root.width.takeIf { it > 0 } ?: UiHelpers.dp(context, 50)
-            val dragHeight = root.height.takeIf { it > 0 } ?: UiHelpers.dp(context, 50)
+            val dragWidth = root.width.takeIf { it > 0 } ?: UiHelpers.dp(context, prefs.floatingBallSizeDp)
+            val dragHeight = root.height.takeIf { it > 0 } ?: UiHelpers.dp(context, prefs.floatingBallSizeDp)
             val edgePad = UiHelpers.dp(context, EDGE_MARGIN_DP)
 
             when (ev.actionMasked) {
@@ -323,7 +507,6 @@ class FloatingGateOverlayController(
                     snapAnimator?.cancel()
                     downRawX = ev.rawX
                     downRawY = ev.rawY
-                    // Convert current edge-anchored gravity to absolute left-based X while dragging
                     startLeftX = if ((lp.gravity and Gravity.END) == Gravity.END) {
                         (screenW - dragWidth - lp.x).coerceAtLeast(0)
                     } else {
@@ -362,7 +545,7 @@ class FloatingGateOverlayController(
                         animateSnapToEdge(root, lp, curLeft, targetLeft, snapRight, edgePad)
                     } else if (expandOnTap) {
                         UiHelpers.hapticTap(v)
-                        setExpanded(true)
+                        setExpanded(true, animate = true)
                     }
                     true
                 }
@@ -392,8 +575,8 @@ class FloatingGateOverlayController(
                 } catch (_: Exception) {
                 }
             }
-            addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: android.animation.Animator) {
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
                     val v = rootView ?: return
                     if (v !== root) return
                     lp.gravity = Gravity.TOP or if (snapRight) Gravity.END else Gravity.START

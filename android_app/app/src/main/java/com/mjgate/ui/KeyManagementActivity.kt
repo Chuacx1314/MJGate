@@ -366,6 +366,10 @@ class KeyManagementActivity : AppCompatActivity() {
                         for (hw in dev.homeWifis) hwArr.put(hw.toCompactWire())
                         putExtra("home_wifis_json", hwArr.toString())
                     }
+                    val updUrl = app.prefs.appUpdateUrl
+                    if (!updUrl.equals(com.mjgate.data.AppPreferences.DEFAULT_UPDATE_URL, ignoreCase = true)) {
+                        putExtra("update_url", updUrl)
+                    }
                 }
                 startActivity(intent)
             } catch (e: CancellationException) {
