@@ -1,0 +1,243 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/mj_canvas"
+    android:orientation="vertical">
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:paddingStart="10dp"
+        android:paddingEnd="18dp">
+
+        <ImageButton
+            android:id="@+id/btnBack"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_gravity="start|center_vertical"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:padding="10dp"
+            android:src="@drawable/ic_back"
+            app:tint="@color/mj_text_primary" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:text="网络与远程通道"
+            android:textColor="@color/mj_text_primary"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnSave"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="end|center_vertical"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:clickable="true"
+            android:focusable="true"
+            android:padding="8dp"
+            android:text="保存"
+            android:textColor="@color/mj_white"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+    </FrameLayout>
+
+    <include
+        android:id="@+id/syncBannerInclude"
+        layout="@layout/include_sync_banner" />
+
+    <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+        android:id="@+id/swipeNetwork"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingStart="20dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="20dp"
+            android:paddingBottom="32dp">
+
+            <TextView style="@style/MJGate.SectionTitle" android:text="家庭 Wi-Fi 与静态 IP" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@drawable/bg_card_md" android:orientation="vertical">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="启用 Wi-Fi 连接" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <androidx.appcompat.widget.SwitchCompat android:id="@+id/swWifiEnabled" android:layout_width="wrap_content" android:layout_height="wrap_content" android:checked="true" android:thumb="@drawable/switch_thumb" app:track="@drawable/switch_track" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Wi-Fi 名称" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <EditText android:id="@+id/etStaSsid" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="16dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="2.4G SSID" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="14sp" />
+                    <TextView android:id="@+id/btnScanStaWifi" android:layout_width="wrap_content" android:layout_height="30dp" android:layout_marginStart="10dp" android:background="@drawable/bg_pill_tonal" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingStart="12dp" android:paddingEnd="12dp" android:text="扫描" android:textColor="@color/mj_text_primary" android:textSize="12sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="46dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="当前局域网 IP" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                    <TextView android:id="@+id/tvCurrentStaIp" android:layout_width="wrap_content" android:layout_height="wrap_content" android:fontFamily="monospace" android:text="—" android:textColor="@color/mj_text_primary" android:textSize="13sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Wi-Fi 密码" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <EditText android:id="@+id/etStaPass" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="16dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="留空则不修改" android:inputType="textPassword" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="14sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="固定静态 IP" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <androidx.appcompat.widget.SwitchCompat android:id="@+id/swStaticIp" android:layout_width="wrap_content" android:layout_height="wrap_content" android:thumb="@drawable/switch_thumb" app:track="@drawable/switch_track" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingStart="18dp" android:paddingTop="12dp" android:paddingEnd="18dp" android:paddingBottom="12dp">
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="内网静态 IP" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                        <EditText android:id="@+id/etStaticIp" android:layout_width="0dp" android:layout_height="36dp" android:layout_marginStart="16dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="192.168.1.50" android:inputType="text" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="14sp" />
+                    </LinearLayout>
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="开启 Cloudflare One 时直连此地址控制与 OTA" android:textColor="@color/mj_text_muted" android:textSize="12sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="默认网关" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <EditText android:id="@+id/etStaticGw" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="16dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="192.168.1.1" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="14sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="子网掩码" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <EditText android:id="@+id/etStaticMask" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="16dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="255.255.255.0" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="14sp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <TextView style="@style/MJGate.SectionTitle" android:text="断网应急热点 (SoftAP)" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@drawable/bg_card_md" android:orientation="vertical">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="热点名称" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <EditText android:id="@+id/etApSsid" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="16dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="MJGate-F7E0" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="14sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="WPA2 密码" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <EditText android:id="@+id/etApPass" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="16dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="至少 8 位（留空不变）" android:inputType="textPassword" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="14sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="热点常开备用" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <androidx.appcompat.widget.SwitchCompat android:id="@+id/swApAlwaysOn" android:layout_width="wrap_content" android:layout_height="wrap_content" android:thumb="@drawable/switch_thumb" app:track="@drawable/switch_track" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="断网自动拉起延时 (秒)" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <EditText android:id="@+id/etApDelaySec" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="16dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="20" android:inputType="number" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="14sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingStart="18dp" android:paddingTop="12dp" android:paddingEnd="18dp" android:paddingBottom="12dp">
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="蓝牙广播名 (BLE)" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                        <EditText android:id="@+id/etBleName" android:layout_width="0dp" android:layout_height="36dp" android:layout_marginStart="16dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="留空恢复默认（≤23字节）" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="14sp" />
+                    </LinearLayout>
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="与 SoftAP 热点名独立，保存后热生效（固件 v1.0.4+）" android:textColor="@color/mj_text_muted" android:textSize="12sp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <TextView style="@style/MJGate.SectionTitle" android:text="Home Assistant MQTT" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@drawable/bg_card_md" android:orientation="vertical">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="启用 MQTT 自动发现" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <androidx.appcompat.widget.SwitchCompat android:id="@+id/swMqttEnabled" android:layout_width="wrap_content" android:layout_height="wrap_content" android:thumb="@drawable/switch_thumb" app:track="@drawable/switch_track" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Broker 地址" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <EditText android:id="@+id/etMqttHost" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="16dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="192.168.1.10" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="14sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="端口 / 用户名" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <EditText android:id="@+id/etMqttPort" android:layout_width="68dp" android:layout_height="match_parent" android:layout_marginStart="12dp" android:background="@null" android:gravity="end|center_vertical" android:hint="1883" android:inputType="number" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="14sp" />
+                    <EditText android:id="@+id/etMqttUser" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="10dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="用户名" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="14sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="MQTT 密码" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <EditText android:id="@+id/etMqttPass" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="16dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="留空则不修改" android:inputType="textPassword" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="14sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="主题前缀" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <EditText android:id="@+id/etMqttPrefix" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="16dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="mjgate" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="14sp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <TextView style="@style/MJGate.SectionTitle" android:text="远程加密通道（Cloudflare Tunnel / HTTPS）" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@drawable/bg_card_md" android:orientation="vertical">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="HTTPS 地址" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <EditText android:id="@+id/etRemoteUrl" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="16dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="https://gate.example.com" android:inputType="textUri" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="14sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="准入 Header 名" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <EditText android:id="@+id/etRemoteHeaderName" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="16dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="X-Gate-Key" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="14sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="14dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="边缘准入码" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <EditText android:id="@+id/etRemoteHeaderValue" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="12dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="输入或点右侧生成" android:inputType="textPassword" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="13sp" />
+                    <TextView android:id="@+id/btnGenRemoteKey" android:layout_width="wrap_content" android:layout_height="30dp" android:layout_marginStart="8dp" android:background="@drawable/bg_pill_tonal" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingStart="10dp" android:paddingEnd="10dp" android:text="随机生成" android:textColor="@color/mj_text_primary" android:textSize="12sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:id="@+id/rowCfAccessToggle" android:layout_width="match_parent" android:layout_height="50dp" android:background="?attr/selectableItemBackground" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="14dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Cloudflare Access Token（可选）" android:textColor="@color/mj_text_secondary" android:textSize="14sp" />
+                    <TextView android:id="@+id/tvCfAccessState" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="未启用" android:textColor="@color/mj_text_muted" android:textSize="12sp" />
+                    <ImageView android:layout_width="16dp" android:layout_height="16dp" android:layout_marginStart="6dp" android:src="@drawable/ic_chevron_right" />
+                </LinearLayout>
+
+                <LinearLayout android:id="@+id/groupCfAccess" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:visibility="gone">
+                    <View style="@style/MJGate.RowDivider" />
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="50dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Client ID" android:textColor="@color/mj_text_primary" android:textSize="14sp" />
+                        <EditText android:id="@+id/etCfAccessId" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="16dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="可选" android:inputType="textPassword" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="13sp" />
+                    </LinearLayout>
+                    <View style="@style/MJGate.RowDivider" />
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="50dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Client Secret" android:textColor="@color/mj_text_primary" android:textSize="14sp" />
+                        <EditText android:id="@+id/etCfAccessSecret" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="16dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="可选" android:inputType="textPassword" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="13sp" />
+                    </LinearLayout>
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:id="@+id/btnRemoteSetupGuide" android:layout_width="match_parent" android:layout_height="48dp" android:background="?attr/selectableItemBackground" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="14dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="查看 Cloudflare Tunnel / WAF 配置指引" android:textColor="@color/mj_text_primary" android:textSize="13sp" />
+                    <ImageView android:layout_width="16dp" android:layout_height="16dp" android:src="@drawable/ic_chevron_right" />
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+    </ScrollView>
+    </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+</LinearLayout>

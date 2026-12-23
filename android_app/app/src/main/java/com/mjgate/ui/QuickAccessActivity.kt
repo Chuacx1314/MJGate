@@ -1,0 +1,533 @@
+package com.mjgate.ui
+
+import android.Manifest
+import android.appwidget.AppWidgetManager
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.PersistableBundle
+import android.provider.Settings
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import com.mjgate.MJGateApp
+import com.mjgate.R
+import com.mjgate.data.AppPreferences
+import com.mjgate.databinding.ActivityQuickAccessBinding
+import com.mjgate.model.ButtonCircleStyle
+import com.mjgate.model.GateIconCatalog
+import com.mjgate.model.HomeWifiEntry
+import com.mjgate.receiver.GateBroadcastAuth
+import com.mjgate.receiver.GateIntentReceiver
+import com.mjgate.service.ProximityService
+import com.mjgate.util.FeedbackKind
+import com.mjgate.util.UiHelpers
+import com.mjgate.widget.GateWidgetProvider
+
+class QuickAccessActivity : AppCompatActivity() {
+    private lateinit var binding: ActivityQuickAccessBinding
+    private val app by lazy { application as MJGateApp }
+    private var pendingModeToApply: String? = null
+    private var suppressAutoStartSwitch = false
+    private var suppressKeepExpandedSwitch = false
+
+    private val permLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        val pending = pendingModeToApply
+        pendingModeToApply = null
+        if (pending != null) {
+            finalizeFloatingMode(pending)
+        }
+        refreshUi()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityQuickAccessBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+        UiHelpers.applySystemBarInsets(this, binding.root)
+
+        binding.btnBack.setOnClickListener { finish() }
+
+        binding.tabFloatOff.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            finalizeFloatingMode(AppPreferences.OVERLAY_OFF)
+        }
+        binding.tabFloatProximity.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            requestAndApplyFloatingMode(AppPreferences.OVERLAY_PROXIMITY)
+        }
+        binding.tabFloatAlways.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            requestAndApplyFloatingMode(AppPreferences.OVERLAY_ALWAYS)
+        }
+
+        binding.swKeepExpanded.setOnCheckedChangeListener { _, checked ->
+            if (suppressKeepExpandedSwitch) return@setOnCheckedChangeListener
+            app.prefs.floatingKeepExpanded = checked
+            UiHelpers.hapticConfirm(binding.swKeepExpanded)
+            ProximityService.refreshIfActive(this)
+            UiHelpers.showFeedback(
+                this,
+                if (checked) "已设为默认保持展开（手动点箭头收起）" else "已恢复 5 秒自动收起为悬浮球",
+                FeedbackKind.INFO
+            )
+        }
+
+        binding.rowTriggerSource.setOnClickListener {
+            val labels = arrayOf(
+                "综合（GPS 围栏 + BLE + 家庭 Wi-Fi，推荐）",
+                "仅 GPS 围栏",
+                "仅 BLE + 家庭 Wi-Fi / SoftAP"
+            )
+            val keys = arrayOf(
+                AppPreferences.TRIGGER_ALL,
+                AppPreferences.TRIGGER_GPS,
+                AppPreferences.TRIGGER_BLE_WIFI
+            )
+            MaterialAlertDialogBuilder(this)
+                .setTitle("靠近触发条件（车机高频 5s 检测）")
+                .setItems(labels) { _, which ->
+                    app.prefs.floatingTriggerSource = keys[which]
+                    if (app.prefs.floatingOverlayMode == AppPreferences.OVERLAY_PROXIMITY) {
+                        requestAndApplyFloatingMode(AppPreferences.OVERLAY_PROXIMITY)
+                    } else {
+                        refreshUi()
+                    }
+                }
+                .show()
+        }
+
+        binding.rowHomeWifis.setOnClickListener { showHomeWifiListDialog() }
+
+        binding.rowOverlayPerm.setOnClickListener { openOverlayPermissionSettings() }
+
+        binding.swAutoStart.setOnCheckedChangeListener { _, checked ->
+            if (suppressAutoStartSwitch) return@setOnCheckedChangeListener
+            app.prefs.autoStartOnBoot = checked
+            UiHelpers.hapticConfirm(binding.swAutoStart)
+            if (checked && app.prefs.floatingOverlayMode == AppPreferences.OVERLAY_OFF) {
+                UiHelpers.showFeedback(this, "已开启开机自启；请同时选择「靠近浮现」或「始终显示」", FeedbackKind.WARN)
+            } else {
+                UiHelpers.showFeedback(
+                    this,
+                    if (checked) "已开启开机与车机唤醒自启" else "已关闭开机自启",
+                    FeedbackKind.INFO
+                )
+            }
+        }
+
+        binding.btnPinWidget.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            requestPinWidget()
+        }
+
+        binding.rowBroadcastConfig.setOnClickListener { showBroadcastDialog() }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshUi()
+    }
+
+    private fun requestAndApplyFloatingMode(targetMode: String) {
+        if (!canDrawOverlays()) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("需要悬浮窗权限")
+                .setMessage("系统级悬浮球需要「显示在其他应用上层」权限才能在导航或音乐画面上显示。前往授权？")
+                .setNegativeButton("暂不", null)
+                .setPositiveButton("去授权") { _, _ -> openOverlayPermissionSettings() }
+                .show()
+            // Still allow proximity notification fallback if user prefers or already set later
+            if (targetMode != AppPreferences.OVERLAY_PROXIMITY) {
+                return
+            }
+        }
+
+        val missingPerms = collectMissingRuntimePermissions(targetMode)
+        if (missingPerms.isNotEmpty()) {
+            pendingModeToApply = targetMode
+            permLauncher.launch(missingPerms)
+            return
+        }
+        finalizeFloatingMode(targetMode)
+    }
+
+    private fun collectMissingRuntimePermissions(mode: String): Array<String> {
+        val list = ArrayList<String>(4)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                list.add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        if (mode == AppPreferences.OVERLAY_PROXIMITY) {
+            val source = app.prefs.floatingTriggerSource
+            val needsLoc = source == AppPreferences.TRIGGER_ALL || source == AppPreferences.TRIGGER_GPS ||
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+            if (needsLoc) {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                    list.add(Manifest.permission.ACCESS_FINE_LOCATION)
+                }
+            }
+            if ((source == AppPreferences.TRIGGER_ALL || source == AppPreferences.TRIGGER_BLE_WIFI) &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            ) {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
+                    list.add(Manifest.permission.BLUETOOTH_SCAN)
+                }
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                    list.add(Manifest.permission.BLUETOOTH_CONNECT)
+                }
+            }
+        }
+        return list.toTypedArray()
+    }
+
+    private fun finalizeFloatingMode(mode: String) {
+        app.prefs.floatingOverlayMode = mode
+        if (mode == AppPreferences.OVERLAY_OFF) {
+            ProximityService.stop(this)
+            UiHelpers.showFeedback(this, "已关闭系统悬浮按钮", FeedbackKind.INFO)
+        } else {
+            try {
+                ProximityService.start(this, fromBoot = false)
+                val msg = if (mode == AppPreferences.OVERLAY_ALWAYS) {
+                    "悬浮按钮已常驻显示（零后台扫描）"
+                } else {
+                    "靠近自动浮现已开启（车机 5s 高频检测）"
+                }
+                UiHelpers.showFeedback(this, msg, FeedbackKind.SUCCESS)
+            } catch (e: Exception) {
+                UiHelpers.showFeedback(this, "启动服务失败：${e.message}", FeedbackKind.ERROR)
+            }
+        }
+        refreshUi()
+    }
+
+    private fun showHomeWifiListDialog() {
+        val dev = app.repo.getActiveDevice() ?: return
+        val rules = dev.homeWifis
+        val items = ArrayList<String>(rules.size + 3)
+        items.add("+ 扫描附近 Wi-Fi 点选")
+        items.add("+ 添加当前已连 Wi-Fi")
+        items.add("+ 手动输入 SSID 或 BSSID（支持隐藏 Wi-Fi）")
+        for (rule in rules) {
+            items.add("删除：${rule.toDisplayLabel()}")
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("家庭 Wi-Fi 列表（${rules.size}/${HomeWifiEntry.MAX_ENTRIES}）")
+            .setItems(items.toTypedArray()) { _, which ->
+                when (which) {
+                    0 -> scanAndPickNearbyWifi()
+                    1 -> pickRuleModeForCurrentWifi()
+                    2 -> UiHelpers.showTextInputDialog(
+                        context = this,
+                        title = "手动添加家庭 Wi-Fi",
+                        initial = "",
+                        hint = "输入 Wi-Fi 名，或路由器 BSSID (AA:BB:CC:DD:EE:FF)"
+                    ) { raw ->
+                        val entry = HomeWifiEntry.parseManualInput(raw)
+                        if (entry == null) {
+                            UiHelpers.showFeedback(this, "输入无效，请填写 SSID 或 BSSID", FeedbackKind.WARN)
+                        } else {
+                            app.repo.addHomeWifiEntry(dev.id, entry)
+                            UiHelpers.showFeedback(this, "已添加：${entry.toDisplayLabel()}", FeedbackKind.SUCCESS)
+                            refreshUi()
+                        }
+                    }
+                    else -> {
+                        val target = rules.getOrNull(which - 3) ?: return@setItems
+                        app.repo.removeHomeWifiEntry(dev.id, target)
+                        UiHelpers.showFeedback(this, "已移除：${target.toDisplayLabel()}", FeedbackKind.INFO)
+                        refreshUi()
+                    }
+                }
+            }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    private fun scanAndPickNearbyWifi() {
+        val hasFine = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine) {
+            permLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION))
+            UiHelpers.showFeedback(this, "请先授予精确定位权限以扫描附近 Wi-Fi", FeedbackKind.WARN)
+            return
+        }
+        if (!app.router.softAp.isWifiEnabled()) {
+            UiHelpers.showFeedback(this, "请先开启手机/车机 Wi-Fi 开关", FeedbackKind.WARN)
+            return
+        }
+        UiHelpers.showFeedback(this, "正在扫描附近 Wi-Fi...", FeedbackKind.INFO)
+        app.router.softAp.requestProximityScanIfDue(forceWakeBurst = true)
+        lifecycleScope.launch {
+            delay(1200L)
+            val list = app.router.softAp.getNearbyWifiCandidates()
+            if (isFinishing || isDestroyed) return@launch
+            if (list.isEmpty()) {
+                UiHelpers.showFeedback(this@QuickAccessActivity, "未扫描到附近 Wi-Fi，请确认系统定位总开关已开启", FeedbackKind.WARN)
+                return@launch
+            }
+            val labels = list.map { it.toDisplayLabel() }.toTypedArray()
+            MaterialAlertDialogBuilder(this@QuickAccessActivity)
+                .setTitle("选择附近 Wi-Fi（共 ${list.size} 个）")
+                .setItems(labels) { _, which ->
+                    val picked = list[which]
+                    showMatchModePicker(picked.ssid, picked.bssid)
+                }
+                .setNeutralButton("重新扫描") { _, _ -> scanAndPickNearbyWifi() }
+                .setNegativeButton("取消", null)
+                .show()
+        }
+    }
+
+    private fun pickRuleModeForCurrentWifi() {
+        val identity = app.router.softAp.currentWifiIdentity()
+        if (identity == null) {
+            UiHelpers.showFeedback(this, "未读取到当前 Wi-Fi，请确认已连接 Wi-Fi 并授予定位权限", FeedbackKind.WARN)
+            return
+        }
+        showMatchModePicker(identity.first, identity.second)
+    }
+
+    /**
+     * Lets user choose how to save the selected AP:
+     * SSID + BSSID (anti-collision), SSID only (Mesh), or pure BSSID (hidden / MAC-locked).
+     */
+    private fun showMatchModePicker(ssid: String, bssid: String) {
+        val dev = app.repo.getActiveDevice() ?: return
+        val choices = ArrayList<Pair<String, HomeWifiEntry>>(3)
+        if (ssid.isNotEmpty() && bssid.isNotEmpty()) {
+            choices.add(
+                "SSID + BSSID（锁名称+路由，推荐防撞名）\n$ssid · ..:${bssid.takeLast(5)}" to
+                    HomeWifiEntry(ssid = ssid, bssid = bssid)
+            )
+        }
+        if (ssid.isNotEmpty()) {
+            choices.add(
+                "仅 SSID（仅按名称，适合 Mesh 多节点）\n$ssid" to
+                    HomeWifiEntry(ssid = ssid, bssid = "")
+            )
+        }
+        if (bssid.isNotEmpty()) {
+            choices.add(
+                "仅 BSSID（纯路由器 MAC，隐藏/防撞名）\n..:${bssid.takeLast(5)}" to
+                    HomeWifiEntry(ssid = "", bssid = bssid)
+            )
+        }
+        if (choices.isEmpty()) {
+            UiHelpers.showFeedback(this, "未读取到有效 SSID 或 BSSID", FeedbackKind.WARN)
+            return
+        }
+        val title = ssid.ifBlank { "隐藏 Wi-Fi" }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("添加方式：$title")
+            .setItems(choices.map { it.first }.toTypedArray()) { _, which ->
+                val entry = choices[which].second
+                app.repo.addHomeWifiEntry(dev.id, entry)
+                UiHelpers.hapticConfirm(binding.rowHomeWifis)
+                UiHelpers.showFeedback(this, "已添加：${entry.toDisplayLabel()}", FeedbackKind.SUCCESS)
+                refreshUi()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun openOverlayPermissionSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            } catch (_: Exception) {
+                UiHelpers.showFeedback(this, "当前系统未提供悬浮窗设置页，请在系统应用权限中手动允许", FeedbackKind.WARN)
+            }
+        }
+    }
+
+    private fun requestPinWidget() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val mgr = AppWidgetManager.getInstance(this)
+            if (mgr.isRequestPinAppWidgetSupported) {
+                val ok = mgr.requestPinAppWidget(
+                    ComponentName(this, GateWidgetProvider::class.java),
+                    null,
+                    null
+                )
+                if (ok) {
+                    UiHelpers.hapticConfirm(binding.btnPinWidget)
+                    UiHelpers.showFeedback(this, "已拉起系统添加小组件确认框", FeedbackKind.SUCCESS)
+                    return
+                }
+            }
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("手动添加桌面小组件")
+            .setMessage("当前系统版本或车机桌面不支持一键添加（Android 6.0.1 及部分定制桌面常见）。\n\n请按以下步骤操作：\n1. 返回桌面，长按空白处\n2. 选择「小组件 / 窗口小工具」\n3. 找到「MJGate」4×1 快捷组件并拖到桌面")
+            .setPositiveButton("知道了", null)
+            .show()
+    }
+
+    private fun showBroadcastDialog() {
+        val hasToken = app.prefs.intentBroadcastToken.isNotBlank()
+        val actions = arrayOf(
+            "一键随机生成 24 位 Token 并复制",
+            "自定义设置 Token（当前：${if (hasToken) "已开启" else "未设置"}）",
+            "清空 Token（立即禁用外部广播）",
+            "发送内部测试触发广播 (CH1)"
+        )
+        MaterialAlertDialogBuilder(this)
+            .setTitle("外部广播安全控制")
+            .setItems(actions) { _, which ->
+                when (which) {
+                    0 -> {
+                        val tok = GateBroadcastAuth.generateRandomToken(24)
+                        app.prefs.intentBroadcastToken = tok
+                        copySensitive("MJGate Broadcast Token", tok)
+                        UiHelpers.hapticConfirm(binding.rowBroadcastConfig)
+                        UiHelpers.showFeedback(this, "已生成新 Token 并复制到剪贴板", FeedbackKind.SUCCESS)
+                        refreshUi()
+                    }
+                    1 -> UiHelpers.showTextInputDialog(
+                        this,
+                        "设置广播校验 Token",
+                        initial = "",
+                        hint = "输入新 Token（留空并确定则禁用外部广播）",
+                        password = true
+                    ) { tok ->
+                        app.prefs.intentBroadcastToken = tok
+                        refreshUi()
+                    }
+                    2 -> {
+                        app.prefs.intentBroadcastToken = ""
+                        UiHelpers.showFeedback(this, "已清空 Token，所有外部广播将被拒绝", FeedbackKind.INFO)
+                        refreshUi()
+                    }
+                    3 -> {
+                        val cur = app.prefs.intentBroadcastToken
+                        if (cur.isBlank()) {
+                            UiHelpers.showFeedback(this, "请先生成或设置 Token（空 Token 已默认拒绝外部广播）", FeedbackKind.WARN)
+                        } else {
+                            sendBroadcast(
+                                Intent(GateIntentReceiver.ACTION_TRIGGER)
+                                    .setPackage(packageName)
+                                    .putExtra("channel", 1)
+                                    .putExtra("token", cur)
+                            )
+                            UiHelpers.showFeedback(this, "已发送带 Token 测试广播", FeedbackKind.SUCCESS)
+                        }
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun copySensitive(label: String, text: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = ClipData.newPlainText(label, text)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+        }
+        cm.setPrimaryClip(clip)
+    }
+
+    private fun canDrawOverlays(): Boolean = try {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun refreshUi() {
+        val mode = app.prefs.floatingOverlayMode
+        val darkText = ContextCompat.getColor(this, R.color.mj_on_white)
+        val lightText = ContextCompat.getColor(this, R.color.mj_text_primary)
+        val mutedText = ContextCompat.getColor(this, R.color.mj_text_secondary)
+
+        val tabs = listOf(
+            AppPreferences.OVERLAY_OFF to binding.tabFloatOff,
+            AppPreferences.OVERLAY_PROXIMITY to binding.tabFloatProximity,
+            AppPreferences.OVERLAY_ALWAYS to binding.tabFloatAlways
+        )
+        tabs.forEach { (key, tv) ->
+            val active = (key == mode)
+            tv.setBackgroundResource(if (active) R.drawable.bg_pill_white else 0)
+            tv.setTextColor(if (active) darkText else mutedText)
+        }
+
+        binding.tvFloatModeDesc.text = when (mode) {
+            AppPreferences.OVERLAY_PROXIMITY -> "范围外完全隐藏，进入范围即持续浮现（无冷却）；连续 2 次离开自动隐藏。"
+            AppPreferences.OVERLAY_ALWAYS -> "悬浮球常驻屏幕任意应用上方，不运行蓝牙 / Wi-Fi / GPS 后台扫描。"
+            else -> "关闭后停止后台服务与悬浮球显示。"
+        }
+
+        binding.tvTriggerSource.text = when (app.prefs.floatingTriggerSource) {
+            AppPreferences.TRIGGER_GPS -> "仅 GPS 围栏"
+            AppPreferences.TRIGGER_BLE_WIFI -> "仅 BLE + Wi-Fi"
+            else -> "综合 (GPS+BLE+Wi-Fi)"
+        }
+        binding.rowTriggerSource.alpha = if (mode == AppPreferences.OVERLAY_ALWAYS) 0.45f else 1f
+        suppressKeepExpandedSwitch = true
+        binding.swKeepExpanded.isChecked = app.prefs.floatingKeepExpanded
+        suppressKeepExpandedSwitch = false
+        binding.rowKeepExpanded.alpha = if (mode == AppPreferences.OVERLAY_OFF) 0.45f else 1f
+
+        val overlayOk = canDrawOverlays()
+        binding.tvOverlayStatus.text = if (overlayOk) "已授权（可显示系统悬浮球）" else "未授权 · 点击前往系统设置开启"
+        binding.tvOverlayStatus.setTextColor(
+            ContextCompat.getColor(this, if (overlayOk) R.color.mj_dot_online else R.color.mj_warn_amber)
+        )
+
+        suppressAutoStartSwitch = true
+        binding.swAutoStart.isChecked = app.prefs.autoStartOnBoot
+        suppressAutoStartSwitch = false
+
+        val dev = app.repo.getActiveDevice()
+        val hwList = dev?.homeWifis.orEmpty()
+        binding.tvHomeWifisSummary.text = when {
+            hwList.isEmpty() -> "未设置"
+            hwList.size == 1 -> hwList.first().toDisplayLabel()
+            else -> "${hwList.first().toDisplayLabel()} 等 ${hwList.size} 项"
+        }
+        binding.rowHomeWifis.alpha = if (mode == AppPreferences.OVERLAY_ALWAYS) 0.45f else 1f
+        binding.tvPreviewDevName.text = dev?.displayName ?: "MJGate"
+        binding.tvPreviewCh1.text = dev?.ch1Label ?: "大门"
+        binding.tvPreviewCh2.text = dev?.ch2Label ?: "单扇门"
+        binding.ivPreviewCh1.setImageResource(GateIconCatalog.resolveResId(dev?.ch1Icon, 1))
+        binding.ivPreviewCh2.setImageResource(GateIconCatalog.resolveResId(dev?.ch2Icon, 2))
+        val s1 = dev?.ch1Style ?: ButtonCircleStyle.WHITE
+        val s2 = dev?.ch2Style ?: ButtonCircleStyle.WHITE
+        UiHelpers.applyChannelCircleStyle(binding.bgPreviewCh1, binding.ivPreviewCh1, s1)
+        binding.tvPreviewCh1.setTextColor(if (s1 == ButtonCircleStyle.WHITE) darkText else lightText)
+        UiHelpers.applyChannelCircleStyle(binding.bgPreviewCh2, binding.ivPreviewCh2, s2)
+        binding.tvPreviewCh2.setTextColor(if (s2 == ButtonCircleStyle.WHITE) darkText else lightText)
+
+        val tok = app.prefs.intentBroadcastToken
+        if (tok.isNotBlank()) {
+            binding.tvBroadcastSub.text = "已开启 Token 校验（长度 ${tok.length} 位）"
+            binding.tvBroadcastSub.setTextColor(ContextCompat.getColor(this, R.color.mj_dot_online))
+        } else {
+            binding.tvBroadcastSub.text = "未设置 Token（已默认拒绝外部广播）"
+            binding.tvBroadcastSub.setTextColor(ContextCompat.getColor(this, R.color.mj_warn_amber))
+        }
+    }
+}

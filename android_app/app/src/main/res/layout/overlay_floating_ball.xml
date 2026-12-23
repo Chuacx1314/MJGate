@@ -1,0 +1,154 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:gravity="center_vertical"
+    android:orientation="vertical">
+
+    <!-- Collapsed 50dp Edge-Snapping Semi-Transparent Floating Ball -->
+    <FrameLayout
+        android:id="@+id/sysFloatBall"
+        android:layout_width="50dp"
+        android:layout_height="50dp"
+        android:background="@drawable/bg_floating_ball"
+        android:clickable="true"
+        android:elevation="8dp"
+        android:focusable="true">
+
+        <ImageView
+            android:id="@+id/ivSysFloatBallIcon"
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:layout_gravity="center"
+            android:src="@drawable/ic_gate_double"
+            app:tint="@color/mj_white" />
+    </FrameLayout>
+
+    <!-- Expanded Compact Capsule (CH1 / CH2 + Collapse) -->
+    <LinearLayout
+        android:id="@+id/sysFloatExpanded"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:background="@drawable/bg_cam_capsule"
+        android:elevation="10dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="10dp"
+        android:paddingTop="8dp"
+        android:paddingEnd="8dp"
+        android:paddingBottom="8dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/btnSysFloatCh1"
+            android:layout_width="54dp"
+            android:layout_height="wrap_content"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_horizontal"
+            android:orientation="vertical">
+
+            <FrameLayout
+                android:id="@+id/bgSysFloatCh1"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:background="@drawable/bg_circle_white"
+                android:clickable="false"
+                android:duplicateParentState="true"
+                android:focusable="false">
+
+                <ImageView
+                    android:id="@+id/ivSysFloatCh1Icon"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_gate_double"
+                    app:tint="@color/mj_on_white" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/tvSysFloatCh1"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="大门"
+                android:textColor="@color/mj_text_primary"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <Space
+            android:layout_width="6dp"
+            android:layout_height="1dp" />
+
+        <LinearLayout
+            android:id="@+id/btnSysFloatCh2"
+            android:layout_width="54dp"
+            android:layout_height="wrap_content"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_horizontal"
+            android:orientation="vertical">
+
+            <FrameLayout
+                android:id="@+id/bgSysFloatCh2"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:background="@drawable/bg_circle_white"
+                android:clickable="false"
+                android:duplicateParentState="true"
+                android:focusable="false">
+
+                <ImageView
+                    android:id="@+id/ivSysFloatCh2Icon"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_gate_single"
+                    app:tint="@color/mj_on_white" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/tvSysFloatCh2"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="单扇门"
+                android:textColor="@color/mj_text_primary"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <ImageButton
+            android:id="@+id/btnSysFloatCollapse"
+            android:layout_width="32dp"
+            android:layout_height="42dp"
+            android:layout_marginStart="2dp"
+            android:background="@android:color/transparent"
+            android:padding="6dp"
+            android:src="@drawable/ic_chevron_right"
+            app:tint="@color/mj_text_secondary" />
+    </LinearLayout>
+
+    <!-- Quiet Trigger Status Feedback Pill -->
+    <TextView
+        android:id="@+id/tvSysFloatStatus"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:background="@drawable/bg_cam_overlay_pill"
+        android:elevation="10dp"
+        android:maxWidth="200dp"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:paddingStart="10dp"
+        android:paddingTop="4dp"
+        android:paddingEnd="10dp"
+        android:paddingBottom="4dp"
+        android:textColor="@color/mj_text_primary"
+        android:textSize="11sp"
+        android:visibility="gone" />
+</LinearLayout>

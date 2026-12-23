@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.MJGate" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/mj_canvas</item>
+        <item name="android:colorBackground">@color/mj_canvas</item>
+        <item name="android:statusBarColor">@color/mj_canvas</item>
+        <item name="android:navigationBarColor">@color/mj_canvas</item>
+        <item name="android:textColorPrimary">@color/mj_text_primary</item>
+        <item name="android:textColorSecondary">@color/mj_text_secondary</item>
+        <item name="colorPrimary">@color/mj_white</item>
+        <item name="colorOnPrimary">@color/mj_on_white</item>
+        <item name="colorSecondary">@color/mj_white</item>
+        <item name="colorSurface">@color/mj_surface</item>
+        <item name="colorOnSurface">@color/mj_text_primary</item>
+        <item name="colorError">@color/mj_danger_coral</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.MJGate.Dialog</item>
+    </style>
+
+    <style name="ThemeOverlay.MJGate.Dialog" parent="ThemeOverlay.MaterialComponents.MaterialAlertDialog">
+        <item name="android:background">@color/mj_surface</item>
+        <item name="colorSurface">@color/mj_surface</item>
+        <item name="colorPrimary">@color/mj_white</item>
+        <item name="android:textColorPrimary">@color/mj_text_primary</item>
+        <item name="android:textColorSecondary">@color/mj_text_secondary</item>
+        <item name="buttonBarPositiveButtonStyle">@style/Widget.MJGate.DialogBtn</item>
+        <item name="buttonBarNegativeButtonStyle">@style/Widget.MJGate.DialogBtnMuted</item>
+    </style>
+
+    <style name="Widget.MJGate.DialogBtn" parent="Widget.MaterialComponents.Button.TextButton.Dialog">
+        <item name="android:textColor">@color/mj_white</item>
+    </style>
+
+    <style name="Widget.MJGate.DialogBtnMuted" parent="Widget.MaterialComponents.Button.TextButton.Dialog">
+        <item name="android:textColor">@color/mj_text_secondary</item>
+    </style>
+
+    <style name="MJGate" />
+
+    <style name="MJGate.SectionTitle" parent="MJGate">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textColor">@color/mj_text_secondary</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:paddingStart">6dp</item>
+        <item name="android:paddingEnd">6dp</item>
+        <item name="android:layout_marginTop">22dp</item>
+        <item name="android:layout_marginBottom">8dp</item>
+    </style>
+
+    <style name="MJGate.RowDivider" parent="MJGate">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">1dp</item>
+        <item name="android:layout_marginStart">18dp</item>
+        <item name="android:layout_marginEnd">18dp</item>
+        <item name="android:background">@color/mj_divider</item>
+    </style>
+</resources>

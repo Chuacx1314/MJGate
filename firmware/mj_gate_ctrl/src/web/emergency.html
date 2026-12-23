@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="color-scheme" content="dark">
+<title>MJGate 应急控制台</title>
+<style>
+:root{
+  --bg:#131314;--card:#1E1F20;--tonal:#282A2C;--tonal2:#333538;--div:#2D2F31;
+  --fg:#E3E3E3;--fg2:#9AA0A6;--mut:#6B7075;--ok:#6DD58C;--warn:#E2A03F;--bad:#E56B6F;--wh:#FFFFFF;--onwh:#131314;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Noto Sans SC",sans-serif;padding:16px 16px 40px}
+.wrap{max-width:460px;margin:0 auto}
+header{display:flex;align-items:center;justify-content:space-between;padding:4px 2px 14px}
+.brand{display:flex;align-items:center;gap:10px}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--mut);flex:none}
+.dot.ok{background:var(--ok)}.dot.warn{background:var(--warn)}.dot.bad{background:var(--bad)}
+h1{font-size:18px;margin:0;font-weight:700;letter-spacing:.2px}
+.pill{font-size:12px;color:var(--fg2);background:var(--card);border:1px solid var(--div);border-radius:999px;padding:4px 10px;white-space:nowrap}
+.card{background:var(--card);border:1px solid var(--div);border-radius:16px;padding:16px;margin-bottom:12px}
+.sec{font-size:12px;color:var(--fg2);margin:14px 4px 6px;font-weight:600;letter-spacing:.3px}
+.kv{display:grid;grid-template-columns:1fr auto;gap:6px 10px;font-size:13px}
+.kv span:nth-child(odd){color:var(--fg2)}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+label{display:block;font-size:12px;color:var(--fg2);margin:10px 0 4px}
+input,textarea,select{width:100%;background:var(--bg);color:var(--fg);border:1px solid var(--div);border-radius:10px;padding:10px 12px;font:inherit;font-size:14px;outline:none}
+input:focus,textarea:focus{border-color:#5f6368}
+textarea{min-height:84px;resize:vertical;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;word-break:break-all}
+.btn{width:100%;border:0;border-radius:12px;padding:13px 16px;font:inherit;font-weight:600;cursor:pointer;background:var(--tonal);color:var(--fg);transition:transform .08s,opacity .15s}
+.btn:active{transform:scale(.98);background:var(--tonal2)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.pri{background:var(--wh);color:var(--onwh)}
+.btn.danger{background:#2d1f20;color:var(--bad);border:1px solid #4d2c2e}
+.btn.sm{padding:8px 12px;font-size:13px;width:auto}
+.gates{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.gate{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:126px;border-radius:18px;background:var(--tonal);border:1px solid var(--div);color:var(--fg);cursor:pointer;padding:14px;text-align:center}
+.gate:active{background:var(--tonal2);transform:scale(.97)}
+.gate.on{border-color:var(--ok)}
+.gate b{font-size:17px;margin-bottom:4px}
+.gate small{font-size:12px;color:var(--fg2)}
+.row{display:flex;gap:8px;align-items:center;justify-content:space-between;margin-top:10px}
+.chk{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--fg2);margin:10px 0}
+.chk input{width:auto;margin:0}
+details{background:var(--card);border:1px solid var(--div);border-radius:16px;margin-bottom:12px;overflow:hidden}
+summary{padding:14px 16px;font-weight:600;cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center}
+summary::-webkit-details-marker{display:none}
+summary:after{content:"+";color:var(--fg2);font-size:18px}
+details[open] summary:after{content:"−"}
+details .inner{padding:0 16px 16px;border-top:1px solid var(--div)}
+.msg{padding:10px 12px;border-radius:10px;font-size:13px;margin-bottom:12px;display:none;border:1px solid var(--div);background:var(--tonal)}
+.msg.show{display:block}.msg.ok{border-color:#2d5a3b;color:var(--ok)}.msg.bad{border-color:#5a2d30;color:var(--bad)}.msg.warn{border-color:#5a4522;color:var(--warn)}
+.logs{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;max-height:240px;overflow:auto;background:var(--bg);border:1px solid var(--div);border-radius:10px;padding:8px;margin-top:8px}
+.logi{padding:4px 2px;border-bottom:1px solid #202224;word-break:break-word}
+.logi:last-child{border-bottom:0}
+.hide{display:none!important}
+.hint{font-size:12px;color:var(--mut);margin-top:6px}
+.two{display:grid;grid-template-columns:1fr 2fr;gap:8px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand"><span id="dot" class="dot"></span><h1>MJGate 应急模式</h1></div>
+    <span id="badge" class="pill">检测中…</span>
+  </header>
+
+  <div id="msg" class="msg" role="status"></div>
+
+  <div class="card">
+    <div class="kv">
+      <span>设备 ID</span><span id="i_id" class="mono">—</span>
+      <span>固件 / 链路</span><span id="i_fw" class="mono">—</span>
+      <span>IP / 信号</span><span id="i_net" class="mono">—</span>
+      <span>MQTT / 运行</span><span id="i_mq" class="mono">—</span>
+    </div>
+    <div class="row hide" id="topActions">
+      <span id="i_who" class="hint mono" style="margin:0"></span>
+      <div style="display:flex;gap:8px">
+        <button class="btn sm" type="button" id="btnRefresh">刷新</button>
+        <button class="btn sm danger" type="button" id="btnLogout">退出</button>
+      </div>
+    </div>
+  </div>
+
+  <section id="loginView">
+    <div class="card">
+      <div style="font-weight:600;margin-bottom:4px">端到端加密解锁</div>
+      <div class="hint" style="margin-top:0">全程使用浏览器离线 AES-128-GCM 加密，零明文密码传输。请粘贴 <span class="mono">MJG1:</span> 钥匙分享码。</div>
+      <label for="tok">MJG1 钥匙分享码</label>
+      <textarea id="tok" placeholder="MJG1:eyJ2IjoxLC..." autocomplete="off" spellcheck="false"></textarea>
+      <details style="margin:10px 0 0;background:var(--bg)">
+        <summary style="padding:10px 12px;font-size:13px">手动输入槽位与密钥</summary>
+        <div class="inner" style="padding:0 12px 12px">
+          <div class="two">
+            <div><label for="mSlot">槽位 (0–15)</label><input id="mSlot" type="number" min="0" max="15" value="0"></div>
+            <div><label for="mKey">Key (Base64, 16B)</label><input id="mKey" type="password" autocomplete="off"></div>
+          </div>
+          <label for="mRole">界面角色（最终由设备校验）</label>
+          <select id="mRole"><option value="U">USER（仅开关门）</option><option value="A">ADMIN（含应急管理）</option></select>
+        </div>
+      </details>
+      <label class="chk"><input id="remember" type="checkbox">记住钥匙到此浏览器（公用手机请勿勾选）</label>
+      <button id="btnUnlock" class="btn pri" type="button">验证并解锁</button>
+      <div class="hint">建议为应急网页单独签发一把钥匙槽位，避免与 App 同秒并发触发防重放。</div>
+    </div>
+  </section>
+
+  <section id="ctrlView" class="hide">
+    <div class="sec">快捷门控</div>
+    <div class="gates">
+      <button id="btnCh1" class="gate" type="button">
+        <b id="lbl1">CH1 大门</b>
+        <small id="st1">待机</small>
+      </button>
+      <button id="btnCh2" class="gate" type="button">
+        <b id="lbl2">CH2 单扇门</b>
+        <small id="st2">待机</small>
+      </button>
+    </div>
+
+    <div id="adminArea" class="hide">
+      <div class="sec">管理员应急工具</div>
+      <details id="detNet">
+        <summary>应急网络与广播名</summary>
+        <div class="inner">
+          <label class="chk"><input id="nWifi" type="checkbox">启用家庭 Wi-Fi (STA)</label>
+          <label for="nSsid">家庭 Wi-Fi 名称 (SSID)</label><input id="nSsid" maxlength="32">
+          <label for="nPass">家庭 Wi-Fi 密码（留空不改）</label><input id="nPass" type="password" autocomplete="new-password">
+          <label for="nApSsid">应急热点名称 (SoftAP)</label><input id="nApSsid" maxlength="32">
+          <label for="nApPass">热点密码（≥8位，留空不改）</label><input id="nApPass" type="password" autocomplete="new-password">
+          <label class="chk"><input id="nApAlways" type="checkbox">热点常开备用</label>
+          <label for="nBle">BLE 广播名（≤23 UTF-8 字节，留空恢复默认）</label><input id="nBle" maxlength="23">
+          <div class="row">
+            <button id="btnNetLoad" class="btn sm" type="button">读取当前配置</button>
+            <button id="btnNetSave" class="btn sm pri" type="button">保存并生效</button>
+          </div>
+        </div>
+      </details>
+
+      <details id="detLogs">
+        <summary>最近审计日志</summary>
+        <div class="inner">
+          <div class="row" style="margin-top:10px">
+            <span class="hint" style="margin:0">最多显示最近 15 条</span>
+            <button id="btnLogs" class="btn sm" type="button">加载日志</button>
+          </div>
+          <div id="logsBox" class="logs">点击「加载日志」查看。</div>
+        </div>
+      </details>
+
+      <details>
+        <summary>设备维护</summary>
+        <div class="inner">
+          <div class="hint" style="margin-top:10px">软重启不会清除钥匙或配置，约 5 秒恢复。</div>
+          <div class="row"><button id="btnReboot" class="btn danger" type="button">重启门控设备</button></div>
+        </div>
+      </details>
+    </div>
+  </section>
+</div>
+
+<script>
+/* MJG_CRYPTO_BEGIN */
+(function(G){
+  var RCON=[0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36];
+  function xt(x){return ((x<<1)^((x&0x80)?0x1b:0))&0xff;}
+  function gmul8(a,b){var p=0;for(var i=0;i<8;i++){if(b&1)p^=a;a=xt(a);b>>=1;}return p;}
+  function ginv8(a){if(!a)return 0;var r=1,b=a,e=254;while(e){if(e&1)r=gmul8(r,b);b=gmul8(b,b);e>>=1;}return r;}
+  function rotl8(x,n){return ((x<<n)|(x>>>(8-n)))&0xff;}
+  var SBOX=new Uint8Array(256);
+  for(var i=0;i<256;i++){var v=ginv8(i);SBOX[i]=v^rotl8(v,1)^rotl8(v,2)^rotl8(v,3)^rotl8(v,4)^0x63;}
+
+  function keyExp(k){
+    var w=new Uint8Array(176);w.set(k);
+    for(var i=16,r=0;i<176;i+=4){
+      var t0=w[i-4],t1=w[i-3],t2=w[i-2],t3=w[i-1];
+      if((i&15)===0){var u=SBOX[t1]^RCON[r++];t1=SBOX[t2];t2=SBOX[t3];t3=SBOX[t0];t0=u;}
+      w[i]=w[i-16]^t0;w[i+1]=w[i-15]^t1;w[i+2]=w[i-14]^t2;w[i+3]=w[i-13]^t3;
+    }
+    return w;
+  }
+
+  function aesEnc(w,blk){
+    var s=new Uint8Array(16),t=new Uint8Array(16);
+    for(var i=0;i<16;i++)s[i]=blk[i]^w[i];
+    for(var r=1;r<=10;r++){
+      t[0]=SBOX[s[0]];t[1]=SBOX[s[5]];t[2]=SBOX[s[10]];t[3]=SBOX[s[15]];
+      t[4]=SBOX[s[4]];t[5]=SBOX[s[9]];t[6]=SBOX[s[14]];t[7]=SBOX[s[3]];
+      t[8]=SBOX[s[8]];t[9]=SBOX[s[13]];t[10]=SBOX[s[2]];t[11]=SBOX[s[7]];
+      t[12]=SBOX[s[12]];t[13]=SBOX[s[1]];t[14]=SBOX[s[6]];t[15]=SBOX[s[11]];
+      if(r<10){
+        for(var c=0;c<16;c+=4){
+          var a0=t[c],a1=t[c+1],a2=t[c+2],a3=t[c+3],x=a0^a1^a2^a3;
+          s[c]=a0^x^xt(a0^a1);s[c+1]=a1^x^xt(a1^a2);s[c+2]=a2^x^xt(a2^a3);s[c+3]=a3^x^xt(a3^a0);
+        }
+      }else{s.set(t);}
+      var o=r<<4;for(var j=0;j<16;j++)s[j]^=w[o+j];
+    }
+    return s;
+  }
+
+  function gf128Mul(X,Y){
+    var Z=new Uint8Array(16),V=new Uint8Array(16);V.set(Y);
+    for(var i=0;i<16;i++){
+      var xb=X[i];
+      for(var b=7;b>=0;b--){
+        if((xb>>>b)&1){for(var j=0;j<16;j++)Z[j]^=V[j];}
+        var lsb=V[15]&1;
+        for(var k=15;k>0;k--)V[k]=((V[k]>>>1)|((V[k-1]&1)<<7))&0xff;
+        V[0]=(V[0]>>>1)&0xff;
+        if(lsb)V[0]^=0xe1;
+      }
+    }
+    return Z;
+  }
+
+  function ghash(H,aad,ct){
+    var y=new Uint8Array(16),blk=new Uint8Array(16);
+    function feed(src){
+      for(var o=0;o<src.length;o+=16){
+        blk.fill(0);
+        var n=Math.min(16,src.length-o);
+        for(var i=0;i<n;i++)blk[i]=y[i]^src[o+i];
+        for(var j=n;j<16;j++)blk[j]=y[j];
+        y=gf128Mul(blk,H);
+      }
+    }
+    feed(aad);feed(ct);
+    var ab=aad.length*8,cb=ct.length*8;
+    blk.fill(0);
+    blk[0]=y[0]^((ab/4294967296)>>>24);blk[1]=y[1]^((ab/4294967296)>>>16);
+    blk[2]=y[2]^((ab/4294967296)>>>8);blk[3]=y[3]^(ab/4294967296);
+    blk[4]=y[4]^(ab>>>24);blk[5]=y[5]^(ab>>>16);blk[6]=y[6]^(ab>>>8);blk[7]=y[7]^ab;
+    blk[8]=y[8]^((cb/4294967296)>>>24);blk[9]=y[9]^((cb/4294967296)>>>16);
+    blk[10]=y[10]^((cb/4294967296)>>>8);blk[11]=y[11]^(cb/4294967296);
+    blk[12]=y[12]^(cb>>>24);blk[13]=y[13]^(cb>>>16);blk[14]=y[14]^(cb>>>8);blk[15]=y[15]^cb;
+    return gf128Mul(blk,H);
+  }
+
+  function inc32(c){
+    var n=new Uint8Array(c);
+    for(var i=15;i>=12;i--){n[i]=(n[i]+1)&0xff;if(n[i]!==0)break;}
+    return n;
+  }
+
+  function gctr(w,icb,data){
+    var out=new Uint8Array(data.length),ctr=icb;
+    for(var o=0;o<data.length;o+=16){
+      var ks=aesEnc(w,ctr),n=Math.min(16,data.length-o);
+      for(var i=0;i<n;i++)out[o+i]=data[o+i]^ks[i];
+      ctr=inc32(ctr);
+    }
+    return out;
+  }
+
+  function gcmSeal(key,nonce12,aad,pt){
+    var w=keyExp(key),H=aesEnc(w,new Uint8Array(16));
+    var j0=new Uint8Array(16);j0.set(nonce12,0);j0[15]=1;
+    var ct=gctr(w,inc32(j0),pt);
+    var s=ghash(H,aad,ct),ej=aesEnc(w,j0),tag=new Uint8Array(16);
+    for(var i=0;i<16;i++)tag[i]=s[i]^ej[i];
+    return {ct:ct,tag:tag};
+  }
+
+  function gcmOpen(key,nonce12,aad,ct,tag){
+    var w=keyExp(key),H=aesEnc(w,new Uint8Array(16));
+    var j0=new Uint8Array(16);j0.set(nonce12,0);j0[15]=1;
+    var s=ghash(H,aad,ct),ej=aesEnc(w,j0),diff=0;
+    for(var i=0;i<16;i++)diff|=tag[i]^(s[i]^ej[i]);
+    if(diff!==0)return null;
+    return gctr(w,inc32(j0),ct);
+  }
+
+  function utf8Enc(str){
+    if(typeof TextEncoder!=="undefined")return new TextEncoder().encode(str);
+    var bin=unescape(encodeURIComponent(str)),u=new Uint8Array(bin.length);
+    for(var i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);
+    return u;
+  }
+  function utf8Dec(bytes){
+    if(typeof TextDecoder!=="undefined")return new TextDecoder("utf-8").decode(bytes);
+    var s="";for(var i=0;i<bytes.length;i++)s+=String.fromCharCode(bytes[i]);
+    return decodeURIComponent(escape(s));
+  }
+
+  function b64Dec(str){
+    var s=str.trim().replace(/-/g,"+").replace(/_/g,"/").replace(/\s+/g,"");
+    while(s.length%4)s+="=";
+    var alpha="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    var lut={};for(var i=0;i<64;i++)lut[alpha.charAt(i)]=i;
+    var out=[];
+    for(var j=0;j<s.length;j+=4){
+      var c0=lut[s.charAt(j)],c1=lut[s.charAt(j+1)];
+      var e2=s.charAt(j+2)==="=",e3=s.charAt(j+3)==="=";
+      var c2=e2?0:lut[s.charAt(j+2)],c3=e3?0:lut[s.charAt(j+3)];
+      if(c0===undefined||c1===undefined||(!e2&&c2===undefined)||(!e3&&c3===undefined))throw new Error("Base64 invalid");
+      var n=(c0<<18)|(c1<<12)|(c2<<6)|c3;
+      out.push((n>>>16)&0xff);if(!e2)out.push((n>>>8)&0xff);if(!e3)out.push(n&0xff);
+    }
+    return new Uint8Array(out);
+  }
+
+  function buildHdr(dir,slot,ctr,nonce){
+    var h=new Uint8Array(20);
+    h[0]=1;h[1]=dir&0xff;h[2]=slot&0xff;h[3]=0;
+    h[4]=ctr&0xff;h[5]=(ctr>>>8)&0xff;h[6]=(ctr>>>16)&0xff;h[7]=(ctr>>>24)&0xff;
+    h.set(nonce,8);return h;
+  }
+
+  function sealFrame(key,dir,slot,ctr,nonce,pt){
+    var h=buildHdr(dir,slot,ctr,nonce),r=gcmSeal(key,nonce,h,pt);
+    var f=new Uint8Array(20+r.ct.length+16);
+    f.set(h,0);f.set(r.ct,20);f.set(r.tag,20+r.ct.length);
+    return f;
+  }
+
+  function openFrame(key,frame,expDir,expSlot,expCtr,reqNonce){
+    if(frame.length<36)throw new Error("响应帧过短");
+    var ctr=(frame[4]|(frame[5]<<8)|(frame[6]<<16)|(frame[7]<<24))>>>0;
+    if(frame[0]!==1||frame[1]!==expDir||frame[2]!==expSlot||frame[3]!==0||ctr!==(expCtr>>>0))
+      throw new Error("响应帧头不匹配");
+    for(var i=0;i<11;i++)if(frame[8+i]!==reqNonce[i])throw new Error("Nonce 校验失败");
+    if(frame[19]!==(reqNonce[11]^0xff))throw new Error("Nonce 翻转校验失败");
+    var aad=frame.subarray(0,20),nonce=frame.subarray(8,20);
+    var ct=frame.subarray(20,frame.length-16),tag=frame.subarray(frame.length-16);
+    var pt=gcmOpen(key,nonce,aad,ct,tag);
+    if(!pt)throw new Error("GCM 验签失败");
+    return pt;
+  }
+
+  function parseToken(raw){
+    var s=(raw||"").trim();
+    if(s.indexOf("MJG1:")!==0)throw new Error("口令必须以 MJG1: 开头");
+    var j=JSON.parse(utf8Dec(b64Dec(s.slice(5))));
+    if(!j||j.v!==1||typeof j.s!=="number"||!j.k)throw new Error("MJG1 格式不完整");
+    var kb=b64Dec(j.k);
+    if(kb.length!==16)throw new Error("密钥长度不是 16 字节");
+    return {
+      devId:String(j.id||"").toUpperCase(),
+      slotId:j.s|0,
+      role:(j.r==="A"||j.r==="ADMIN")?"ADMIN":"USER",
+      name:String(j.n||("Slot "+j.s)),
+      keyB64:j.k,
+      key:kb,
+      l1:String(j.l1||"CH1 大门"),
+      l2:String(j.l2||"CH2 单扇门")
+    };
+  }
+
+  G.MJGCrypto={
+    utf8Enc:utf8Enc,utf8Dec:utf8Dec,b64Dec:b64Dec,
+    gcmSeal:gcmSeal,gcmOpen:gcmOpen,sealFrame:sealFrame,openFrame:openFrame,parseToken:parseToken
+  };
+})(typeof window!=="undefined"?window:globalThis);
+/* MJG_CRYPTO_END */
+
+(function(){
+  var C=window.MJGCrypto;
+  var $=function(id){return document.getElementById(id);};
+  var memStore={},cred=null,devInfo=null,busy=false,cdTimer=null;
+
+  function sGet(k,ls){try{return (ls?localStorage:sessionStorage).getItem(k);}catch(e){return memStore[k]||null;}}
+  function sSet(k,v,ls){memStore[k]=v;try{(ls?localStorage:sessionStorage).setItem(k,v);}catch(e){}}
+  function sDel(k){delete memStore[k];try{localStorage.removeItem(k);}catch(e){}try{sessionStorage.removeItem(k);}catch(e){}}
+
+  function showMsg(t,cls){
+    var el=$("msg");
+    if(!t){el.className="msg";el.textContent="";return;}
+    el.className="msg show "+(cls||"");el.textContent=t;
+  }
+
+  function nextCtr(slotId){
+    var k="mjg_ctr_"+(devInfo?devInfo.device_id:"")+"_"+slotId;
+    var prev=Number(sGet(k,true)||sGet(k,false)||"0");
+    var now=Math.floor(Date.now()/1000);
+    var c=Math.max(prev+1,now>0?now:1);
+    sSet(k,String(c),true);sSet(k,String(c),false);
+    return c>>>0;
+  }
+
+  function fetchInfo(){
+    return fetch("/api/info",{cache:"no-store"}).then(function(r){
+      if(!r.ok)throw new Error("HTTP "+r.status);
+      return r.json();
+    }).then(function(j){
+      devInfo=j;
+      $("i_id").textContent=j.device_id||"—";
+      $("i_fw").textContent="v"+(j.fw||"?")+" · "+(j.link||"?");
+      var dot=$("dot"),b=$("badge");
+      if(j.locked_out){dot.className="dot bad";b.textContent="安全退避中";}
+      else{dot.className="dot ok";b.textContent=j.link||"在线";}
+      return j;
+    }).catch(function(e){
+      $("dot").className="dot bad";$("badge").textContent="离线";
+      showMsg("无法连接门控设备："+e.message,"bad");
+    });
+  }
+
+  function apiCmd(cmd,args){
+    if(!cred)return Promise.reject(new Error("未解锁"));
+    return fetch("/api/challenge",{cache:"no-store"}).then(function(r){
+      return r.json().then(function(j){
+        if(!r.ok||!j.ok)throw new Error(j.err||("HTTP "+r.status));
+        return C.b64Dec(j.nonce);
+      });
+    }).then(function(nonce){
+      var ctr=nextCtr(cred.slotId);
+      var obj=args!==undefined?{cmd:cmd,args:args}:{cmd:cmd};
+      var frame=C.sealFrame(cred.key,1,cred.slotId,ctr,nonce,C.utf8Enc(JSON.stringify(obj)));
+      return fetch("/api/cmd",{
+        method:"POST",cache:"no-store",
+        headers:{"Content-Type":"application/octet-stream"},
+        body:frame
+      }).then(function(r){
+        if(r.status===429)throw new Error("触发安全退避锁定，请稍后再试");
+        if(r.status===401)throw new Error("鉴权失败（密钥错误或计数器重放）");
+        if(!r.ok)throw new Error("HTTP "+r.status);
+        return r.arrayBuffer();
+      }).then(function(ab){
+        var pt=C.openFrame(cred.key,new Uint8Array(ab),2,cred.slotId,ctr,nonce);
+        var res=JSON.parse(C.utf8Dec(pt));
+        if(!res.ok)throw new Error((res.err||"ERR")+(res.msg?": "+res.msg:""));
+        return res;
+      });
+    });
+  }
+
+  function fmtUptime(s){
+    s=s|0;var d=Math.floor(s/86400),h=Math.floor((s%86400)/3600),m=Math.floor((s%3600)/60);
+    if(d>0)return d+"d "+h+"h";if(h>0)return h+"h "+m+"m";return m+"m "+(s%60)+"s";
+  }
+
+  function renderStatus(s){
+    $("i_fw").textContent="v"+s.fw+" · "+s.link;
+    $("i_net").textContent=(s.sta_ok?s.sta_ip:"未连STA")+(s.sta_ok?" ("+s.rssi+"dBm)":"");
+    $("i_mq").textContent=(s.mqtt_ok?"已连接":"未连接")+" · "+fmtUptime(s.uptime_s);
+    $("btnCh1").className="gate"+(s.ch1?" on":"");
+    $("btnCh2").className="gate"+(s.ch2?" on":"");
+    $("st1").textContent=s.ch1?"吸合中":"待机";
+    $("st2").textContent=s.ch2?"吸合中":"待机";
+  }
+
+  function saveCred(c,persist){
+    var raw=JSON.stringify({devId:c.devId,slotId:c.slotId,role:c.role,name:c.name,keyB64:c.keyB64,l1:c.l1,l2:c.l2});
+    sDel("mjg_cred");sSet("mjg_cred",raw,persist);
+  }
+
+  function enterCtrl(){
+    $("loginView").className="hide";
+    $("ctrlView").className="";
+    $("topActions").className="row";
+    $("i_who").textContent="Slot "+cred.slotId+" · "+cred.name+" ("+cred.role+")";
+    $("lbl1").textContent=cred.l1||"CH1 大门";
+    $("lbl2").textContent=cred.l2||"CH2 单扇门";
+    $("adminArea").className=(cred.role==="ADMIN")?"":"hide";
+  }
+
+  function logout(){
+    cred=null;sDel("mjg_cred");
+    $("loginView").className="";$("ctrlView").className="hide";$("topActions").className="row hide";
+    $("i_net").textContent="—";$("i_mq").textContent="—";$("tok").value="";$("mKey").value="";
+    showMsg("已清除浏览器中的钥匙","ok");
+  }
+
+  function refresh(){
+    return apiCmd("status").then(function(s){
+      renderStatus(s);
+      if(cred.role==="ADMIN"){
+        return apiCmd("relay_config_get").then(function(rc){
+          if(rc.channels&&rc.channels[0])$("lbl1").textContent=rc.channels[0].label||cred.l1;
+          if(rc.channels&&rc.channels[1])$("lbl2").textContent=rc.channels[1].label||cred.l2;
+        }).catch(function(){});
+      }
+    });
+  }
+
+  function trigger(ch){
+    if(busy)return;busy=true;
+    var b=$(ch===1?"btnCh1":"btnCh2");b.disabled=true;
+    apiCmd("relay_trigger",{ch:ch}).then(function(){
+      showMsg("已触发 CH"+ch,"ok");
+      return apiCmd("status").then(renderStatus);
+    }).catch(function(e){
+      showMsg("触发失败："+e.message,"bad");
+    }).then(function(){
+      clearTimeout(cdTimer);
+      cdTimer=setTimeout(function(){busy=false;b.disabled=false;},600);
+    });
+  }
+
+  function loadNet(){
+    return apiCmd("net_get").then(function(n){
+      $("nWifi").checked=!!n.wifi_enabled;
+      $("nSsid").value=n.sta_ssid||"";$("nPass").value="";
+      $("nApSsid").value=n.ap_ssid||"";$("nApPass").value="";
+      $("nApAlways").checked=!!n.ap_always_on;
+      $("nBle").value=n.ble_name||"";
+      showMsg("已读取网络配置","ok");
+    }).catch(function(e){showMsg("读取失败："+e.message,"bad");});
+  }
+
+  function saveNet(){
+    var apPass=$("nApPass").value;
+    if(apPass.length>0&&apPass.length<8){showMsg("热点密码至少 8 位","warn");return;}
+    var args={
+      wifi_enabled:$("nWifi").checked,
+      sta_ssid:$("nSsid").value.trim(),
+      ap_ssid:$("nApSsid").value.trim(),
+      ap_always_on:$("nApAlways").checked,
+      ble_name:$("nBle").value
+    };
+    if($("nPass").value)args.sta_pass=$("nPass").value;
+    if(apPass)args.ap_pass=apPass;
+    apiCmd("net_set",args).then(function(r){
+      $("nPass").value="";$("nApPass").value="";
+      if(typeof r.ble_name==="string")$("nBle").value=r.ble_name;
+      showMsg("网络配置已保存并生效","ok");
+    }).catch(function(e){showMsg("保存失败："+e.message,"bad");});
+  }
+
+  function loadLogs(){
+    apiCmd("logs_get",{limit:15}).then(function(r){
+      var box=$("logsBox");box.textContent="";
+      var arr=r.logs||[];
+      if(!arr.length){box.textContent="暂无日志";return;}
+      arr.forEach(function(it){
+        var d=document.createElement("div");d.className="logi";
+        d.textContent="#"+it.seq+" ["+it.src+"] "+it.action+(it.ch?" CH"+it.ch:"")+" · "+(it.actor||"")+(it.detail?" ("+it.detail+")":"");
+        box.appendChild(d);
+      });
+    }).catch(function(e){showMsg("加载日志失败："+e.message,"bad");});
+  }
+
+  $("btnUnlock").onclick=function(){
+    showMsg("");
+    var next;
+    try{
+      var raw=$("tok").value.trim();
+      if(raw){next=C.parseToken(raw);}
+      else{
+        var sid=Number($("mSlot").value),kb64=$("mKey").value.trim(),kb=C.b64Dec(kb64);
+        if(!(sid>=0&&sid<=15)||kb.length!==16)throw new Error("请填入有效 MJG1 口令或 0–15 槽位 + 16B 密钥");
+        next={devId:devInfo?devInfo.device_id:"",slotId:sid|0,role:$("mRole").value==="A"?"ADMIN":"USER",name:"Slot "+(sid|0),keyB64:kb64,key:kb,l1:"CH1 大门",l2:"CH2 单扇门"};
+      }
+      if(devInfo&&next.devId&&next.devId!==devInfo.device_id)
+        throw new Error("口令设备 ID ("+next.devId+") 与本机 ("+devInfo.device_id+") 不一致");
+    }catch(e){showMsg(e.message,"bad");return;}
+    cred=next;
+    var btn=$("btnUnlock");btn.disabled=true;
+    refresh().then(function(){
+      saveCred(cred,$("remember").checked);
+      enterCtrl();showMsg("解锁成功","ok");
+    }).catch(function(e){
+      cred=null;showMsg("解锁验证失败："+e.message,"bad");
+    }).then(function(){btn.disabled=false;});
+  };
+  $("btnRefresh").onclick=function(){refresh().then(function(){showMsg("已刷新","ok");}).catch(function(e){showMsg(e.message,"bad");});};
+  $("btnLogout").onclick=logout;
+  $("btnCh1").onclick=function(){trigger(1);};
+  $("btnCh2").onclick=function(){trigger(2);};
+  $("btnNetLoad").onclick=loadNet;
+  $("btnNetSave").onclick=saveNet;
+  $("btnLogs").onclick=loadLogs;
+  $("btnReboot").onclick=function(){
+    if(!confirm("确认重启门控设备？约 5 秒恢复。"))return;
+    apiCmd("reboot").then(function(){showMsg("重启指令已下发，请稍候刷新","warn");}).catch(function(e){showMsg(e.message,"bad");});
+  };
+  $("detNet").addEventListener("toggle",function(){if(this.open&&cred&&cred.role==="ADMIN")loadNet();});
+  $("detLogs").addEventListener("toggle",function(){if(this.open&&cred&&cred.role==="ADMIN")loadLogs();});
+
+  fetchInfo().then(function(){
+    var saved=sGet("mjg_cred",false)||sGet("mjg_cred",true);
+    if(saved){
+      try{
+        var o=JSON.parse(saved);
+        if(!devInfo||!o.devId||o.devId===devInfo.device_id){
+          cred={devId:o.devId||"",slotId:o.slotId|0,role:o.role==="ADMIN"?"ADMIN":"USER",name:o.name||"Slot",keyB64:o.keyB64,key:C.b64Dec(o.keyB64),l1:o.l1||"CH1 大门",l2:o.l2||"CH2 单扇门"};
+          enterCtrl();refresh().catch(function(e){showMsg("会话验证失败："+e.message,"warn");});
+        }
+      }catch(e){sDel("mjg_cred");}
+    }
+  });
+})();
+</script>
+</body>
+</html>

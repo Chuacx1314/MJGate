@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- MJGate Calm Monochrome (Gemini / ChatGPT native dark palette) -->
+    <color name="mj_canvas">#131314</color>
+    <color name="mj_surface">#1E1F20</color>
+    <color name="mj_tonal">#282A2C</color>
+    <color name="mj_tonal_pressed">#333538</color>
+    <color name="mj_divider">#2D2F31</color>
+
+    <color name="mj_white">#FFFFFF</color>
+    <color name="mj_on_white">#131314</color>
+
+    <color name="mj_text_primary">#E3E3E3</color>
+    <color name="mj_text_secondary">#9AA0A6</color>
+    <color name="mj_text_muted">#6B7075</color>
+
+    <!-- Micro semantic signals only (never borders/loud fills) -->
+    <color name="mj_dot_online">#6DD58C</color>
+    <color name="mj_warn_amber">#E2A03F</color>
+    <color name="mj_danger_coral">#E56B6F</color>
+    <color name="mj_ha_blue">#7FB2D4</color>
+    <color name="mj_switch_off">#3C3F43</color>
+</resources>

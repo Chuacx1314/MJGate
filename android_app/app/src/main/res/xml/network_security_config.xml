@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Local LAN / SoftAP / mDNS HTTP is protected end-to-end by application-layer AES-128-GCM -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/remote_ca_bundle" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

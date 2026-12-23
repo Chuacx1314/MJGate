@@ -1,0 +1,56 @@
+# Secrets & local credentials (NEVER commit)
+secret/
+.env
+.env.*
+*.key
+*.p12
+*.pfx
+id_rsa*
+
+# Factory flash backups (may contain original device tokens / Wi-Fi credentials)
+backups/
+
+# Android release signing & local IDE/build artifacts
+android_app/signing/
+android_app/keystore.properties
+android_app/local.properties
+android_app/.gradle/
+android_app/.kotlin/
+android_app/.idea/
+android_app/captures/
+*.jks
+*.keystore
+*.apk
+*.aab
+
+# ESP32 / PlatformIO build outputs & auto-fetched caches
+# Note: firmware/mj_gate_ctrl/components/mdns/ is intentionally tracked (required for IDF build)
+firmware/*/.pio/
+firmware/*/sdkconfig.old
+firmware/pin_probe/managed_components/
+firmware/pin_probe/components/
+firmware/pin_probe/.dummy/
+*.bin
+*.elf
+*.map
+
+# Generic build & temp outputs
+**/build/
+__pycache__/
+*.py[cod]
+*.log
+*.tmp
+*.bak
+
+# Local private notes & deployment docs (not published)
+docs/
+
+# Stitch cloud design metadata & mockups (local only)
+.stitch/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/

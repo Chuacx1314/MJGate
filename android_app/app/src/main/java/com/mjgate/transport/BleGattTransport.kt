@@ -1,0 +1,828 @@
+package com.mjgate.transport
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.ParcelUuid
+import androidx.core.content.ContextCompat
+import com.mjgate.crypto.BleChunker
+import com.mjgate.crypto.GateCrypto
+import com.mjgate.model.BleAdParser
+import com.mjgate.model.GateApiException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+data class BleDiagnosis(
+    val hardwareSupported: Boolean,
+    val adapterEnabled: Boolean,
+    val permissionsGranted: Boolean,
+    val lastMtu: Int,
+    val lastRssi: Int?,
+    val lastStatusFlags: Int?,
+    val note: String,
+    val hasBleFeatureFlag: Boolean = true,
+    val hasLeScanner: Boolean = true,
+    val bondedCount: Int = 0
+)
+
+data class BleProbeResult(
+    val found: Boolean,
+    val deviceName: String?,
+    val rssi: Int?,
+    val statusFlags: Int?,
+    val scanMs: Long,
+    val detail: String
+)
+
+data class BleExchangeResult(
+    val responseBytes: ByteArray,
+    val rssi: Int?,
+    val mtu: Int,
+    val statusFlags: Int,
+    val totalMs: Long
+)
+
+data class BlePingResult(
+    val ok: Boolean,
+    val rssi: Int?,
+    val mtu: Int,
+    val statusFlags: Int?,
+    val uptimeS: Long?,
+    val totalMs: Long,
+    val stage: String,
+    val error: String? = null
+)
+
+/**
+ * NimBLE GATT client strictly aligned with docs/APP_PROTOCOL_SPEC.md:
+ * - Service UUID: 7b9a0001-4d4a-4741-9445-503247415445
+ * - INFO_CHALLENGE (Read, 20B): [0] ver, [1] status_flags, [2..7] MAC, [8..19] 12B nonce
+ * - CMD_TX (Write / WriteNoResp): 3-byte chunked encrypted frame
+ * - CMD_RX (Notify): CCCD subscribed BEFORE CMD_TX write
+ */
+class BleGattTransport(private val context: Context) {
+    private val appContext = context.applicationContext
+    private val opMutex = Mutex()
+    private val cachedDevices = ConcurrentHashMap<String, Pair<BluetoothDevice, Long>>()
+    private val lastBroadcastSeenMs = ConcurrentHashMap<String, Long>()
+    private val mtuCache = ConcurrentHashMap<String, Pair<Int, Long>>()
+
+    @Volatile
+    private var lastGattCloseAtMs: Long = 0L
+
+    @Volatile
+    var lastMtu: Int = 23
+        private set
+
+    @Volatile
+    var lastRssi: Int? = null
+        private set
+
+    @Volatile
+    var lastStatusFlags: Int? = null
+        private set
+
+    private fun getAdapter(): BluetoothAdapter? {
+        val bm = appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        return bm?.adapter ?: try {
+            @Suppress("DEPRECATION")
+            BluetoothAdapter.getDefaultAdapter()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Checks actual BluetoothAdapter availability rather than hard-blocking on
+     * PackageManager.FEATURE_BLUETOOTH_LE, which many x86 Android 6.0.1 car head unit ROMs
+     * omit from system XML even when Bluetooth hardware is present.
+     */
+    fun isHardwareSupported(): Boolean = getAdapter() != null
+
+    fun hasBleFeatureFlag(): Boolean =
+        appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)
+
+    fun isAdapterEnabled(): Boolean {
+        val ad = getAdapter() ?: return false
+        return try {
+            ad.isEnabled
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
+    fun hasBlePermissions(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED &&
+                ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun diagnose(): BleDiagnosis {
+        val ad = getAdapter()
+        val hasFlag = hasBleFeatureFlag()
+        val hw = ad != null
+        val perm = hasBlePermissions()
+        val enabled = isAdapterEnabled()
+        val hasScanner = try {
+            if (enabled) ad?.bluetoothLeScanner != null else false
+        } catch (_: Exception) {
+            false
+        }
+        val bonded = try {
+            if (hw) ad?.bondedDevices?.size ?: 0 else 0
+        } catch (_: Exception) {
+            0
+        }
+        val note = when {
+            !hw -> "无蓝牙适配器"
+            !perm -> "缺少蓝牙扫描/连接权限"
+            !enabled -> "蓝牙未开启"
+            !hasFlag && hasScanner -> "缺 XML 标记但 LE 扫描器可用"
+            !hasScanner -> "仅经典蓝牙 / LE 扫描器为空（已配对 $bonded 台，可传钥匙）"
+            else -> "BLE 可用（支持 MTU=23 自动分包）"
+        }
+        return BleDiagnosis(hw, enabled, perm, lastMtu, lastRssi, lastStatusFlags, note, hasFlag, hasScanner, bonded)
+    }
+
+    private fun normalizeMac(id: String?): String =
+        id?.replace(":", "")?.trim()?.uppercase().orEmpty()
+
+    private fun getCachedDevice(targetDeviceId: String?): BluetoothDevice? {
+        val key = normalizeMac(targetDeviceId)
+        if (key.isEmpty()) return null
+        val entry = cachedDevices[key] ?: return null
+        return if (System.currentTimeMillis() - entry.second <= CACHE_TTL_MS) {
+            entry.first
+        } else {
+            cachedDevices.remove(key)
+            null
+        }
+    }
+
+    fun hasFreshBroadcast(targetDeviceId: String?, maxAgeMs: Long = FRESH_BROADCAST_TTL_MS): Boolean {
+        val key = normalizeMac(targetDeviceId)
+        if (key.isEmpty()) return false
+        val seen = lastBroadcastSeenMs[key] ?: return false
+        return (System.currentTimeMillis() - seen) <= maxAgeMs
+    }
+
+    private fun recordBroadcastSeen(targetDeviceId: String?, mfrMac: String?) {
+        val now = System.currentTimeMillis()
+        if (!mfrMac.isNullOrBlank()) {
+            lastBroadcastSeenMs[normalizeMac(mfrMac)] = now
+        }
+        val key = normalizeMac(targetDeviceId)
+        if (key.isNotEmpty()) {
+            lastBroadcastSeenMs[key] = now
+        }
+    }
+
+    private fun cacheDevice(targetDeviceId: String?, mfrMac: String?, device: BluetoothDevice) {
+        val now = System.currentTimeMillis()
+        if (!mfrMac.isNullOrBlank()) {
+            val clean = normalizeMac(mfrMac)
+            cachedDevices[clean] = device to now
+            lastBroadcastSeenMs[clean] = now
+        }
+        val key = normalizeMac(targetDeviceId)
+        if (key.isNotEmpty()) {
+            cachedDevices[key] = device to now
+            lastBroadcastSeenMs[key] = now
+        }
+    }
+
+    private fun extractStatusFlagsFromScanRecord(result: ScanResult): Int? {
+        val svcData = result.scanRecord?.getServiceData(SVC_DATA_PARCEL_UUID) ?: return null
+        return if (svcData.size >= 2) (svcData[1].toInt() and 0xFF) else null
+    }
+
+    @SuppressLint("MissingPermission")
+    suspend fun probeDevice(targetDeviceId: String?, timeoutMs: Long = 2600L): BleProbeResult {
+        if (!isHardwareSupported()) {
+            return BleProbeResult(false, null, null, null, 0L, "无 BLE 硬件")
+        }
+        if (!hasBlePermissions()) {
+            return BleProbeResult(false, null, null, null, 0L, "缺少蓝牙权限")
+        }
+        if (!isAdapterEnabled()) {
+            return BleProbeResult(false, null, null, null, 0L, "蓝牙未开启")
+        }
+        val t0 = System.currentTimeMillis()
+        val hit = scanForDeviceInternal(targetDeviceId, timeoutMs)
+        val elapsed = System.currentTimeMillis() - t0
+        return if (hit != null) {
+            val (dev, rssi, flags) = hit
+            val advName = try { dev.name } catch (_: Exception) { null }
+            val flagDesc = flags?.let { formatFlagsShort(it) }.orEmpty()
+            BleProbeResult(
+                found = true,
+                deviceName = advName,
+                rssi = rssi,
+                statusFlags = flags,
+                scanMs = elapsed,
+                detail = listOfNotNull("${rssi} dBm", flagDesc.ifBlank { null }).joinToString(" · ")
+            )
+        } else {
+            BleProbeResult(false, null, null, null, elapsed, "未扫描到广播（${elapsed}ms）")
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    suspend fun scanForDevice(targetDeviceId: String?, timeoutMs: Long = 3000L): Pair<BluetoothDevice, Int>? {
+        val hit = scanForDeviceInternal(targetDeviceId, timeoutMs) ?: return null
+        return hit.first to hit.second
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun scanForDeviceInternal(
+        targetDeviceId: String?,
+        timeoutMs: Long
+    ): Triple<BluetoothDevice, Int, Int?>? {
+        if (!isHardwareSupported() || !hasBlePermissions() || !isAdapterEnabled()) return null
+        val adapter = getAdapter() ?: return null
+        val scanner = try { adapter.bluetoothLeScanner } catch (_: Exception) { null }
+        if (scanner == null) {
+            // Fallback for Android 6.0.1 car ROMs exposing legacy startLeScan without BluetoothLeScanner
+            return legacyStartLeScanForDevice(adapter, targetDeviceId, timeoutMs)
+        }
+        val targetMacClean = normalizeMac(targetDeviceId).ifBlank { null }
+
+        val found = CompletableDeferred<Triple<BluetoothDevice, Int, Int?>?>()
+        val cb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                if (found.isCompleted) return
+                val dev = result.device ?: return
+                val devAddr = try {
+                    normalizeMac(dev.address)
+                } catch (_: Exception) {
+                    ""
+                }
+                val record = result.scanRecord
+                val mfrData = record?.getManufacturerSpecificData(0xFFFF)
+                val mfrMac = if (mfrData != null && mfrData.size >= 6) {
+                    GateCrypto.bytesToHex(mfrData.copyOfRange(0, 6)).uppercase()
+                } else {
+                    null
+                }
+                val hasSvcUuid = record?.serviceUuids?.any { it.uuid == SVC_UUID } == true
+
+                // Match strictly by 128-bit Service UUID + Manufacturer Data (0xFFFF + 6B MAC)
+                // per APP_PROTOCOL_SPEC v1.0.4 §6.3 (never hardcode "MJGate-" name prefix).
+                val matches = if (targetMacClean == null) {
+                    hasSvcUuid
+                } else {
+                    (mfrMac == targetMacClean) ||
+                        (devAddr == targetMacClean) ||
+                        (hasSvcUuid && mfrMac == null)
+                }
+
+                if (matches) {
+                    val flags = extractStatusFlagsFromScanRecord(result)
+                    lastRssi = result.rssi
+                    if (flags != null) lastStatusFlags = flags
+                    cacheDevice(targetMacClean, mfrMac, dev)
+                    found.complete(Triple(dev, result.rssi, flags))
+                }
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                if (!found.isCompleted) found.complete(null)
+            }
+        }
+
+        return try {
+            val settings = ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                .build()
+            scanner.startScan(null, settings, cb)
+            withTimeoutOrNull(timeoutMs) { found.await() }
+        } catch (_: Exception) {
+            null
+        } finally {
+            try {
+                scanner.stopScan(cb)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    private suspend fun legacyStartLeScanForDevice(
+        adapter: BluetoothAdapter,
+        targetDeviceId: String?,
+        timeoutMs: Long
+    ): Triple<BluetoothDevice, Int, Int?>? {
+        val targetMacClean = normalizeMac(targetDeviceId).ifBlank { null }
+        val found = CompletableDeferred<Triple<BluetoothDevice, Int, Int?>?>()
+        val leCb = BluetoothAdapter.LeScanCallback { dev, rssi, scanRecord ->
+            if (found.isCompleted || dev == null) return@LeScanCallback
+            val devAddr = try { normalizeMac(dev.address) } catch (_: Exception) { "" }
+            val ad = BleAdParser.parse(scanRecord)
+            val mfrMac = ad.mfrMacHex
+            val hasSvcUuid = ad.serviceUuids128.contains(SVC_UUID)
+            val matches = if (targetMacClean == null) {
+                hasSvcUuid
+            } else {
+                (mfrMac == targetMacClean) ||
+                    (devAddr == targetMacClean) ||
+                    (hasSvcUuid && mfrMac == null)
+            }
+            if (matches) {
+                lastRssi = rssi
+                if (ad.statusFlags != null) lastStatusFlags = ad.statusFlags
+                cacheDevice(targetMacClean, mfrMac, dev)
+                found.complete(Triple(dev, rssi, ad.statusFlags))
+            }
+        }
+        return try {
+            if (!adapter.startLeScan(leCb)) return null
+            withTimeoutOrNull(timeoutMs) { found.await() }
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { adapter.stopLeScan(leCb) } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Performs a complete challenge -> encrypted TX -> notify RX transaction over BLE GATT.
+     */
+    suspend fun exchangeEncrypted(
+        targetDeviceId: String?,
+        frameBuilder: (nonce: ByteArray) -> ByteArray
+    ): Pair<ByteArray, Int?> {
+        val detailed = exchangeEncryptedDetailed(targetDeviceId, frameBuilder = frameBuilder)
+        return detailed.responseBytes to detailed.rssi
+    }
+
+    @SuppressLint("MissingPermission")
+    suspend fun exchangeEncryptedDetailed(
+        targetDeviceId: String?,
+        onBeforeSend: () -> Unit = {},
+        frameBuilder: (nonce: ByteArray) -> ByteArray
+    ): BleExchangeResult = opMutex.withLock {
+        if (!isHardwareSupported()) throw GateApiException("ERR_BLE_UNAVAILABLE", "当前设备不支持 BLE")
+        if (!hasBlePermissions()) throw GateApiException("ERR_BLE_PERM", "缺少蓝牙扫描/连接权限")
+        if (!isAdapterEnabled()) throw GateApiException("ERR_BLE_OFF", "蓝牙未开启")
+
+        val t0 = System.currentTimeMillis()
+        // Wait out remaining post-close quiet window ONLY when starting a subsequent BLE op
+        // instead of blocking the previous transaction's return (§6.5).
+        val sinceClose = t0 - lastGattCloseAtMs
+        if (lastGattCloseAtMs > 0L && sinceClose in 0L until INTER_OP_GAP_MS) {
+            delay(INTER_OP_GAP_MS - sinceClose)
+        }
+
+        val cached = getCachedDevice(targetDeviceId)
+        // Only direct-connect cached device when a real broadcast was seen within FRESH_BROADCAST_TTL_MS
+        if (cached != null && hasFreshBroadcast(targetDeviceId, FRESH_BROADCAST_TTL_MS)) {
+            try {
+                return@withLock connectWithRetry(cached, targetDeviceId, lastRssi, t0, onBeforeSend, frameBuilder)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: GateApiException) {
+                val key = normalizeMac(targetDeviceId)
+                if (e.code != "ERR_LOCKED_OUT" && e.code != "ERR_AUTH_FAILED" &&
+                    e.code != "ERR_NONCE_INVALID" && e.code != "ERR_REPLAY"
+                ) {
+                    if (key.isNotEmpty()) {
+                        cachedDevices.remove(key)
+                        lastBroadcastSeenMs.remove(key)
+                    }
+                }
+                throw e
+            }
+        }
+
+        val (device, rssi, _) = scanForDeviceInternal(targetDeviceId, 1600L)
+            ?: throw GateApiException("ERR_BLE_NOT_FOUND", "附近未发现门控蓝牙信号")
+
+        return@withLock connectWithRetry(device, targetDeviceId, rssi, t0, onBeforeSend, frameBuilder)
+    }
+
+    private suspend fun connectWithRetry(
+        device: BluetoothDevice,
+        targetDeviceId: String?,
+        rssi: Int?,
+        startMs: Long,
+        onBeforeSend: () -> Unit,
+        frameBuilder: (nonce: ByteArray) -> ByteArray
+    ): BleExchangeResult {
+        var sentFlag = false
+        val wrappedBeforeSend: () -> Unit = {
+            sentFlag = true
+            onBeforeSend()
+        }
+        return try {
+            connectAndExchange(device, targetDeviceId, rssi, startMs, wrappedBeforeSend, frameBuilder, allowRefresh = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: GateApiException) {
+            val retryable = !sentFlag && (
+                e.code == "ERR_BLE_DISCOVER" ||
+                    e.code == "ERR_BLE_SERVICE" ||
+                    e.code == "ERR_BLE_DISCONNECTED" ||
+                    e.code == "ERR_BLE_CONNECT"
+                )
+            if (!retryable) throw e
+            delay(250L)
+            connectAndExchange(device, targetDeviceId, rssi, startMs, wrappedBeforeSend, frameBuilder, allowRefresh = true)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun connectAndExchange(
+        device: BluetoothDevice,
+        targetDeviceId: String?,
+        rssi: Int?,
+        startMs: Long,
+        onBeforeSend: () -> Unit,
+        frameBuilder: (nonce: ByteArray) -> ByteArray,
+        allowRefresh: Boolean
+    ): BleExchangeResult {
+        val connected = CompletableDeferred<Unit>()
+        val disconnected = CompletableDeferred<Unit>()
+        var servicesReady = CompletableDeferred<Int>()
+        val mtuReady = CompletableDeferred<Int>()
+        val infoRead = CompletableDeferred<ByteArray>()
+        val cccdWritten = CompletableDeferred<Boolean>()
+        val writeAck = MutableWriteAck()
+        val responseFrame = CompletableDeferred<ByteArray>()
+        val reassembler = BleChunker.BleReassembler(GateCrypto.MAX_RESP_FRAME_LEN)
+        var wasConnected = false
+
+        val callback = object : BluetoothGattCallback() {
+            override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+                if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                    wasConnected = true
+                    if (!connected.isCompleted) connected.complete(Unit)
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    if (!disconnected.isCompleted) disconnected.complete(Unit)
+                    val ex = GateApiException("ERR_BLE_DISCONNECTED", "BLE 连接已断开 (status=$status)")
+                    if (!connected.isCompleted) connected.completeExceptionally(ex)
+                    if (!servicesReady.isCompleted) servicesReady.complete(if (status != 0) status else -1)
+                    if (!infoRead.isCompleted) infoRead.completeExceptionally(ex)
+                    if (!responseFrame.isCompleted) responseFrame.completeExceptionally(ex)
+                }
+            }
+
+            override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+                if (!servicesReady.isCompleted) servicesReady.complete(status)
+            }
+
+            override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+                val effective = if (status == BluetoothGatt.GATT_SUCCESS && mtu >= 23) mtu else 23
+                lastMtu = effective
+                if (!mtuReady.isCompleted) mtuReady.complete(effective)
+            }
+
+            @Deprecated("Deprecated in API 33")
+            override fun onCharacteristicRead(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                status: Int
+            ) {
+                if (characteristic.uuid == CHR_INFO_UUID) {
+                    @Suppress("DEPRECATION")
+                    val v = characteristic.value
+                    if (status == BluetoothGatt.GATT_SUCCESS && v != null) {
+                        if (!infoRead.isCompleted) infoRead.complete(v.copyOf())
+                    } else if (!infoRead.isCompleted) {
+                        infoRead.completeExceptionally(GateApiException("ERR_BLE_READ", "读取挑战码失败 ($status)"))
+                    }
+                }
+            }
+
+            override fun onCharacteristicRead(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                value: ByteArray,
+                status: Int
+            ) {
+                if (characteristic.uuid == CHR_INFO_UUID) {
+                    if (status == BluetoothGatt.GATT_SUCCESS) {
+                        if (!infoRead.isCompleted) infoRead.complete(value.copyOf())
+                    } else if (!infoRead.isCompleted) {
+                        infoRead.completeExceptionally(GateApiException("ERR_BLE_READ", "读取挑战码失败 ($status)"))
+                    }
+                }
+            }
+
+            override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+                if (descriptor.uuid == CCCD_UUID && !cccdWritten.isCompleted) {
+                    cccdWritten.complete(status == BluetoothGatt.GATT_SUCCESS)
+                }
+            }
+
+            override fun onCharacteristicWrite(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                status: Int
+            ) {
+                if (characteristic.uuid == CHR_TX_UUID) {
+                    writeAck.complete(status == BluetoothGatt.GATT_SUCCESS)
+                }
+            }
+
+            @Deprecated("Deprecated in API 33")
+            override fun onCharacteristicChanged(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic
+            ) {
+                if (characteristic.uuid == CHR_RX_UUID) {
+                    @Suppress("DEPRECATION")
+                    val data = characteristic.value ?: return
+                    reassembler.feed(data)?.let {
+                        if (!responseFrame.isCompleted) responseFrame.complete(it)
+                    }
+                }
+            }
+
+            override fun onCharacteristicChanged(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                value: ByteArray
+            ) {
+                if (characteristic.uuid == CHR_RX_UUID) {
+                    reassembler.feed(value)?.let {
+                        if (!responseFrame.isCompleted) responseFrame.complete(it)
+                    }
+                }
+            }
+        }
+
+        val gatt = device.connectGatt(appContext, false, callback, BluetoothDevice.TRANSPORT_LE)
+            ?: throw GateApiException("ERR_BLE_CONNECT", "无法发起 GATT 连接")
+
+        try {
+            withTimeoutOrNull(3000L) { connected.await() }
+                ?: throw GateApiException("ERR_BLE_TIMEOUT", "BLE 连接超时")
+
+            // §6.5(1): Request high connection priority immediately (11.25~15ms interval)
+            try {
+                gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+            } catch (_: Exception) {
+            }
+
+            // §6.5(2): Start discoverServices directly (no fixed 80ms delay).
+            // If discovery fails or cached GATT table is stale/missing MJGate service,
+            // clear Android's GATT cache via refresh() and retry discovery once.
+            var lastDiscStatus = -999
+            var svc = run {
+                val attempts = if (allowRefresh) 2 else 1
+                var foundSvc: android.bluetooth.BluetoothGattService? = null
+                for (attempt in 0 until attempts) {
+                    if (attempt == 1) {
+                        refreshGattCache(gatt)
+                        delay(350L)
+                    }
+                    val discDeferred = CompletableDeferred<Int>()
+                    servicesReady = discDeferred
+                    if (!gatt.discoverServices()) {
+                        lastDiscStatus = -1
+                        continue
+                    }
+                    val st = withTimeoutOrNull(4000L) { discDeferred.await() } ?: -2
+                    lastDiscStatus = st
+                    if (st == BluetoothGatt.GATT_SUCCESS) {
+                        val s = gatt.getService(SVC_UUID)
+                        if (s != null &&
+                            s.getCharacteristic(CHR_INFO_UUID) != null &&
+                            s.getCharacteristic(CHR_TX_UUID) != null &&
+                            s.getCharacteristic(CHR_RX_UUID) != null
+                        ) {
+                            foundSvc = s
+                            break
+                        }
+                    }
+                }
+                foundSvc
+            }
+
+            if (svc == null) {
+                if (lastDiscStatus != BluetoothGatt.GATT_SUCCESS) {
+                    val reason = when (lastDiscStatus) {
+                        -2 -> "超时"
+                        -1 -> "启动失败"
+                        else -> "status=$lastDiscStatus"
+                    }
+                    throw GateApiException("ERR_BLE_DISCOVER", "GATT 服务发现失败 ($reason)")
+                } else {
+                    val cachedCount = try { gatt.services.size } catch (_: Exception) { -1 }
+                    throw GateApiException("ERR_BLE_SERVICE", "未找到 MJGate 服务 UUID (svcs=$cachedCount)")
+                }
+            }
+
+            // §6.5(3): Cache per-device MTU capability; skip 500ms negotiation wait if stuck at 23
+            val mtuKey = normalizeMac(targetDeviceId).ifBlank { normalizeMac(try { device.address } catch (_: Exception) { "" }) }
+            val cachedMtuEntry = if (mtuKey.isNotEmpty()) mtuCache[mtuKey] else null
+            val mtu = if (cachedMtuEntry != null && (System.currentTimeMillis() - cachedMtuEntry.second) <= MTU_CACHE_TTL_MS && cachedMtuEntry.first == 23) {
+                23
+            } else {
+                val negotiated = try {
+                    gatt.requestMtu(247)
+                    withTimeoutOrNull(500L) { mtuReady.await() } ?: 23
+                } catch (_: Exception) {
+                    23
+                }
+                if (mtuKey.isNotEmpty()) {
+                    mtuCache[mtuKey] = negotiated to System.currentTimeMillis()
+                }
+                negotiated
+            }
+            lastMtu = mtu
+
+            val chrInfo = svc.getCharacteristic(CHR_INFO_UUID)
+                ?: throw GateApiException("ERR_BLE_SERVICE", "缺少 INFO_CHALLENGE 特征")
+            val chrTx = svc.getCharacteristic(CHR_TX_UUID)
+                ?: throw GateApiException("ERR_BLE_SERVICE", "缺少 CMD_TX 特征")
+            val chrRx = svc.getCharacteristic(CHR_RX_UUID)
+                ?: throw GateApiException("ERR_BLE_SERVICE", "缺少 CMD_RX 特征")
+
+            // Mandatory: Subscribe CCCD Notify on CMD_RX BEFORE sending CMD_TX
+            gatt.setCharacteristicNotification(chrRx, true)
+            val cccd = chrRx.getDescriptor(CCCD_UUID)
+            if (cccd != null) {
+                writeDescriptorCompat(gatt, cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                withTimeoutOrNull(1500L) { cccdWritten.await() }
+            }
+
+            // Read 20B INFO_CHALLENGE
+            if (!gatt.readCharacteristic(chrInfo)) {
+                throw GateApiException("ERR_BLE_READ", "发起读取挑战码失败")
+            }
+            val infoBytes = withTimeoutOrNull(2200L) { infoRead.await() }
+                ?: throw GateApiException("ERR_BLE_TIMEOUT", "读取挑战码超时")
+            if (infoBytes.size < 20) {
+                throw GateApiException("ERR_BLE_READ", "INFO_CHALLENGE 长度异常: ${infoBytes.size}")
+            }
+
+            val statusFlags = infoBytes[1].toInt() and 0xFF
+            lastStatusFlags = statusFlags
+            if ((statusFlags and BLE_FLAG_LOCKED_OUT) != 0) {
+                throw GateApiException(
+                    "ERR_LOCKED_OUT",
+                    "连续验证失败，安全退避保护中（请稍候或重启设备解除）",
+                    10_000L
+                )
+            }
+
+            val nonce = infoBytes.copyOfRange(8, 20)
+            val frame = frameBuilder(nonce)
+
+            // §6.5(2): WRITE_TYPE_DEFAULT already waits for onCharacteristicWrite ACK callback,
+            // so no fixed inter-chunk delay is needed.
+            val chunks = BleChunker.chunk(frame, mtu)
+            for ((idx, pkt) in chunks.withIndex()) {
+                if (idx == chunks.lastIndex) {
+                    onBeforeSend()
+                }
+                writeAck.reset()
+                val initiated = writeCharacteristicCompat(gatt, chrTx, pkt)
+                if (!initiated) throw GateApiException("ERR_BLE_WRITE", "BLE 分包写入失败")
+                val ok = withTimeoutOrNull(1800L) { writeAck.await() } ?: false
+                if (!ok) throw GateApiException("ERR_BLE_WRITE", "BLE 分包确认失败")
+            }
+
+            val resp = withTimeoutOrNull(5500L) { responseFrame.await() }
+                ?: throw GateApiException("ERR_BLE_TIMEOUT", "等待门控 BLE 回执超时")
+
+            return BleExchangeResult(
+                responseBytes = resp,
+                rssi = rssi,
+                mtu = mtu,
+                statusFlags = statusFlags,
+                totalMs = System.currentTimeMillis() - startMs
+            )
+        } finally {
+            try {
+                gatt.disconnect()
+            } catch (_: Exception) {
+            }
+            if (wasConnected && !disconnected.isCompleted) {
+                withTimeoutOrNull(80L) { disconnected.await() }
+            }
+            try {
+                gatt.close()
+            } catch (_: Exception) {
+            }
+            lastGattCloseAtMs = System.currentTimeMillis()
+        }
+    }
+
+    private fun refreshGattCache(gatt: BluetoothGatt) {
+        try {
+            val method = gatt.javaClass.getMethod("refresh")
+            method.invoke(gatt)
+        } catch (_: Exception) {
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun writeDescriptorCompat(
+        gatt: BluetoothGatt,
+        descriptor: BluetoothGattDescriptor,
+        value: ByteArray
+    ): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            gatt.writeDescriptor(descriptor, value) == BluetoothStatusCodes.SUCCESS
+        } else {
+            @Suppress("DEPRECATION")
+            descriptor.value = value
+            @Suppress("DEPRECATION")
+            gatt.writeDescriptor(descriptor)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun writeCharacteristicCompat(
+        gatt: BluetoothGatt,
+        characteristic: BluetoothGattCharacteristic,
+        value: ByteArray
+    ): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            gatt.writeCharacteristic(
+                characteristic,
+                value,
+                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            ) == BluetoothStatusCodes.SUCCESS
+        } else {
+            @Suppress("DEPRECATION")
+            characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            @Suppress("DEPRECATION")
+            characteristic.value = value
+            @Suppress("DEPRECATION")
+            gatt.writeCharacteristic(characteristic)
+        }
+    }
+
+    private class MutableWriteAck {
+        @Volatile
+        private var d: CompletableDeferred<Boolean> = CompletableDeferred()
+
+        fun reset() {
+            d = CompletableDeferred()
+        }
+
+        fun complete(ok: Boolean) {
+            if (!d.isCompleted) d.complete(ok)
+        }
+
+        suspend fun await(): Boolean = d.await()
+    }
+
+    companion object {
+        val SVC_UUID: UUID = UUID.fromString("7b9a0001-4d4a-4741-9445-503247415445")
+        val CHR_INFO_UUID: UUID = UUID.fromString("7b9a0002-4d4a-4741-9445-503247415445")
+        val CHR_TX_UUID: UUID = UUID.fromString("7b9a0003-4d4a-4741-9445-503247415445")
+        val CHR_RX_UUID: UUID = UUID.fromString("7b9a0004-4d4a-4741-9445-503247415445")
+        val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+        val SVC_DATA_PARCEL_UUID: ParcelUuid = ParcelUuid.fromString("00004d4a-0000-1000-8000-00805f9b34fb")
+
+        const val BLE_FLAG_WIFI_STA = 1 shl 0
+        const val BLE_FLAG_AP_ON = 1 shl 1
+        const val BLE_FLAG_PAIR_OPEN = 1 shl 2
+        const val BLE_FLAG_LOCKED_OUT = 1 shl 5
+        const val BLE_FLAG_SLOT0_BOUND = 1 shl 6
+
+        private const val CACHE_TTL_MS = 5 * 60 * 1000L
+        private const val MTU_CACHE_TTL_MS = 10 * 60 * 1000L
+        private const val INTER_OP_GAP_MS = 120L
+        const val FRESH_BROADCAST_TTL_MS = 12_000L
+
+        fun formatFlagsShort(flags: Int): String {
+            val parts = ArrayList<String>(4)
+            if ((flags and BLE_FLAG_WIFI_STA) != 0) parts.add("STA")
+            if ((flags and BLE_FLAG_AP_ON) != 0) parts.add("AP")
+            if ((flags and BLE_FLAG_PAIR_OPEN) != 0) parts.add("配对窗开")
+            if ((flags and BLE_FLAG_LOCKED_OUT) != 0) parts.add("安全退避")
+            return if (parts.isEmpty()) "待机" else parts.joinToString("/")
+        }
+    }
+}

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MJGate</string>
+    <string name="notif_channel_proximity">MJGate 靠近提醒</string>
+    <string name="notif_channel_proximity_desc">靠近家门时显示快捷开门提醒</string>
+</resources>

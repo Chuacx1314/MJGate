@@ -1,0 +1,1337 @@
+package com.mjgate
+
+import com.mjgate.CameraSnapshotCache
+import com.mjgate.crypto.BackupCrypto
+import com.mjgate.crypto.Base64Codec
+import com.mjgate.crypto.BleChunker
+import com.mjgate.crypto.GateCrypto
+import com.mjgate.model.BleAdParser
+import com.mjgate.model.BleNameValidator
+import com.mjgate.model.BleShareProtocol
+import com.mjgate.model.ButtonCircleStyle
+import com.mjgate.model.ClassicBtShareProtocol
+import com.mjgate.model.GateApiException
+import com.mjgate.model.GateDeviceProfile
+import com.mjgate.model.GateIconCatalog
+import com.mjgate.model.GeofenceUiMath
+import com.mjgate.model.HomeWifiEntry
+import com.mjgate.model.KeyRole
+import com.mjgate.model.LinkageConfig
+import com.mjgate.model.MqttConfigModel
+import com.mjgate.model.NetConfigModel
+import com.mjgate.model.NetworkDirtyChecker
+import com.mjgate.model.NetworkFormState
+import com.mjgate.model.OtaPollAction
+import com.mjgate.model.OtaPollEvaluator
+import com.mjgate.model.OtaStatusModel
+import com.mjgate.model.PowerPolicy
+import com.mjgate.model.RbacGuard
+import com.mjgate.model.RelayAllConfig
+import com.mjgate.model.RelayChannelConfig
+import com.mjgate.model.RelayConfigValidator
+import com.mjgate.model.RelayDirtyChecker
+import com.mjgate.model.RelayMode
+import com.mjgate.model.ReverseSharePayload
+import com.mjgate.model.ShareToken
+import com.mjgate.model.TransportMode
+import com.mjgate.model.ZoomMath
+import com.mjgate.transport.GeoMath
+import com.mjgate.transport.GeoZone
+import com.mjgate.transport.Go2RtcClient
+import com.mjgate.transport.WifiObservation
+import com.mjgate.transport.WifiProximityMatcher
+import java.io.File
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+/**
+ * Known Answer Tests (KAT 1-4) strictly matching docs/APP_PROTOCOL_SPEC.md
+ * and firmware/mj_gate_ctrl/src/crypto_auth.cpp.
+ */
+class ProtocolAndCryptoTest {
+
+    @Test
+    fun kat1_cmdRequest_exactMatchAndTamperReject() {
+        val key = GateCrypto.hexToBytes("00112233445566778899aabbccddeeff")
+        val nonce = GateCrypto.hexToBytes("a1b2c3d4e5f60718293a4b5c")
+        val pt = """{"cmd":"relay_trigger","args":{"ch":1}}""".toByteArray(Charsets.UTF_8)
+        val expectedHex =
+            "010101002a000000a1b2c3d4e5f60718293a4b5c" +
+                "3d95c3ccd2b4fe439009ccd82747510214c881876382d8bdfb5bd0e971c9879c9faba5ee19ff30" +
+                "2ea8cbd983af923a3590b12855c9248b"
+        val expectedB64 =
+            "AQEBACoAAAChssPU5fYHGCk6S1w9lcPM0rT+Q5AJzNgnR1ECFMiBh2OC2L37W9DpccmHnJ+rpe4Z/zAuqMvZg6+SOjWQsShVySSL"
+
+        val frame = GateCrypto.sealFrame(key, GateCrypto.DIR_CLIENT_CMD, 1, 42L, nonce, pt)
+        assertEquals(75, frame.size)
+        assertEquals(expectedHex, GateCrypto.bytesToHex(frame))
+        assertEquals(expectedB64, Base64Codec.encode(frame))
+
+        val (hdr, opened) = GateCrypto.openFrame(key, frame)
+        assertEquals(1, hdr.slotId)
+        assertEquals(42L, hdr.counter)
+        assertArrayEquals(pt, opened)
+
+        // Tamper tag byte
+        val badTag = frame.copyOf()
+        badTag[badTag.size - 1] = (badTag[badTag.size - 1].toInt() xor 0x01).toByte()
+        try {
+            GateCrypto.openFrame(key, badTag)
+            fail("Expected AEAD failure on tampered tag")
+        } catch (_: Exception) {
+            // pass
+        }
+
+        // Tamper AAD header byte (slot_id)
+        val badHdr = frame.copyOf()
+        badHdr[2] = 0x02
+        try {
+            GateCrypto.openFrame(key, badHdr)
+            fail("Expected AEAD failure on tampered header AAD")
+        } catch (_: Exception) {
+            // pass
+        }
+    }
+
+    @Test
+    fun kat2_cmdResponse_nonceFlipExactMatchAndChecks() {
+        val key = GateCrypto.hexToBytes("00112233445566778899aabbccddeeff")
+        val reqNonce = GateCrypto.hexToBytes("a1b2c3d4e5f60718293a4b5c")
+        val respNonce = GateCrypto.makeResponseNonce(reqNonce)
+        assertEquals("a1b2c3d4e5f60718293a4ba3", GateCrypto.bytesToHex(respNonce))
+
+        val pt = """{"ok":true,"ch":1}""".toByteArray(Charsets.UTF_8)
+        val expectedHex =
+            "010201002a000000a1b2c3d4e5f60718293a4ba3" +
+                "e95d2cd0f3bc0bf6dd9dacf19df547295394" +
+                "8f2cb81e99a6861448067248aaeb7ec3"
+        val expectedB64 =
+            "AQIBACoAAAChssPU5fYHGCk6S6PpXSzQ87wL9t2drPGd9UcpU5SPLLgemaaGFEgGckiq637D"
+
+        val frame = GateCrypto.sealFrame(key, GateCrypto.DIR_ESP_RESP, 1, 42L, respNonce, pt)
+        assertEquals(54, frame.size)
+        assertEquals(expectedHex, GateCrypto.bytesToHex(frame))
+        assertEquals(expectedB64, Base64Codec.encode(frame))
+
+        val json = GateCrypto.openVerifiedResponse(
+            key, frame, GateCrypto.DIR_ESP_RESP, 1, 42L, reqNonce
+        )
+        assertEquals("""{"ok":true,"ch":1}""", json)
+
+        // Wrong counter must fail
+        try {
+            GateCrypto.openVerifiedResponse(key, frame, GateCrypto.DIR_ESP_RESP, 1, 43L, reqNonce)
+            fail("Expected counter mismatch rejection")
+        } catch (_: SecurityException) {
+            // pass
+        }
+
+        // Wrong request nonce must fail
+        val otherReqNonce = reqNonce.copyOf()
+        otherReqNonce[0] = (otherReqNonce[0].toInt() xor 0xFF).toByte()
+        try {
+            GateCrypto.openVerifiedResponse(key, frame, GateCrypto.DIR_ESP_RESP, 1, 42L, otherReqNonce)
+            fail("Expected nonce mismatch rejection")
+        } catch (_: SecurityException) {
+            // pass
+        }
+    }
+
+    @Test
+    fun kat3_slot0PairKdfAndPairBind_exactMatch() {
+        val nonce = GateCrypto.hexToBytes("102132435465768798a9bacb")
+        val pairKey = GateCrypto.derivePairKey("48291736", nonce)
+        assertEquals("349c9d70ebfa80000c2f90d76aa4f414", GateCrypto.bytesToHex(pairKey))
+
+        val pt = """{"cmd":"pair_bind","args":{"name":"OwnerPhone"}}""".toByteArray(Charsets.UTF_8)
+        val expectedHex =
+            "0103000001000000102132435465768798a9bacb" +
+                "ab0a6f3546db5b14e782f62338b81a78123c6b583e9267c58933984a99c1458c4587b6ff190935fe8224ecc754567daa" +
+                "27230743111a3d7cbaf56d31de95b1d0"
+        val expectedB64 =
+            "AQMAAAEAAAAQITJDVGV2h5ipusurCm81RttbFOeC9iM4uBp4EjxrWD6SZ8WJM5hKmcFFjEWHtv8ZCTX+giTsx1RWfaonIwdDERo9fLr1bTHelbHQ"
+
+        val frame = GateCrypto.sealFrame(pairKey, GateCrypto.DIR_PAIR_BIND, 0, 1L, nonce, pt)
+        assertEquals(84, frame.size)
+        assertEquals(expectedHex, GateCrypto.bytesToHex(frame))
+        assertEquals(expectedB64, Base64Codec.encode(frame))
+    }
+
+    @Test
+    fun kat4_bleChunkingMtu23AndLargeMtu() {
+        val payload = ByteArray(45) { it.toByte() }
+        val chunks = BleChunker.chunk(payload, mtu = 23)
+        assertEquals(3, chunks.size)
+        assertEquals("010011000102030405060708090a0b0c0d0e0f10", GateCrypto.bytesToHex(chunks[0]))
+        assertEquals("0001111112131415161718191a1b1c1d1e1f2021", GateCrypto.bytesToHex(chunks[1]))
+        assertEquals("02020b22232425262728292a2b2c", GateCrypto.bytesToHex(chunks[2]))
+
+        val reassembler = BleChunker.BleReassembler()
+        assertNull(reassembler.feed(chunks[0]))
+        assertNull(reassembler.feed(chunks[1]))
+        val out = reassembler.feed(chunks[2])
+        assertNotNull(out)
+        assertArrayEquals(payload, out)
+
+        // Out-of-order chunk must drop cleanly
+        assertNull(reassembler.feed(chunks[0]))
+        assertNull(reassembler.feed(chunks[2]))
+
+        // Large MTU=247 sends in single packet flags=0x03
+        val bigChunks = BleChunker.chunk(payload, mtu = 247)
+        assertEquals(1, bigChunks.size)
+        assertEquals(0x03, bigChunks[0][0].toInt() and 0xFF)
+        assertEquals(45, bigChunks[0][2].toInt() and 0xFF)
+        val singleOut = reassembler.feed(bigChunks[0])
+        assertArrayEquals(payload, singleOut)
+    }
+
+    @Test
+    fun shareToken_roundTripAndValidation() {
+        val keyBytes = GateCrypto.hexToBytes("00112233445566778899aabbccddeeff")
+        val full = ShareToken(
+            v = 1,
+            deviceId = "844693E6F7E0",
+            slotId = 1,
+            role = KeyRole.USER,
+            name = "车机主屏",
+            keyB64 = Base64Codec.encode(keyBytes),
+            ip = "192.168.1.50",
+            host = "mjgate.local",
+            apSsid = "MJGate-F7E0",
+            apPass = "MjGate#84F7E0!"
+        )
+        val encoded = full.encode()
+        assertTrue(encoded.startsWith("MJG1:"))
+        assertTrue(!encoded.contains("="))
+        val decoded = ShareToken.decode("  $encoded \n")
+        assertEquals(full, decoded)
+
+        val minimal = ShareToken(
+            deviceId = "844693E6F7E0",
+            slotId = 2,
+            role = KeyRole.ADMIN,
+            name = "Backup",
+            keyB64 = Base64Codec.encode(keyBytes),
+            ip = null,
+            apSsid = null,
+            apPass = null
+        )
+        val minDec = ShareToken.decode(minimal.encode())
+        assertEquals(KeyRole.ADMIN, minDec.role)
+        assertNull(minDec.ip)
+        assertNull(minDec.apSsid)
+
+        try {
+            ShareToken.decode("BAD:abc")
+            fail("Expected failure on bad prefix")
+        } catch (_: IllegalArgumentException) {
+            // pass
+        }
+    }
+
+    @Test
+    fun base64Codec_paddingEdgeCases() {
+        for (len in 0..32) {
+            val data = ByteArray(len) { (it * 37 + 0xA5).toByte() }
+            val std = Base64Codec.encode(data)
+            assertArrayEquals(data, Base64Codec.decode(std))
+            val url = Base64Codec.encodeUrlNoPad(data)
+            assertTrue(!url.contains('+') && !url.contains('/') && !url.contains('='))
+            assertArrayEquals(data, Base64Codec.decodeUrl(url))
+        }
+    }
+
+    @Test
+    fun rbacAndRelayValidator() {
+        // USER denied admin commands
+        for (cmd in listOf("ota_url", "key_add", "net_set", "factory_reset")) {
+            try {
+                RbacGuard.requireAdmin(KeyRole.USER, cmd)
+                fail("USER must be denied $cmd")
+            } catch (e: GateApiException) {
+                assertEquals("ERR_FORBIDDEN", e.code)
+            }
+        }
+        // USER allowed basic trigger & status
+        RbacGuard.requireAdmin(KeyRole.USER, "relay_trigger")
+        RbacGuard.requireAdmin(KeyRole.USER, "status")
+        // ADMIN allowed everything
+        RbacGuard.requireAdmin(KeyRole.ADMIN, "ota_url")
+
+        val validCh = RelayChannelConfig(
+            ch = 1, label = "大门", mode = RelayMode.INCHING,
+            inchingMs = 500, cooldownMs = 800, maxOnSec = 0,
+            interlockDeadMs = 250, countdownSec = 60, powerPolicy = PowerPolicy.FORCE_OFF
+        )
+        assertNull(RelayConfigValidator.validate(validCh))
+        assertNotNull(RelayConfigValidator.validate(validCh.copy(inchingMs = 50)))
+        assertNotNull(RelayConfigValidator.validate(validCh.copy(interlockDeadMs = 9999)))
+
+        val badLink = LinkageConfig(enabled = true, triggerCh = 1, targetCh = 1, delayMs = 500, targetOffSec = 0)
+        assertNotNull(RelayConfigValidator.validate(badLink))
+        assertNull(RelayConfigValidator.validate(badLink.copy(targetCh = 2)))
+    }
+
+    @Test
+    fun largeResponse4096_cryptoAndBleReassembly() {
+        val key = GateCrypto.hexToBytes("00112233445566778899aabbccddeeff")
+        val reqNonce = GateCrypto.hexToBytes("a1b2c3d4e5f60718293a4b5c")
+        val respNonce = GateCrypto.makeResponseNonce(reqNonce)
+        val filler = "A".repeat(2750)
+        val pt = """{"ok":true,"logs":[{"detail":"$filler"}]}""".toByteArray(Charsets.UTF_8)
+        assertTrue(pt.size in 2700..3000)
+
+        val largeFrame = GateCrypto.sealFrame(
+            key, GateCrypto.DIR_ESP_RESP, 0, 99L, respNonce, pt,
+            maxFrameLen = GateCrypto.MAX_RESP_FRAME_LEN
+        )
+        assertTrue(largeFrame.size > GateCrypto.MAX_FRAME_LEN)
+        assertTrue(largeFrame.size <= GateCrypto.MAX_RESP_FRAME_LEN)
+
+        val decoded = GateCrypto.openVerifiedResponse(
+            key, largeFrame, GateCrypto.DIR_ESP_RESP, 0, 99L, reqNonce
+        )
+        assertTrue(decoded.contains(filler))
+
+        // Verify BLE reassembly for both MTU=23 (legacy Android 6.0.1) and MTU=247
+        for (mtu in listOf(23, 247)) {
+            val chunks = BleChunker.chunk(largeFrame, mtu = mtu)
+            assertTrue(chunks.size > 1)
+            val reassembler = BleChunker.BleReassembler()
+            var assembled: ByteArray? = null
+            for (pkt in chunks) {
+                val res = reassembler.feed(pkt)
+                if (res != null) assembled = res
+            }
+            assertNotNull(assembled)
+            assertArrayEquals(largeFrame, assembled)
+        }
+    }
+
+    @Test
+    fun shareToken_newFieldsAndLegacyCompatibility() {
+        val keyB64 = Base64Codec.encode(GateCrypto.hexToBytes("00112233445566778899aabbccddeeff"))
+        val rich = ShareToken(
+            v = 1,
+            deviceId = "844693E6F7E0",
+            slotId = 3,
+            role = KeyRole.USER,
+            name = "家人手机",
+            keyB64 = keyB64,
+            ip = "192.168.0.19",
+            host = "mjgate.local",
+            apSsid = "MJGate-F7E0",
+            apPass = "SecretPass123",
+            displayName = "别墅大门",
+            ch1Label = "主道闸",
+            ch2Label = "庭院灯",
+            ch1Icon = "barrier",
+            ch2Icon = "light",
+            ch1Mode = RelayMode.INCHING,
+            ch2Mode = RelayMode.LATCH,
+            ch1InchingMs = 800,
+            ch2InchingMs = 1000
+        )
+        val roundTrip = ShareToken.decode(rich.encode())
+        assertEquals(rich, roundTrip)
+
+        // Legacy MJG1 payload without new optional fields must still decode cleanly
+        val legacyJson = """{"v":1,"id":"844693E6F7E0","s":1,"r":"U","n":"OldKey","k":"$keyB64"}"""
+        val legacyTok = ShareToken.PREFIX + Base64Codec.encodeUrlNoPad(legacyJson.toByteArray(Charsets.UTF_8))
+        val decLegacy = ShareToken.decode(legacyTok)
+        assertEquals("OldKey", decLegacy.name)
+        assertNull(decLegacy.displayName)
+        assertNull(decLegacy.ch1Label)
+        assertNull(decLegacy.ch1Icon)
+        assertNull(decLegacy.ch1Mode)
+    }
+
+    @Test
+    fun gateIconCatalog_elevenIconsAndFallback() {
+        assertEquals(11, GateIconCatalog.items.size)
+        assertEquals(11, GateIconCatalog.items.map { it.id }.toSet().size)
+        assertEquals("gate_double", GateIconCatalog.normalize("unknown", 1))
+        assertEquals("gate_single", GateIconCatalog.normalize("unknown", 2))
+        assertEquals("gate_iron", GateIconCatalog.normalize("GATE_IRON", 1))
+        assertEquals("铁门", GateIconCatalog.labelOf("gate_iron"))
+        assertTrue(GateIconCatalog.resolveResId("gate_iron", 1) != GateIconCatalog.resolveResId("gate_double", 1))
+        assertEquals("barrier", GateIconCatalog.normalize("BARRIER", 1))
+        assertTrue(GateIconCatalog.resolveResId("garage", 1) != GateIconCatalog.resolveResId("light", 2))
+    }
+
+    @Test
+    fun geofenceUiMath_sliderRoundTripAndZoom() {
+        assertEquals(100, GeofenceUiMath.progressToMeters(0))
+        assertEquals(300, GeofenceUiMath.progressToMeters(4))
+        assertEquals(1000, GeofenceUiMath.progressToMeters(18))
+        assertEquals(5000, GeofenceUiMath.progressToMeters(GeofenceUiMath.SLIDER_MAX))
+        assertEquals(100, GeofenceUiMath.progressToMeters(-5))
+        assertEquals(5000, GeofenceUiMath.progressToMeters(999))
+
+        for (r in listOf(100, 150, 300, 500, 1000, 1500, 2500, 5000)) {
+            assertEquals(r, GeofenceUiMath.progressToMeters(GeofenceUiMath.metersToProgress(r)))
+        }
+        assertEquals(0, GeofenceUiMath.metersToProgress(10))
+        assertEquals(GeofenceUiMath.SLIDER_MAX, GeofenceUiMath.metersToProgress(99999))
+
+        val z150 = GeofenceUiMath.recommendedZoomForRadius(150)
+        val z300 = GeofenceUiMath.recommendedZoomForRadius(300)
+        val z1000 = GeofenceUiMath.recommendedZoomForRadius(1000)
+        val z5000 = GeofenceUiMath.recommendedZoomForRadius(5000)
+        assertTrue(z150 > z300 && z300 > z1000 && z1000 > z5000)
+    }
+
+    @Test
+    fun transportModeAndFirmwareVersionPersistence() {
+        for (mode in TransportMode.values()) {
+            assertEquals(mode, TransportMode.parse(mode.wireName))
+        }
+        assertEquals(TransportMode.AUTO, TransportMode.parse("UNKNOWN"))
+        assertEquals(TransportMode.AUTO, TransportMode.parse(null))
+
+        val keyB64 = Base64Codec.encode(GateCrypto.hexToBytes("00112233445566778899aabbccddeeff"))
+        val profile = GateDeviceProfile(
+            id = "844693E6F7E0_0",
+            displayName = "大门",
+            deviceId = "844693E6F7E0",
+            slotId = 0,
+            role = KeyRole.ADMIN,
+            keyB64 = keyB64,
+            lastFwVersion = "1.0.2"
+        )
+        val roundTrip = GateDeviceProfile.fromJson(profile.toJson())
+        assertEquals("1.0.2", roundTrip.lastFwVersion)
+
+        // Legacy profile JSON without lastFwVersion falls back cleanly to ""
+        val legacyJson = profile.toJson().apply { remove("lastFwVersion") }
+        assertEquals("", GateDeviceProfile.fromJson(legacyJson).lastFwVersion)
+    }
+
+    @Test
+    fun geoMath_haversineAndFenceZones() {
+        // ~111.2m per 0.001 degree latitude
+        val d = GeoMath.haversineMeters(31.23000, 121.47000, 31.23100, 121.47000)
+        assertTrue("Expected ~111m, got $d", d in 108.0..115.0)
+
+        // Exact same spot -> NEAR
+        val near = GeoMath.evaluateZone(
+            phoneLat = 31.23000, phoneLng = 121.47000, accuracyM = 15f, ageMs = 5_000L,
+            gateLat = 31.23000, gateLng = 121.47000, radiusM = 300
+        )
+        assertEquals(GeoZone.NEAR, near.zone)
+
+        // 450m away with 20m accuracy and 300m radius -> effective 430m > 300m -> FAR
+        val far = GeoMath.evaluateZone(
+            phoneLat = 31.23405, phoneLng = 121.47000, accuracyM = 20f, ageMs = 5_000L,
+            gateLat = 31.23000, gateLng = 121.47000, radiusM = 300
+        )
+        assertEquals(GeoZone.FAR, far.zone)
+
+        // Drift guard: ~333m away with 80m accuracy -> effective 253m <= 300m -> stays NEAR
+        val driftSafe = GeoMath.evaluateZone(
+            phoneLat = 31.23300, phoneLng = 121.47000, accuracyM = 80f, ageMs = 5_000L,
+            gateLat = 31.23000, gateLng = 121.47000, radiusM = 300
+        )
+        assertEquals(GeoZone.NEAR, driftSafe.zone)
+
+        // Stale fix (> 5 min) -> UNKNOWN
+        val stale = GeoMath.evaluateZone(
+            phoneLat = 31.25000, phoneLng = 121.47000, accuracyM = 10f, ageMs = 6 * 60_000L,
+            gateLat = 31.23000, gateLng = 121.47000, radiusM = 300
+        )
+        assertEquals(GeoZone.UNKNOWN, stale.zone)
+
+        // Poor accuracy (> 1000m) -> UNKNOWN
+        val badAcc = GeoMath.evaluateZone(
+            phoneLat = 31.25000, phoneLng = 121.47000, accuracyM = 1200f, ageMs = 1_000L,
+            gateLat = 31.23000, gateLng = 121.47000, radiusM = 300
+        )
+        assertEquals(GeoZone.UNKNOWN, badAcc.zone)
+
+        // Missing gate coords -> UNKNOWN
+        val unset = GeoMath.evaluateZone(
+            phoneLat = 31.25000, phoneLng = 121.47000, accuracyM = 10f, ageMs = 1_000L,
+            gateLat = null, gateLng = null, radiusM = 300
+        )
+        assertEquals(GeoZone.UNKNOWN, unset.zone)
+    }
+
+    @Test
+    fun shareToken_remoteTunnelAndGpsRoundTrip() {
+        val keyB64 = Base64Codec.encode(GateCrypto.hexToBytes("00112233445566778899aabbccddeeff"))
+        val full = ShareToken(
+            v = 1,
+            deviceId = "844693E6F7E0",
+            slotId = 2,
+            role = KeyRole.USER,
+            name = "家人远程",
+            keyB64 = keyB64,
+            ip = "192.168.0.19",
+            host = "mjgate.local",
+            remoteUrl = "https://gate.example.com",
+            remoteHeaderName = "X-Gate-Key",
+            remoteHeaderValue = "AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+            cfAccessClientId = "cid-test",
+            cfAccessClientSecret = "csec-test",
+            gateLat = 31.2304167,
+            gateLng = 121.4737012,
+            geofenceRadiusM = 500
+        )
+        val encoded = full.encode()
+        // Default header X-Gate-Key should be omitted from JSON for compactness
+        val rawJson = String(Base64Codec.decodeUrl(encoded.removePrefix(ShareToken.PREFIX)), Charsets.UTF_8)
+        assertTrue(!rawJson.contains("\"rhn\""))
+        val dec = ShareToken.decode(encoded)
+        assertEquals("https://gate.example.com", dec.remoteUrl)
+        assertNull(dec.remoteHeaderName)
+        assertEquals("AbCdEfGhIjKlMnOpQrStUvWxYz012345", dec.remoteHeaderValue)
+        assertEquals("cid-test", dec.cfAccessClientId)
+        assertEquals("csec-test", dec.cfAccessClientSecret)
+        assertEquals(31.23042, dec.gateLat!!, 0.00001)
+        assertEquals(121.47370, dec.gateLng!!, 0.00001)
+        assertEquals(500, dec.geofenceRadiusM)
+
+        // Custom header name is preserved
+        val customHdr = full.copy(remoteHeaderName = "X-My-Door")
+        assertEquals("X-My-Door", ShareToken.decode(customHdr.encode()).remoteHeaderName)
+
+        // Invalid lat/lng stripped cleanly on decode
+        val badGeoJson = """{"v":1,"id":"844693E6F7E0","s":1,"r":"U","n":"BadGeo","k":"$keyB64","lat":120.5,"lng":200.0,"rad":300}"""
+        val badGeoTok = ShareToken.PREFIX + Base64Codec.encodeUrlNoPad(badGeoJson.toByteArray(Charsets.UTF_8))
+        val badGeoDec = ShareToken.decode(badGeoTok)
+        assertNull(badGeoDec.gateLat)
+        assertNull(badGeoDec.gateLng)
+        assertNull(badGeoDec.geofenceRadiusM)
+    }
+
+    @Test
+    fun transportModeAndProfileV13Migration() {
+        assertEquals(TransportMode.REMOTE, TransportMode.parse("HA"))
+        assertEquals(TransportMode.REMOTE, TransportMode.parse("REMOTE"))
+        assertEquals(TransportMode.AUTO, TransportMode.parse("UNKNOWN"))
+
+        val keyB64 = Base64Codec.encode(GateCrypto.hexToBytes("00112233445566778899aabbccddeeff"))
+        val profile = GateDeviceProfile(
+            id = "844693E6F7E0_0",
+            displayName = "大门",
+            deviceId = "844693E6F7E0",
+            slotId = 0,
+            role = KeyRole.ADMIN,
+            keyB64 = keyB64,
+            remoteUrl = "https://gate.example.com",
+            remoteHeaderName = "X-Gate-Key",
+            remoteHeaderValue = "SecretEdgeKey12345678901234567890",
+            cfAccessClientId = "cf-id",
+            cfAccessClientSecret = "cf-secret",
+            gateLat = 3.13900,
+            gateLng = 101.68690,
+            geofenceRadiusM = 99999 // clamped to 5000
+        )
+        val roundTrip = GateDeviceProfile.fromJson(profile.toJson())
+        assertEquals("https://gate.example.com", roundTrip.remoteUrl)
+        assertEquals("SecretEdgeKey12345678901234567890", roundTrip.remoteHeaderValue)
+        assertEquals(5000, roundTrip.geofenceRadiusM)
+        assertTrue(roundTrip.hasGateLocation())
+        assertTrue(roundTrip.hasRemoteConfig())
+
+        // Legacy JSON containing old haUrl/haToken loads cleanly with defaults
+        val legacyJson = profile.toJson().apply {
+            remove("remoteUrl")
+            remove("remoteHeaderName")
+            remove("remoteHeaderValue")
+            remove("cfAccessClientId")
+            remove("cfAccessClientSecret")
+            remove("gateLat")
+            remove("gateLng")
+            remove("geofenceRadiusM")
+            put("haUrl", "https://old-ha.example.com")
+            put("haToken", "old-token")
+        }
+        val migrated = GateDeviceProfile.fromJson(legacyJson)
+        assertEquals("", migrated.remoteUrl)
+        assertEquals(GateDeviceProfile.DEFAULT_GEOFENCE_RADIUS_M, migrated.geofenceRadiusM)
+        assertNull(migrated.gateLat)
+        assertEquals(GateDeviceProfile.DEFAULT_REMOTE_HEADER, migrated.remoteHeaderName)
+    }
+
+    @Test
+    fun remoteCaBundle_containsSixOfficialRoots() {
+        val candidates = listOf(
+            File("src/main/res/raw/remote_ca_bundle.pem"),
+            File("app/src/main/res/raw/remote_ca_bundle.pem")
+        )
+        val bundle = candidates.firstOrNull { it.exists() }
+        assertNotNull("remote_ca_bundle.pem must exist", bundle)
+        val cf = CertificateFactory.getInstance("X.509")
+        val certs = bundle!!.inputStream().use { cf.generateCertificates(it).filterIsInstance<X509Certificate>() }
+        assertTrue("Expected >= 6 root CAs, got ${certs.size}", certs.size >= 6)
+        val subjects = certs.joinToString(" | ") { it.subjectX500Principal.name }
+        assertTrue("Missing ISRG Root X1: $subjects", subjects.contains("ISRG Root X1"))
+        assertTrue("Missing GTS Root R1: $subjects", subjects.contains("GTS Root R1"))
+        assertTrue("Missing GTS Root R4: $subjects", subjects.contains("GTS Root R4"))
+        assertTrue("Missing SSL.com root: $subjects", subjects.contains("SSL.com"))
+    }
+
+    @Test
+    fun networkDirtyChecker_incrementalAndUnsyncedGuard() {
+        val keyB64 = Base64Codec.encode(GateCrypto.hexToBytes("00112233445566778899aabbccddeeff"))
+        val profile = GateDeviceProfile(
+            id = "844693E6F7E0_0",
+            displayName = "大门",
+            deviceId = "844693E6F7E0",
+            slotId = 0,
+            role = KeyRole.ADMIN,
+            keyB64 = keyB64,
+            staticIp = "192.168.0.19",
+            mdnsHost = "mjgate.local",
+            apSsid = "MJGate-F7E0",
+            remoteUrl = "https://gate.example.com",
+            remoteHeaderName = "X-Gate-Key",
+            remoteHeaderValue = "old-secret-32"
+        )
+        val loadedNet = NetConfigModel(
+            wifiEnabled = true,
+            staSsid = "HomeWiFi",
+            staIp = "192.168.0.19",
+            useStaticIp = true,
+            staticIp = "192.168.0.19",
+            staticGw = "192.168.0.1",
+            staticMask = "255.255.255.0",
+            staticDns = "192.168.0.1",
+            apSsid = "MJGate-F7E0",
+            apAlwaysOn = false,
+            apOfflineDelaySec = 60,
+            mdnsHost = "mjgate.local"
+        )
+        val loadedMqtt = MqttConfigModel(
+            enabled = true,
+            connected = true,
+            host = "192.168.0.10",
+            port = 1883,
+            user = "mqttuser",
+            topicPrefix = "mjgate"
+        )
+        val baseForm = NetworkFormState(
+            wifiEnabled = true,
+            wifiSsid = "HomeWiFi",
+            wifiPass = "",
+            dhcp = false,
+            ip = "192.168.0.19",
+            gw = "192.168.0.1",
+            mask = "255.255.255.0",
+            mdns = "mjgate.local",
+            apSsid = "MJGate-F7E0",
+            apPass = "",
+            apAlwaysOn = false,
+            apOfflineDelaySec = 60,
+            mqttEnabled = true,
+            mqttHost = "192.168.0.10",
+            mqttPort = 1883,
+            mqttUser = "mqttuser",
+            mqttPass = "",
+            mqttPrefix = "mjgate",
+            remoteUrl = "https://gate.example.com",
+            remoteHeaderName = "X-Gate-Key",
+            remoteHeaderValue = "old-secret-32"
+        )
+
+        // (a) No change
+        val none = NetworkDirtyChecker.compute(profile, loadedNet, loadedMqtt, baseForm, baseForm)
+        assertFalse(none.hasAnyChange)
+
+        // (b) Remote-only edit -> only localChanged == true
+        val remoteOnly = NetworkDirtyChecker.compute(
+            profile, loadedNet, loadedMqtt, baseForm,
+            baseForm.copy(remoteUrl = "https://new-gate.example.com")
+        )
+        assertTrue(remoteOnly.localChanged)
+        assertFalse(remoteOnly.netDeviceChanged)
+        assertFalse(remoteOnly.mqttDeviceChanged)
+        assertFalse(remoteOnly.deviceAttemptedWhileUnsynced)
+
+        // (c) Hardware edit while unsynced (loadedNet == null) -> blocked safely
+        val unsynced = NetworkDirtyChecker.compute(
+            profile, null, null, baseForm,
+            baseForm.copy(wifiSsid = "OtherWiFi")
+        )
+        assertTrue(unsynced.deviceAttemptedWhileUnsynced)
+        assertFalse(unsynced.netDeviceChanged)
+        assertFalse(unsynced.mqttDeviceChanged)
+
+        // (d) MQTT-only edit after sync -> only mqttDeviceChanged == true
+        val mqttOnly = NetworkDirtyChecker.compute(
+            profile, loadedNet, loadedMqtt, baseForm,
+            baseForm.copy(mqttHost = "192.168.0.20")
+        )
+        assertFalse(mqttOnly.localChanged)
+        assertFalse(mqttOnly.netDeviceChanged)
+        assertTrue(mqttOnly.mqttDeviceChanged)
+        assertFalse(mqttOnly.deviceAttemptedWhileUnsynced)
+    }
+
+    @Test
+    fun relayDirtyChecker_channelIconAndUnsyncedGuard() {
+        val ch1 = RelayChannelConfig(1, "大门", RelayMode.INCHING, 500, 800, 0, 250, 60, PowerPolicy.FORCE_OFF)
+        val ch2 = RelayChannelConfig(2, "单扇门", RelayMode.INCHING, 500, 800, 0, 250, 60, PowerPolicy.FORCE_OFF)
+        val lk = LinkageConfig(false, 1, 2, 1500, 30)
+        val loaded = RelayAllConfig(listOf(ch1, ch2), lk)
+        val icons = "gate_double" to "gate_single"
+        val styles = ButtonCircleStyle.WHITE to ButtonCircleStyle.WHITE
+
+        // (a) Icon-only edit -> 0ms local save only
+        val iconOnly = RelayDirtyChecker.compute(
+            loaded, icons, styles, listOf(ch1, ch2), lk,
+            listOf(ch1, ch2), lk, "barrier" to "gate_single", styles
+        )
+        assertTrue(iconOnly.iconChanged)
+        assertFalse(iconOnly.ch1Changed)
+        assertFalse(iconOnly.ch2Changed)
+        assertFalse(iconOnly.linkageChanged)
+        assertFalse(iconOnly.deviceAttemptedWhileUnsynced)
+
+        // (a2) Style-only edit -> 0ms local save only
+        val styleOnly = RelayDirtyChecker.compute(
+            loaded, icons, styles, listOf(ch1, ch2), lk,
+            listOf(ch1, ch2), lk, icons, ButtonCircleStyle.WHITE to ButtonCircleStyle.DARK
+        )
+        assertTrue(styleOnly.iconChanged)
+        assertFalse(styleOnly.ch1Changed)
+        assertFalse(styleOnly.deviceAttemptedWhileUnsynced)
+
+        // (b) CH1-only edit -> only ch1Changed == true
+        val ch1Only = RelayDirtyChecker.compute(
+            loaded, icons, styles, listOf(ch1, ch2), lk,
+            listOf(ch1.copy(inchingMs = 1000), ch2), lk, icons, styles
+        )
+        assertFalse(ch1Only.iconChanged)
+        assertTrue(ch1Only.ch1Changed)
+        assertFalse(ch1Only.ch2Changed)
+        assertFalse(ch1Only.linkageChanged)
+
+        // (c) Hardware edit while loadedConfig == null -> blocked safely
+        val unsynced = RelayDirtyChecker.compute(
+            null, icons, styles, listOf(ch1, ch2), lk,
+            listOf(ch1, ch2.copy(mode = RelayMode.LATCH)), lk, icons, styles
+        )
+        assertTrue(unsynced.deviceAttemptedWhileUnsynced)
+        assertFalse(unsynced.ch1Changed)
+        assertFalse(unsynced.ch2Changed)
+    }
+
+    @Test
+    fun go2RtcClient_urlAndHeaderBuilders() {
+        assertEquals("http://192.168.0.250:1984", Go2RtcClient.cleanBaseUrl("192.168.0.250:1984/", "http"))
+        assertEquals("https://cam.example.com", Go2RtcClient.cleanBaseUrl("cam.example.com/", "https"))
+        assertEquals(
+            "http://192.168.0.250:1984/api/frame.jpeg?src=gate_sd",
+            Go2RtcClient.buildFrameUrl("http://192.168.0.250:1984", "gate_sd")
+        )
+        assertEquals(
+            "https://cam.example.com/api/stream.mp4?src=gate+hd",
+            Go2RtcClient.buildMp4StreamUrl("https://cam.example.com/", "gate hd")
+        )
+        assertEquals(
+            "http://192.168.0.250:1984/api/streams",
+            Go2RtcClient.buildStreamsListUrl("http://192.168.0.250:1984/")
+        )
+
+        val keyB64 = Base64Codec.encode(GateCrypto.hexToBytes("00112233445566778899aabbccddeeff"))
+        val profileReuse = GateDeviceProfile(
+            id = "844693E6F7E0_0",
+            displayName = "大门",
+            deviceId = "844693E6F7E0",
+            slotId = 0,
+            role = KeyRole.ADMIN,
+            keyB64 = keyB64,
+            remoteHeaderName = "X-Gate-Key",
+            remoteHeaderValue = "gate-secret-32",
+            cfAccessClientId = "cf-id",
+            cfAccessClientSecret = "cf-secret",
+            camLanUrl = "http://192.168.0.250:1984",
+            camRemoteUrl = "https://cam.example.com",
+            camStreamSd = "gate_sd",
+            camStreamHd = "gate_hd",
+            camReuseGateAuth = true
+        )
+        val reusedHeaders = Go2RtcClient.buildHeaders(profileReuse, isRemote = true)
+        assertEquals("gate-secret-32", reusedHeaders["X-Gate-Key"])
+        assertEquals("cf-id", reusedHeaders["CF-Access-Client-Id"])
+        assertEquals("cf-secret", reusedHeaders["CF-Access-Client-Secret"])
+        assertNull(reusedHeaders["Authorization"])
+
+        val lanHeaders = Go2RtcClient.buildHeaders(profileReuse, isRemote = false)
+        assertTrue(lanHeaders.isEmpty())
+
+        val profileCustom = profileReuse.copy(
+            camReuseGateAuth = false,
+            camHeaderName = "X-Cam-Key",
+            camHeaderValue = "cam-secret-32",
+            camBasicUser = "viewer",
+            camBasicPass = "pass123"
+        )
+        val customHeaders = Go2RtcClient.buildHeaders(profileCustom, isRemote = true)
+        assertEquals("cam-secret-32", customHeaders["X-Cam-Key"])
+        assertNull(customHeaders["X-Gate-Key"])
+        val expectedBasic = "Basic " + Base64Codec.encode("viewer:pass123".toByteArray(Charsets.UTF_8))
+        assertEquals(expectedBasic, customHeaders["Authorization"])
+    }
+
+    @Test
+    fun shareToken_cameraBundleAndLegacyCompatibility() {
+        val keyB64 = Base64Codec.encode(GateCrypto.hexToBytes("00112233445566778899aabbccddeeff"))
+        val rich = ShareToken(
+            v = 1,
+            deviceId = "844693E6F7E0",
+            slotId = 4,
+            role = KeyRole.USER,
+            name = "手机",
+            keyB64 = keyB64,
+            camLanUrl = "http://192.168.0.250:1984",
+            camRemoteUrl = "https://cam.example.com",
+            camStreamSd = "gate_sd",
+            camStreamHd = "gate_hd",
+            camHeaderName = "X-Cam-Key",
+            camHeaderValue = "cam-secret-val",
+            camReuseGateAuth = false,
+            camBasicUser = "u1",
+            camBasicPass = "p1"
+        )
+        val encoded = rich.encode()
+        val decoded = ShareToken.decode(encoded)
+        assertEquals(rich.camLanUrl, decoded.camLanUrl)
+        assertEquals(rich.camRemoteUrl, decoded.camRemoteUrl)
+        assertEquals(rich.camStreamSd, decoded.camStreamSd)
+        assertEquals(rich.camStreamHd, decoded.camStreamHd)
+        assertEquals(rich.camHeaderName, decoded.camHeaderName)
+        assertEquals(rich.camHeaderValue, decoded.camHeaderValue)
+        assertFalse(decoded.camReuseGateAuth)
+        assertEquals("u1", decoded.camBasicUser)
+        assertEquals("p1", decoded.camBasicPass)
+
+        // Legacy token without camera fields decodes cleanly with nulls and reuse=true
+        val legacyJson = """{"v":1,"id":"844693E6F7E0","s":1,"r":"U","n":"Legacy","k":"$keyB64"}"""
+        val legacyTok = ShareToken.PREFIX + Base64Codec.encodeUrlNoPad(legacyJson.toByteArray(Charsets.UTF_8))
+        val legacyDec = ShareToken.decode(legacyTok)
+        assertNull(legacyDec.camLanUrl)
+        assertNull(legacyDec.camRemoteUrl)
+        assertNull(legacyDec.camStreamSd)
+        assertTrue(legacyDec.camReuseGateAuth)
+    }
+
+    @Test
+    fun zoomMath_scalePanAndAspectFit() {
+        assertEquals(1f, ZoomMath.clampScale(0.2f, 1f, 4f), 0.001f)
+        assertEquals(4f, ZoomMath.clampScale(9f, 1f, 4f), 0.001f)
+        assertEquals(2.5f, ZoomMath.clampScale(2.5f, 1f, 5f), 0.001f)
+
+        assertEquals(0f, ZoomMath.clampTranslation(120f, 800f, 1000f), 0.001f)
+        assertEquals(250f, ZoomMath.clampTranslation(999f, 1500f, 1000f), 0.001f)
+        assertEquals(-250f, ZoomMath.clampTranslation(-999f, 1500f, 1000f), 0.001f)
+
+        val (fitW1, fitH1) = ZoomMath.computeFitDimensions(1920, 1080, 1000, 1000)
+        assertEquals(1000f, fitW1, 0.5f)
+        assertEquals(562.5f, fitH1, 0.5f)
+
+        val (fitW2, fitH2) = ZoomMath.computeFitDimensions(1080, 1920, 1600, 900)
+        assertEquals(900f, fitH2, 0.5f)
+        assertEquals(506.25f, fitW2, 0.5f)
+
+        val (fitWDef, fitHDef) = ZoomMath.computeFitDimensions(0, 0, 1600, 900)
+        assertEquals(1600f, fitWDef, 0.5f)
+        assertEquals(900f, fitHDef, 0.5f)
+    }
+
+    @Test
+    fun bleNameValidator_andDirtyChecker() {
+        assertNull(BleNameValidator.validate(""))
+        assertNull(BleNameValidator.validate("MyGate-01"))
+        assertNull(BleNameValidator.validate("12345678901234567890123")) // exact 23B
+        assertNotNull(BleNameValidator.validate("123456789012345678901234")) // 24B
+        assertNull(BleNameValidator.validate("前院门控")) // 4 * 3 = 12B UTF-8
+        assertNotNull(BleNameValidator.validate("前院电动大铁门门控")) // 8 * 3 = 24B UTF-8
+        assertNotNull(BleNameValidator.validate("Gate\nName"))
+        assertNotNull(BleNameValidator.validate("Gate\u007F"))
+
+        val keyB64 = Base64Codec.encode(GateCrypto.hexToBytes("00112233445566778899aabbccddeeff"))
+        val profile = GateDeviceProfile(
+            id = "844693E6F7E0_0", displayName = "大门", deviceId = "844693E6F7E0",
+            slotId = 0, role = KeyRole.ADMIN, keyB64 = keyB64
+        )
+        val loadedNet = NetConfigModel(
+            wifiEnabled = true, staSsid = "Home", staIp = "192.168.0.19",
+            useStaticIp = false, staticIp = "", staticGw = "", staticMask = "255.255.255.0",
+            staticDns = "", apSsid = "MJGate-F7E0", apAlwaysOn = false,
+            apOfflineDelaySec = 20, mdnsHost = "mjgate", bleName = "MJGate-F7E0"
+        )
+        val loadedMqtt = MqttConfigModel(false, false, "", 1883, "", "mjgate")
+        val baseForm = NetworkFormState(
+            wifiEnabled = true, wifiSsid = "Home", dhcp = true,
+            mask = "255.255.255.0", mdns = "mjgate", apSsid = "MJGate-F7E0",
+            apOfflineDelaySec = 20, bleName = "MJGate-F7E0"
+        )
+        val same = NetworkDirtyChecker.compute(profile, loadedNet, loadedMqtt, baseForm, baseForm)
+        assertFalse(same.netDeviceChanged)
+        val renamed = NetworkDirtyChecker.compute(
+            profile, loadedNet, loadedMqtt, baseForm,
+            baseForm.copy(bleName = "FrontGate")
+        )
+        assertTrue(renamed.netDeviceChanged)
+        assertFalse(renamed.mqttDeviceChanged)
+    }
+
+    @Test
+    fun reverseShareProtocol_largeTokenRoundTripAndSecurityRejects() {
+        val ips = ReverseSharePayload.sortCandidateIpv4s(
+            listOf("127.0.0.1", "169.254.1.2", "172.20.10.2", "192.168.43.88", "10.0.0.5", "192.168.43.88")
+        )
+        assertEquals(listOf("192.168.43.88", "10.0.0.5", "172.20.10.2"), ips)
+
+        val session = ReverseSharePayload.createSession(port = 45678, candidateIps = ips)
+        val qr = session.encode()
+        assertTrue(qr.startsWith(ReverseSharePayload.PREFIX))
+        val decodedSession = ReverseSharePayload.decode(" $qr \n")
+        assertEquals(session, decodedSession)
+
+        // Build a large >1KB MJG1 token containing full remote + camera + AP bundle
+        val keyB64 = Base64Codec.encode(GateCrypto.hexToBytes("00112233445566778899aabbccddeeff"))
+        val bigToken = ShareToken(
+            deviceId = "844693E6F7E0", slotId = 5, role = KeyRole.USER, name = "车载大屏",
+            keyB64 = keyB64, ip = "192.168.0.19", apSsid = "MJGate-F7E0", apPass = "LongApPass12345",
+            displayName = "A".repeat(260),
+            remoteUrl = "https://gate.example.com",
+            remoteHeaderName = "X-Gate-Key",
+            remoteHeaderValue = "R".repeat(64),
+            cfAccessClientId = "C".repeat(64),
+            cfAccessClientSecret = "S".repeat(64),
+            camLanUrl = "http://192.168.0.250:1984",
+            camRemoteUrl = "https://cam.example.com",
+            camStreamSd = "stream_sub",
+            camStreamHd = "stream_main",
+            camReuseGateAuth = false,
+            camHeaderName = "X-Cam-Key",
+            camHeaderValue = "K".repeat(64),
+            camBasicUser = "viewer",
+            camBasicPass = "P".repeat(48)
+        ).encode()
+
+        val nonce = GateCrypto.hexToBytes("0102030405060708090a0b0c")
+        val pushFrame = ReverseSharePayload.sealPushFrame(session, bigToken, nonce)
+        assertTrue("Expected frame > 1088B, got ${pushFrame.size}", pushFrame.size > GateCrypto.MAX_FRAME_LEN)
+        assertTrue(pushFrame.size <= ReverseSharePayload.MAX_SHARE_FRAME_LEN)
+
+        val (openedTok, openedNonce) = ReverseSharePayload.openPushFrame(decodedSession, pushFrame)
+        assertEquals(bigToken, openedTok)
+        assertArrayEquals(nonce, openedNonce)
+
+        val ack = ReverseSharePayload.sealAckFrame(decodedSession, openedNonce)
+        assertTrue(ReverseSharePayload.verifyAckFrame(session, ack, nonce))
+
+        // Reject wrong key / session
+        val otherSession = ReverseSharePayload.createSession(port = 45678, candidateIps = ips)
+        try {
+            ReverseSharePayload.openPushFrame(otherSession, pushFrame)
+            fail("Expected rejection on wrong session key")
+        } catch (_: Exception) {
+        }
+
+        // Reject wrong request nonce on ACK
+        val badNonce = nonce.copyOf().apply { this[0] = (this[0].toInt() xor 0xFF).toByte() }
+        try {
+            ReverseSharePayload.verifyAckFrame(session, ack, badNonce)
+            fail("Expected rejection on mismatched ACK nonce")
+        } catch (_: SecurityException) {
+        }
+    }
+
+    @Test
+    fun bleShareProtocol_pinAuthLargeChunkedRoundTripAndLockMarkers() {
+        val pin = BleShareProtocol.generateSessionPin()
+        assertEquals(6, pin.length)
+        assertTrue(pin.all { it in '0'..'9' })
+
+        val nonce = BleShareProtocol.generateNonce()
+        val pkt = BleShareProtocol.buildNoncePacket(nonce)
+        assertEquals(13, pkt.size)
+        assertArrayEquals(nonce, BleShareProtocol.parseNoncePacket(pkt))
+
+        val req = BleShareProtocol.sealPullRequest(pin, nonce)
+        assertTrue(BleShareProtocol.verifyPullRequest(pin, nonce, req))
+        assertFalse(BleShareProtocol.verifyPullRequest("000000", nonce, req))
+
+        val keyB64 = Base64Codec.encode(GateCrypto.hexToBytes("00112233445566778899aabbccddeeff"))
+        val bigToken = ShareToken(
+            deviceId = "844693E6F7E0", slotId = 6, role = KeyRole.USER, name = "CarBLE",
+            keyB64 = keyB64, ip = "192.168.0.19", apSsid = "MJGate-F7E0", apPass = "LongApPass12345",
+            displayName = "B".repeat(900),
+            camLanUrl = "http://192.168.0.250:1984",
+            camStreamSd = "sub", camStreamHd = "hd"
+        ).encode()
+
+        val respFrame = BleShareProtocol.sealTokenResponse(pin, nonce, bigToken)
+        assertTrue(respFrame.size > GateCrypto.MAX_FRAME_LEN)
+        assertTrue(respFrame.size <= BleShareProtocol.MAX_SHARE_FRAME_LEN)
+
+        for (mtu in listOf(23, 247)) {
+            val chunks = BleChunker.chunk(respFrame, mtu)
+            val reassembler = BleChunker.BleReassembler(BleShareProtocol.MAX_SHARE_FRAME_LEN)
+            var out: ByteArray? = null
+            for (c in chunks) {
+                reassembler.feed(c)?.let { out = it }
+            }
+            assertNotNull(out)
+            assertEquals(bigToken, BleShareProtocol.openVerifiedTokenResponse(pin, nonce, out!!))
+        }
+
+        val badMarker = BleShareProtocol.makeAuthFailedMarker(3)
+        assertEquals(BleShareProtocol.CTRL_AUTH_FAILED, badMarker[0])
+        assertEquals(3, badMarker[1].toInt() and 0xFF)
+        assertEquals(BleShareProtocol.CTRL_LOCKED, BleShareProtocol.makeLockedMarker()[0])
+    }
+
+    @Test
+    fun snapshotCache_hashPrivacyAndSampleSize() {
+        val h1 = CameraSnapshotCache.cacheKeyHash("844693E6F7E0_0", "cw500_sub")
+        val h2 = CameraSnapshotCache.cacheKeyHash("844693E6F7E0_0", "cw500_sub")
+        val h3 = CameraSnapshotCache.cacheKeyHash("844693E6F7E0_0", "cw500")
+        assertEquals(24, h1.length)
+        assertEquals(h1, h2)
+        assertTrue(h1 != h3)
+        assertFalse(h1.contains("844693"))
+        assertFalse(h1.contains("cw500"))
+
+        assertEquals(1, CameraSnapshotCache.computeSampleSize(640, 360, 1280))
+        assertEquals(1, CameraSnapshotCache.computeSampleSize(1280, 720, 1280))
+        assertEquals(2, CameraSnapshotCache.computeSampleSize(1920, 1080, 1280))
+        assertEquals(4, CameraSnapshotCache.computeSampleSize(2880, 1620, 1280))
+    }
+
+    @Test
+    fun classicBtShareProtocol_framingAndLimits() {
+        val payloads = listOf(
+            byteArrayOf(0x01),
+            "hello-classic-bt".toByteArray(Charsets.UTF_8),
+            ByteArray(2400) { (it * 13 and 0xFF).toByte() }
+        )
+        val bos = java.io.ByteArrayOutputStream()
+        for (p in payloads) ClassicBtShareProtocol.writePacket(bos, p)
+        val bis = java.io.ByteArrayInputStream(bos.toByteArray())
+        for (p in payloads) assertArrayEquals(p, ClassicBtShareProtocol.readPacket(bis))
+
+        // Reject oversized packet header (> 8192 bytes)
+        val badLen = byteArrayOf(0x01, 0x20, 0x00, 0x00) // 8193 LE
+        try {
+            ClassicBtShareProtocol.readPacket(java.io.ByteArrayInputStream(badLen))
+            fail("Expected IOException for oversized packet")
+        } catch (_: java.io.IOException) {
+        }
+
+        // Reject truncated stream
+        val trunc = byteArrayOf(0x10, 0x00, 0x00, 0x00, 0xAA.toByte(), 0xBB.toByte())
+        try {
+            ClassicBtShareProtocol.readPacket(java.io.ByteArrayInputStream(trunc))
+            fail("Expected EOFException for truncated packet")
+        } catch (_: java.io.EOFException) {
+        }
+    }
+
+    @Test
+    fun bleAdParser_matchesUuidMfrMacAndServiceData() {
+        // Build ESP32 primary + scan response AD bytes matching ble_service.cpp
+        val svcLe = byteArrayOf(
+            0x45, 0x54, 0x41, 0x47, 0x32, 0x50, 0x45, 0x94.toByte(),
+            0x41, 0x47, 0x4A, 0x4D, 0x01, 0x00, 0x9A.toByte(), 0x7B
+        )
+        val customName = "MyCustomGate".toByteArray(Charsets.UTF_8)
+        val bos = java.io.ByteArrayOutputStream()
+        // Flags
+        bos.write(byteArrayOf(0x02, 0x01, 0x06))
+        // Complete 128-bit UUID
+        bos.write(byteArrayOf(0x11, 0x07))
+        bos.write(svcLe)
+        // Manufacturer Data: 0xFFFF + 84:46:93:E6:F7:E0
+        bos.write(byteArrayOf(0x09, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte()))
+        bos.write(GateCrypto.hexToBytes("844693E6F7E0"))
+        // Scan response Complete Local Name (renamed!)
+        bos.write(byteArrayOf((customName.size + 1).toByte(), 0x09))
+        bos.write(customName)
+        // 16-bit Service Data 0x4D4A: proto=0x01, status_flags=0x41
+        bos.write(byteArrayOf(0x05, 0x16, 0x4A, 0x4D, 0x01, 0x41))
+
+        val parsed = BleAdParser.parse(bos.toByteArray())
+        assertTrue(parsed.serviceUuids128.contains(java.util.UUID.fromString("7b9a0001-4d4a-4741-9445-503247415445")))
+        assertEquals("844693E6F7E0", parsed.mfrMacHex)
+        assertEquals("MyCustomGate", parsed.localName)
+        assertEquals(0x41, parsed.statusFlags)
+    }
+
+    @Test
+    fun geoMath_carHeadUnitClockSkewAndMissingAccuracy() {
+        assertEquals(0L, GeoMath.normalizeFixAgeMs(100_000L, 105_000L)) // -5s skew -> fresh 0ms
+        assertEquals(10_000L, GeoMath.normalizeFixAgeMs(100_000L, 90_000L))
+        assertNull(GeoMath.normalizeFixAgeMs(100_000L, 200_000L)) // -100s -> invalid
+        assertNull(GeoMath.normalizeFixAgeMs(100_000L, 0L))
+
+        assertEquals(GeoMath.DEFAULT_UNKNOWN_ACCURACY_M, GeoMath.normalizeAccuracyM(false, 0f), 0.001f)
+        assertEquals(GeoMath.DEFAULT_UNKNOWN_ACCURACY_M, GeoMath.normalizeAccuracyM(true, 0f), 0.001f)
+        assertEquals(12.5f, GeoMath.normalizeAccuracyM(true, 12.5f), 0.001f)
+    }
+
+    @Test
+    fun gateBroadcastAuth_failClosedAndRandomToken() {
+        // Blank expected or blank given MUST fail closed
+        assertFalse(com.mjgate.receiver.GateBroadcastAuth.verifyExternalToken("", ""))
+        assertFalse(com.mjgate.receiver.GateBroadcastAuth.verifyExternalToken("   ", "abc"))
+        assertFalse(com.mjgate.receiver.GateBroadcastAuth.verifyExternalToken(null, "abc"))
+        assertFalse(com.mjgate.receiver.GateBroadcastAuth.verifyExternalToken("secret123", ""))
+        assertFalse(com.mjgate.receiver.GateBroadcastAuth.verifyExternalToken("secret123", null))
+        assertFalse(com.mjgate.receiver.GateBroadcastAuth.verifyExternalToken("secret123", "secret124"))
+        assertTrue(com.mjgate.receiver.GateBroadcastAuth.verifyExternalToken("secret123", "secret123"))
+
+        val gen1 = com.mjgate.receiver.GateBroadcastAuth.generateRandomToken(24)
+        val gen2 = com.mjgate.receiver.GateBroadcastAuth.generateRandomToken(24)
+        assertEquals(24, gen1.length)
+        assertTrue(gen1 != gen2)
+        assertTrue(com.mjgate.receiver.GateBroadcastAuth.verifyExternalToken(gen1, gen1))
+        assertFalse(com.mjgate.receiver.GateBroadcastAuth.verifyExternalToken(gen1, gen2))
+    }
+
+    @Test
+    fun proximityPresenceTracker_instantShowContinuousAndTwoMissHide() {
+        val tracker = com.mjgate.service.ProximityPresenceTracker(hideAfterMisses = 2)
+        assertFalse(tracker.isVisible())
+        assertFalse(tracker.update(false))
+        // Immediately appears on first in-range hit
+        assertTrue(tracker.update(true))
+        // Stays continuously visible while in range (no cooldown)
+        assertTrue(tracker.update(true))
+        assertTrue(tracker.update(true))
+        // Single transient miss keeps it visible (debounce)
+        assertTrue(tracker.update(false))
+        // Re-entering resets miss counter
+        assertTrue(tracker.update(true))
+        assertTrue(tracker.update(false))
+        // Second consecutive miss hides it
+        assertFalse(tracker.update(false))
+        assertFalse(tracker.isVisible())
+    }
+
+    @Test
+    fun otaPollEvaluator_progressTerminalAndDisconnectReboot() {
+        val dl = OtaPollEvaluator.evaluate(OtaStatusModel("1.0.4", "ota_0", false, "DOWNLOADING", 42, ""))
+        assertEquals(OtaPollAction.CONTINUE, dl.action)
+        assertEquals(42, dl.progress)
+
+        val done = OtaPollEvaluator.evaluate(OtaStatusModel("1.0.5", "ota_1", true, "DONE", 100, ""))
+        assertEquals(OtaPollAction.SUCCESS_REBOOTING, done.action)
+        assertEquals(100, done.progress)
+
+        val err = OtaPollEvaluator.evaluate(OtaStatusModel("1.0.4", "ota_0", false, "ERROR", 35, "sha256 mismatch"))
+        assertEquals(OtaPollAction.FAILED, err.action)
+        assertTrue(err.displayStage.contains("sha256 mismatch"))
+
+        assertFalse(OtaPollEvaluator.shouldTreatDisconnectAsReboot(30))
+        assertTrue(OtaPollEvaluator.shouldTreatDisconnectAsReboot(80))
+        assertTrue(OtaPollEvaluator.shouldTreatDisconnectAsReboot(95))
+    }
+
+    @Test
+    fun buttonCircleStyle_defaultWhiteProfileAndShareTokenRoundTrip() {
+        assertEquals(ButtonCircleStyle.WHITE, ButtonCircleStyle.parse(null))
+        assertEquals(ButtonCircleStyle.WHITE, ButtonCircleStyle.parse("W"))
+        assertEquals(ButtonCircleStyle.DARK, ButtonCircleStyle.parse("D"))
+
+        val keyB64 = Base64Codec.encode(GateCrypto.hexToBytes("00112233445566778899aabbccddeeff"))
+        val p = GateDeviceProfile(
+            id = "844693E6F7E0_0",
+            displayName = "大门",
+            deviceId = "844693E6F7E0",
+            slotId = 0,
+            role = KeyRole.ADMIN,
+            keyB64 = keyB64
+        )
+        assertEquals(ButtonCircleStyle.WHITE, p.ch1Style)
+        assertEquals(ButtonCircleStyle.WHITE, p.ch2Style)
+
+        val custom = p.copy(ch1Style = ButtonCircleStyle.WHITE, ch2Style = ButtonCircleStyle.DARK)
+        val rt = GateDeviceProfile.fromJson(custom.toJson())
+        assertEquals(ButtonCircleStyle.WHITE, rt.ch1Style)
+        assertEquals(ButtonCircleStyle.DARK, rt.ch2Style)
+
+        // Legacy profile JSON without ch1Style/ch2Style defaults both to WHITE
+        val legacyJson = custom.toJson().apply {
+            remove("ch1Style")
+            remove("ch2Style")
+        }
+        val legacy = GateDeviceProfile.fromJson(legacyJson)
+        assertEquals(ButtonCircleStyle.WHITE, legacy.ch1Style)
+        assertEquals(ButtonCircleStyle.WHITE, legacy.ch2Style)
+
+        // ShareToken omits default WHITE ("W") and preserves DARK ("D")
+        val tok = ShareToken(
+            deviceId = "844693E6F7E0", slotId = 1, role = KeyRole.USER, name = "Guest", keyB64 = keyB64,
+            ch1Style = ButtonCircleStyle.WHITE, ch2Style = ButtonCircleStyle.DARK
+        )
+        val encoded = tok.encode()
+        val rawJson = String(Base64Codec.decodeUrl(encoded.removePrefix(ShareToken.PREFIX)), Charsets.UTF_8)
+        assertFalse(rawJson.contains("\"s1\""))
+        assertTrue(rawJson.contains("\"s2\":\"D\""))
+        val dec = ShareToken.decode(encoded)
+        assertNull(dec.ch1Style)
+        assertEquals(ButtonCircleStyle.DARK, dec.ch2Style)
+    }
+
+    @Test
+    fun backupCrypto_rfcVectorAndRoundTripTamperReject() {
+        // RFC 7914 / standard PBKDF2-HMAC-SHA256 vector: ("password", "salt", c=1, dkLen=32)
+        val dk1 = BackupCrypto.pbkdf2HmacSha256("password".toCharArray(), "salt".toByteArray(Charsets.UTF_8), 1, 32)
+        assertEquals(
+            "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b",
+            GateCrypto.bytesToHex(dk1).lowercase()
+        )
+        // c=2 vector
+        val dk2 = BackupCrypto.pbkdf2HmacSha256("password".toCharArray(), "salt".toByteArray(Charsets.UTF_8), 2, 32)
+        assertEquals(
+            "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43",
+            GateCrypto.bytesToHex(dk2).lowercase()
+        )
+
+        val sample = """{"type":"mjgate_devices_only","v":1,"devices":[{"id":"844693E6F7E0_0"}]}"""
+        // Use fast iterations inside JVM test (default 120_000 tested via short check too)
+        val env = BackupCrypto.encryptBackup(sample, "StrongPass!9", iterations = 2_000)
+        assertTrue(env.contains("\"MJGATE_BACKUP\""))
+        assertFalse(env.contains("844693E6F7E0_0")) // plaintext never leaked
+        assertEquals(sample, BackupCrypto.decryptBackup(env, "StrongPass!9"))
+
+        // Reject wrong password
+        try {
+            BackupCrypto.decryptBackup(env, "WrongPass!9")
+            fail("Expected SecurityException on wrong password")
+        } catch (_: SecurityException) {
+        }
+
+        // Reject tampered ciphertext
+        val tamperedJson = org.json.JSONObject(env)
+        val ct = Base64Codec.decode(tamperedJson.getString("ct"))
+        ct[0] = (ct[0].toInt() xor 0xFF).toByte()
+        tamperedJson.put("ct", Base64Codec.encode(ct))
+        try {
+            BackupCrypto.decryptBackup(tamperedJson.toString(), "StrongPass!9")
+            fail("Expected SecurityException on tampered ciphertext")
+        } catch (_: SecurityException) {
+        }
+
+        // Reject too-short password
+        try {
+            BackupCrypto.encryptBackup(sample, "12345", iterations = 2_000)
+            fail("Expected IllegalArgumentException for <6 char password")
+        } catch (_: IllegalArgumentException) {
+        }
+    }
+
+    @Test
+    fun homeWifiEntry_andShareTokenRoundTrip() {
+        assertEquals("", HomeWifiEntry.normalizeBssid("02:00:00:00:00:00"))
+        assertEquals("", HomeWifiEntry.normalizeBssid("00:00:00:00:00:00"))
+        assertEquals("AA:BB:CC:DD:EE:FF", HomeWifiEntry.normalizeBssid("aa-bb-cc-dd-ee-ff"))
+        assertEquals("", HomeWifiEntry.normalizeSsid("<unknown ssid>"))
+        assertEquals("Home_5G", HomeWifiEntry.normalizeSsid("\"Home_5G\""))
+
+        val mesh = HomeWifiEntry.parseManualInput("HomeMesh")!!
+        assertEquals("HomeMesh", mesh.ssid)
+        assertEquals("", mesh.bssid)
+        assertEquals("HomeMesh", mesh.toCompactWire())
+
+        val hidden = HomeWifiEntry.parseManualInput("aa:bb:cc:11:22:33")!!
+        assertEquals("", hidden.ssid)
+        assertEquals("AA:BB:CC:11:22:33", hidden.bssid)
+        assertEquals("|AA:BB:CC:11:22:33", hidden.toCompactWire())
+        assertTrue(hidden.toDisplayLabel().contains("22:33"))
+
+        val locked = HomeWifiEntry.create("Home_5G", "de:ad:be:ef:00:01")!!
+        assertEquals("Home_5G|DE:AD:BE:EF:00:01", locked.toCompactWire())
+        assertEquals(locked, HomeWifiEntry.fromCompactWire(locked.toCompactWire()))
+
+        val deduped = HomeWifiEntry.mergeDedupe(listOf(mesh, locked, hidden, locked, mesh))
+        assertEquals(3, deduped.size)
+
+        val keyB64 = Base64Codec.encode(GateCrypto.hexToBytes("00112233445566778899aabbccddeeff"))
+        val profile = GateDeviceProfile(
+            id = "844693E6F7E0_0", displayName = "大门", deviceId = "844693E6F7E0",
+            slotId = 0, role = KeyRole.ADMIN, keyB64 = keyB64, homeWifis = deduped
+        )
+        assertEquals(deduped, GateDeviceProfile.fromJson(profile.toJson()).homeWifis)
+
+        val tok = ShareToken(
+            deviceId = "844693E6F7E0", slotId = 1, role = KeyRole.USER, name = "Car",
+            keyB64 = keyB64, homeWifis = deduped
+        )
+        val dec = ShareToken.decode(tok.encode())
+        assertEquals(deduped, dec.homeWifis)
+
+        // Legacy token without hw decodes cleanly as null
+        val legacyJson = """{"v":1,"id":"844693E6F7E0","s":1,"r":"U","n":"Old","k":"$keyB64"}"""
+        val legacyTok = ShareToken.PREFIX + Base64Codec.encodeUrlNoPad(legacyJson.toByteArray(Charsets.UTF_8))
+        assertNull(ShareToken.decode(legacyTok).homeWifis)
+    }
+
+    @Test
+    fun wifiProximityMatcher_connectedScanFreshnessRssiAndSdkPolicy() {
+        val oldPolicy = WifiProximityMatcher.scanPolicyForSdk(23)
+        assertEquals(6_000L, oldPolicy.minScanIntervalMs)
+        assertEquals(12_000L, oldPolicy.maxResultAgeMs)
+
+        val newPolicy = WifiProximityMatcher.scanPolicyForSdk(35)
+        assertEquals(31_000L, newPolicy.minScanIntervalMs)
+        assertEquals(36_000L, newPolicy.maxResultAgeMs)
+
+        val rules = listOf(
+            HomeWifiEntry(ssid = "MeshHome", bssid = ""),
+            HomeWifiEntry(ssid = "Home_5G", bssid = "AA:BB:CC:DD:EE:01"),
+            HomeWifiEntry(ssid = "", bssid = "11:22:33:44:55:66")
+        )
+
+        // Connected matches
+        assertTrue(WifiProximityMatcher.matchesConnected(rules, "MJGate-F7E0", "MeshHome", ""))
+        assertTrue(WifiProximityMatcher.matchesConnected(rules, "MJGate-F7E0", "MJGate-F7E0", ""))
+        assertTrue(WifiProximityMatcher.matchesConnected(rules, "", "Home_5G", "AA:BB:CC:DD:EE:01"))
+        // Collision protection: same SSID, wrong BSSID must NOT match locked rule!
+        assertFalse(WifiProximityMatcher.matchesConnected(rules, "", "Home_5G", "AA:BB:CC:DD:EE:99"))
+        // Hidden pure BSSID matches even with empty SSID
+        assertTrue(WifiProximityMatcher.matchesConnected(rules, "", "", "11:22:33:44:55:66"))
+
+        val nowMs = 100_000L
+        // Fresh & strong hidden BSSID -> match
+        assertTrue(
+            WifiProximityMatcher.matchesFreshScan(
+                rules, "",
+                listOf(WifiObservation("", "11:22:33:44:55:66", -70, (nowMs - 4_000L) * 1000L)),
+                nowElapsedMs = nowMs, maxAgeMs = 12_000L, minRssiDbm = -80
+            )
+        )
+        // Stale scan (>12s on legacy policy) -> reject
+        assertFalse(
+            WifiProximityMatcher.matchesFreshScan(
+                rules, "",
+                listOf(WifiObservation("MeshHome", "99:88:77:66:55:44", -60, (nowMs - 15_000L) * 1000L)),
+                nowElapsedMs = nowMs, maxAgeMs = 12_000L, minRssiDbm = -80
+            )
+        )
+        // Weak signal (<-80 dBm) -> reject
+        assertFalse(
+            WifiProximityMatcher.matchesFreshScan(
+                rules, "",
+                listOf(WifiObservation("MeshHome", "99:88:77:66:55:44", -85, (nowMs - 2_000L) * 1000L)),
+                nowElapsedMs = nowMs, maxAgeMs = 12_000L, minRssiDbm = -80
+            )
+        )
+    }
+}

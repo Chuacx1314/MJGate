@@ -1,0 +1,449 @@
+package com.mjgate.ui
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.PersistableBundle
+import android.provider.MediaStore
+import android.view.Gravity
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.mjgate.R
+import com.mjgate.databinding.ActivityKeyShareQrBinding
+import com.mjgate.model.BleShareProtocol
+import com.mjgate.model.ButtonCircleStyle
+import com.mjgate.model.GateDeviceProfile
+import com.mjgate.model.GateIconCatalog
+import com.mjgate.model.HomeWifiEntry
+import com.mjgate.model.KeyRole
+import com.mjgate.model.RelayMode
+import com.mjgate.model.ShareToken
+import com.mjgate.transport.KeyShareBleTransport
+import com.mjgate.transport.KeyShareClassicBtTransport
+import com.mjgate.transport.RemoteTunnelTransport
+import com.mjgate.util.FeedbackKind
+import com.mjgate.util.QrUtils
+import com.mjgate.util.UiHelpers
+import java.util.concurrent.atomic.AtomicInteger
+
+class KeyShareQrActivity : AppCompatActivity() {
+    private lateinit var binding: ActivityKeyShareQrBinding
+
+    private var deviceId = ""
+    private var slotId = 1
+    private var role = KeyRole.USER
+    private var keyName = "MJGate User"
+    private var keyB64 = ""
+    private var staticIp = ""
+    private var mdnsHost = "mjgate.local"
+    private var apSsid = ""
+    private var apPass = ""
+    private var displayName: String? = null
+    private var ch1Label: String? = null
+    private var ch2Label: String? = null
+    private var ch1Icon: String? = null
+    private var ch2Icon: String? = null
+    private var ch1Style: ButtonCircleStyle? = null
+    private var ch2Style: ButtonCircleStyle? = null
+    private var ch1Mode: RelayMode? = null
+    private var ch2Mode: RelayMode? = null
+    private var ch1InchingMs: Int? = null
+    private var ch2InchingMs: Int? = null
+    private var remoteUrl = ""
+    private var remoteHeaderName = GateDeviceProfile.DEFAULT_REMOTE_HEADER
+    private var remoteHeaderValue = ""
+    private var cfAccessClientId = ""
+    private var cfAccessClientSecret = ""
+    private var gateLat: Double? = null
+    private var gateLng: Double? = null
+    private var geofenceRadiusM: Int = GateDeviceProfile.DEFAULT_GEOFENCE_RADIUS_M
+    private var camLanUrl = ""
+    private var camRemoteUrl = ""
+    private var camStreamSd = ""
+    private var camStreamHd = ""
+    private var camHeaderName = GateDeviceProfile.DEFAULT_REMOTE_HEADER
+    private var camHeaderValue = ""
+    private var camReuseGateAuth = true
+    private var camBasicUser = ""
+    private var camBasicPass = ""
+    private var homeWifis: List<HomeWifiEntry> = emptyList()
+    private var currentToken = ""
+    private var currentBitmap: Bitmap? = null
+    private var bleSenderSession: KeyShareBleTransport.SenderSession? = null
+    private var classicSenderSession: KeyShareClassicBtTransport.SenderSession? = null
+    private var bleDialog: AlertDialog? = null
+    private val bleShareTransport by lazy { KeyShareBleTransport(this) }
+    private val classicBtShareTransport by lazy { KeyShareClassicBtTransport(this) }
+
+    private val bleAdvPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        startBleShareSession()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityKeyShareQrBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+        UiHelpers.applySystemBarInsets(this, binding.root)
+
+        deviceId = intent.getStringExtra("device_id").orEmpty()
+        slotId = intent.getIntExtra("slot_id", 1)
+        role = KeyRole.parse(intent.getStringExtra("role"))
+        keyName = intent.getStringExtra("name").orEmpty().ifBlank { "MJGate User" }
+        keyB64 = intent.getStringExtra("key_b64").orEmpty()
+        staticIp = intent.getStringExtra("static_ip").orEmpty()
+        mdnsHost = intent.getStringExtra("mdns_host").orEmpty().ifBlank { "mjgate.local" }
+        apSsid = intent.getStringExtra("ap_ssid").orEmpty()
+        apPass = intent.getStringExtra("ap_pass").orEmpty()
+        displayName = intent.getStringExtra("display_name")?.takeIf { it.isNotBlank() }
+        ch1Label = intent.getStringExtra("ch1_label")?.takeIf { it.isNotBlank() }
+        ch2Label = intent.getStringExtra("ch2_label")?.takeIf { it.isNotBlank() }
+        ch1Icon = intent.getStringExtra("ch1_icon")?.let { GateIconCatalog.normalize(it, 1) }
+        ch2Icon = intent.getStringExtra("ch2_icon")?.let { GateIconCatalog.normalize(it, 2) }
+        ch1Style = intent.getStringExtra("ch1_style")?.let { ButtonCircleStyle.parse(it) }
+        ch2Style = intent.getStringExtra("ch2_style")?.let { ButtonCircleStyle.parse(it) }
+        ch1Mode = intent.getStringExtra("ch1_mode")?.let { RelayMode.parse(it) }
+        ch2Mode = intent.getStringExtra("ch2_mode")?.let { RelayMode.parse(it) }
+        ch1InchingMs = if (intent.hasExtra("ch1_inching_ms")) intent.getIntExtra("ch1_inching_ms", 500) else null
+        ch2InchingMs = if (intent.hasExtra("ch2_inching_ms")) intent.getIntExtra("ch2_inching_ms", 500) else null
+        remoteUrl = intent.getStringExtra("remote_url").orEmpty()
+        remoteHeaderName = intent.getStringExtra("remote_header_name").orEmpty()
+            .ifBlank { GateDeviceProfile.DEFAULT_REMOTE_HEADER }
+        remoteHeaderValue = intent.getStringExtra("remote_header_value").orEmpty()
+        cfAccessClientId = intent.getStringExtra("cf_access_id").orEmpty()
+        cfAccessClientSecret = intent.getStringExtra("cf_access_secret").orEmpty()
+        if (intent.hasExtra("gate_lat") && intent.hasExtra("gate_lng")) {
+            gateLat = intent.getDoubleExtra("gate_lat", Double.NaN).takeIf { !it.isNaN() && it in -90.0..90.0 }
+            gateLng = intent.getDoubleExtra("gate_lng", Double.NaN).takeIf { !it.isNaN() && it in -180.0..180.0 }
+            geofenceRadiusM = GateDeviceProfile.clampGeofenceRadius(
+                intent.getIntExtra("geofence_radius_m", GateDeviceProfile.DEFAULT_GEOFENCE_RADIUS_M)
+            )
+        }
+        camLanUrl = intent.getStringExtra("cam_lan_url").orEmpty()
+        camRemoteUrl = intent.getStringExtra("cam_remote_url").orEmpty()
+        camStreamSd = intent.getStringExtra("cam_stream_sd").orEmpty()
+        camStreamHd = intent.getStringExtra("cam_stream_hd").orEmpty()
+        camHeaderName = intent.getStringExtra("cam_header_name").orEmpty()
+            .ifBlank { GateDeviceProfile.DEFAULT_REMOTE_HEADER }
+        camHeaderValue = intent.getStringExtra("cam_header_value").orEmpty()
+        camReuseGateAuth = intent.getBooleanExtra("cam_reuse_gate_auth", true)
+        camBasicUser = intent.getStringExtra("cam_basic_user").orEmpty()
+        camBasicPass = intent.getStringExtra("cam_basic_pass").orEmpty()
+        homeWifis = intent.getStringExtra("home_wifis_json")?.let { raw ->
+            try {
+                val arr = org.json.JSONArray(raw)
+                val list = ArrayList<HomeWifiEntry>(arr.length())
+                for (i in 0 until arr.length()) {
+                    HomeWifiEntry.fromCompactWire(arr.optString(i, ""))?.let { list.add(it) }
+                }
+                HomeWifiEntry.mergeDedupe(list)
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }.orEmpty()
+
+        binding.btnBack.setOnClickListener { finish() }
+        binding.btnDone.setOnClickListener { finish() }
+
+        binding.tvShareKeyName.text = keyName
+        binding.tvShareRolePill.text = "${role.displayName()} · Slot $slotId"
+        val hasRemote = remoteUrl.isNotBlank()
+        val hasGeo = gateLat != null && gateLng != null
+        val hasCam = (camLanUrl.isNotBlank() || camRemoteUrl.isNotBlank()) &&
+            (camStreamSd.isNotBlank() || camStreamHd.isNotBlank())
+        binding.tvBundleIp.text = if (staticIp.isNotBlank()) "$staticIp（支持 Cloudflare One 直连）" else "当前未配置静态 IP"
+        binding.tvBundleAp.text = apSsid.ifBlank { "当前未保存 SoftAP 名称" }
+        binding.tvBundleRemote.text = if (hasRemote) {
+            "${RemoteTunnelTransport.extractHostDisplay(remoteUrl)}（密钥已隐藏，访客可关）"
+        } else {
+            "当前未配置远程加密通道"
+        }
+        binding.tvBundleGeo.text = if (hasGeo) {
+            "已记录（围栏 ${geofenceRadiusM}m，坐标明文已隐藏）"
+        } else {
+            "当前未采集门控 GPS 位置"
+        }
+        binding.tvBundleCam.text = if (hasCam) {
+            "已配置 · 流畅/高清（密钥已隐藏，默认不自启）"
+        } else {
+            "当前未配置摄像头"
+        }
+        val hasHomeWifi = homeWifis.isNotEmpty()
+        binding.tvBundleHomeWifi.text = if (hasHomeWifi) {
+            homeWifis.take(3).joinToString("、") { it.toDisplayLabel() } +
+                if (homeWifis.size > 3) " 等 ${homeWifis.size} 项" else ""
+        } else {
+            "当前未设置家庭 Wi-Fi"
+        }
+
+        binding.swIncludeIp.isChecked = staticIp.isNotBlank()
+        binding.swIncludeIp.isEnabled = staticIp.isNotBlank()
+        binding.swIncludeAp.isChecked = apSsid.isNotBlank() && apPass.isNotBlank()
+        binding.swIncludeAp.isEnabled = apSsid.isNotBlank() && apPass.isNotBlank()
+        binding.swIncludeRemote.isChecked = hasRemote
+        binding.swIncludeRemote.isEnabled = hasRemote
+        binding.swIncludeGeo.isChecked = hasGeo
+        binding.swIncludeGeo.isEnabled = hasGeo
+        binding.swIncludeCam.isChecked = hasCam
+        binding.swIncludeCam.isEnabled = hasCam
+        binding.swIncludeHomeWifi.isChecked = hasHomeWifi
+        binding.swIncludeHomeWifi.isEnabled = hasHomeWifi
+
+        binding.swIncludeIp.setOnCheckedChangeListener { _, _ -> rebuildToken() }
+        binding.swIncludeAp.setOnCheckedChangeListener { _, _ -> rebuildToken() }
+        binding.swIncludeRemote.setOnCheckedChangeListener { _, _ -> rebuildToken() }
+        binding.swIncludeGeo.setOnCheckedChangeListener { _, _ -> rebuildToken() }
+        binding.swIncludeCam.setOnCheckedChangeListener { _, _ -> rebuildToken() }
+        binding.swIncludeHomeWifi.setOnCheckedChangeListener { _, _ -> rebuildToken() }
+
+        binding.btnCopyToken.setOnClickListener {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = ClipData.newPlainText("MJGate Key", currentToken)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                clip.description.extras = PersistableBundle().apply {
+                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+            }
+            cm.setPrimaryClip(clip)
+            UiHelpers.toast(this, "已复制加密分享口令")
+        }
+
+        binding.btnSaveQr.setOnClickListener { saveQrToGallery() }
+        binding.btnSendReverseQr.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            if (currentToken.isBlank()) return@setOnClickListener
+            startActivity(
+                Intent(this, ReverseQrScanActivity::class.java).apply {
+                    putExtra("share_token", currentToken)
+                }
+            )
+        }
+        binding.btnSendBleShare.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            if (bleShareTransport.hasAdvertisePermissions()) {
+                startBleShareSession()
+            } else {
+                val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    arrayOf(Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT)
+                } else {
+                    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+                }
+                bleAdvPermLauncher.launch(perms)
+            }
+        }
+
+        rebuildToken()
+    }
+
+    override fun onDestroy() {
+        stopBtShareSessions()
+        bleDialog?.dismiss()
+        bleDialog = null
+        super.onDestroy()
+    }
+
+    private fun stopBtShareSessions() {
+        bleSenderSession?.stop()
+        bleSenderSession = null
+        classicSenderSession?.stop()
+        classicSenderSession = null
+    }
+
+    private fun startBleShareSession() {
+        if (currentToken.isBlank()) return
+        stopBtShareSessions()
+
+        val statusView = TextView(this).apply {
+            text = "正在启动蓝牙通道..."
+            setTextColor(ContextCompat.getColor(context, R.color.mj_text_secondary))
+            textSize = 13f
+            gravity = Gravity.CENTER
+        }
+        val pinView = TextView(this).apply {
+            text = "—— ——"
+            setTextColor(ContextCompat.getColor(context, R.color.mj_white))
+            textSize = 36f
+            typeface = android.graphics.Typeface.MONOSPACE
+            letterSpacing = 0.14f
+            gravity = Gravity.CENTER
+            setPadding(0, UiHelpers.dp(context, 14), 0, UiHelpers.dp(context, 12))
+        }
+        val noteView = TextView(this).apply {
+            text = "支持 BLE 与经典蓝牙双模（老车机可先在系统蓝牙配对）\n关闭即销毁，输错 5 次自动终止"
+            setTextColor(ContextCompat.getColor(context, R.color.mj_text_muted))
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setLineSpacing(UiHelpers.dp(context, 3).toFloat(), 1f)
+        }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(
+                UiHelpers.dp(context, 24),
+                UiHelpers.dp(context, 10),
+                UiHelpers.dp(context, 24),
+                UiHelpers.dp(context, 6)
+            )
+            addView(pinView)
+            addView(statusView)
+            addView(noteView)
+        }
+
+        val sharedPin = BleShareProtocol.generateSessionPin()
+        val sharedAttempts = AtomicInteger(0)
+        val onStatusUi: (String) -> Unit = { msg ->
+            runOnUiThread {
+                statusView.text = msg
+                statusView.setTextColor(ContextCompat.getColor(this, R.color.mj_text_secondary))
+            }
+        }
+        val onSuccessUi: () -> Unit = {
+            runOnUiThread {
+                stopBtShareSessions()
+                UiHelpers.hapticConfirm(binding.btnSendBleShare)
+                statusView.text = "✓ 已安全发送至车机"
+                statusView.setTextColor(ContextCompat.getColor(this, R.color.mj_dot_online))
+                pinView.text = "完成"
+                UiHelpers.showFeedback(this, "车机已安全接收钥匙", FeedbackKind.SUCCESS)
+            }
+        }
+        val onErrorUi: (String) -> Unit = { errMsg ->
+            runOnUiThread {
+                UiHelpers.hapticReject(binding.btnSendBleShare)
+                statusView.text = errMsg
+                statusView.setTextColor(ContextCompat.getColor(this, R.color.mj_danger_coral))
+            }
+        }
+
+        val (bleSession, bleErr) = bleShareTransport.startSender(
+            shareToken = currentToken,
+            sharedPin = sharedPin,
+            failedAttempts = sharedAttempts,
+            onStatus = onStatusUi,
+            onSuccess = onSuccessUi,
+            onError = onErrorUi
+        )
+        val (classicSession, classicErr) = classicBtShareTransport.startSender(
+            shareToken = currentToken,
+            sharedPin = sharedPin,
+            failedAttempts = sharedAttempts,
+            onStatus = onStatusUi,
+            onSuccess = onSuccessUi,
+            onError = onErrorUi
+        )
+
+        if (bleSession == null && classicSession == null) {
+            UiHelpers.hapticReject(binding.btnSendBleShare)
+            val combined = listOfNotNull(classicErr, bleErr).distinct().joinToString("；")
+            UiHelpers.showFeedback(this, combined.ifBlank { "无法启动蓝牙发送" }, FeedbackKind.ERROR)
+            return
+        }
+
+        bleSenderSession = bleSession
+        classicSenderSession = classicSession
+        val readyLabel = when {
+            bleSession != null && classicSession != null -> "BLE + 经典蓝牙已就绪 · 等待车机连接"
+            classicSession != null -> "经典蓝牙已就绪（请先在系统蓝牙配对车机）"
+            else -> "BLE 广播已就绪 · 等待车机连接"
+        }
+        statusView.text = readyLabel
+        // Transient one-time pairing code shown strictly during active session only
+        pinView.text = "${sharedPin.substring(0, 3)} ${sharedPin.substring(3)}"
+
+        bleDialog?.dismiss()
+        bleDialog = MaterialAlertDialogBuilder(this)
+            .setTitle("蓝牙发送给车机")
+            .setView(body)
+            .setPositiveButton("关闭", null)
+            .setOnDismissListener {
+                stopBtShareSessions()
+            }
+            .show()
+    }
+
+    private fun rebuildToken() {
+        val tok = ShareToken(
+            v = 1,
+            deviceId = deviceId,
+            slotId = slotId,
+            role = role,
+            name = keyName,
+            keyB64 = keyB64,
+            ip = if (binding.swIncludeIp.isChecked) staticIp.ifBlank { null } else null,
+            host = mdnsHost,
+            apSsid = if (binding.swIncludeAp.isChecked) apSsid.ifBlank { null } else null,
+            apPass = if (binding.swIncludeAp.isChecked) apPass.ifBlank { null } else null,
+            displayName = displayName,
+            ch1Label = ch1Label,
+            ch2Label = ch2Label,
+            ch1Icon = ch1Icon,
+            ch2Icon = ch2Icon,
+            ch1Style = ch1Style,
+            ch2Style = ch2Style,
+            ch1Mode = ch1Mode,
+            ch2Mode = ch2Mode,
+            ch1InchingMs = ch1InchingMs,
+            ch2InchingMs = ch2InchingMs,
+            remoteUrl = if (binding.swIncludeRemote.isChecked) remoteUrl.ifBlank { null } else null,
+            remoteHeaderName = if (binding.swIncludeRemote.isChecked) remoteHeaderName.ifBlank { null } else null,
+            remoteHeaderValue = if (binding.swIncludeRemote.isChecked) remoteHeaderValue.ifBlank { null } else null,
+            cfAccessClientId = if (binding.swIncludeRemote.isChecked) cfAccessClientId.ifBlank { null } else null,
+            cfAccessClientSecret = if (binding.swIncludeRemote.isChecked) cfAccessClientSecret.ifBlank { null } else null,
+            gateLat = if (binding.swIncludeGeo.isChecked) gateLat else null,
+            gateLng = if (binding.swIncludeGeo.isChecked) gateLng else null,
+            geofenceRadiusM = if (binding.swIncludeGeo.isChecked) geofenceRadiusM else null,
+            camLanUrl = if (binding.swIncludeCam.isChecked) camLanUrl.ifBlank { null } else null,
+            camRemoteUrl = if (binding.swIncludeCam.isChecked) camRemoteUrl.ifBlank { null } else null,
+            camStreamSd = if (binding.swIncludeCam.isChecked) camStreamSd.ifBlank { null } else null,
+            camStreamHd = if (binding.swIncludeCam.isChecked) camStreamHd.ifBlank { null } else null,
+            camHeaderName = if (binding.swIncludeCam.isChecked) camHeaderName.ifBlank { null } else null,
+            camHeaderValue = if (binding.swIncludeCam.isChecked) camHeaderValue.ifBlank { null } else null,
+            camReuseGateAuth = if (binding.swIncludeCam.isChecked) camReuseGateAuth else true,
+            camBasicUser = if (binding.swIncludeCam.isChecked) camBasicUser.ifBlank { null } else null,
+            camBasicPass = if (binding.swIncludeCam.isChecked) camBasicPass.ifBlank { null } else null,
+            homeWifis = if (binding.swIncludeHomeWifi.isChecked && homeWifis.isNotEmpty()) homeWifis else null
+        )
+        currentToken = tok.encode()
+        // Never expose raw key token plaintext on screen
+        binding.tvTokenPreview.text = "离线分享口令已生成（明文已隐藏，请扫码或复制）"
+        val bmp = QrUtils.encodeQrBitmap(currentToken, 512)
+        currentBitmap = bmp
+        binding.ivShareQr.setImageBitmap(bmp)
+    }
+
+    private fun saveQrToGallery() {
+        val bmp = currentBitmap ?: return
+        try {
+            val fileName = "MJGate_Slot${slotId}_${System.currentTimeMillis()}.png"
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/MJGate")
+                }
+            }
+            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("无法创建图片文件")
+            contentResolver.openOutputStream(uri)?.use { out ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            UiHelpers.toast(this, "已保存二维码至相册")
+        } catch (e: Exception) {
+            UiHelpers.toast(this, "保存失败：${e.message}")
+        }
+    }
+}

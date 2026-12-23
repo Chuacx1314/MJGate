@@ -1,0 +1,251 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/mj_canvas"
+    android:orientation="vertical">
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp">
+
+        <ImageButton
+            android:id="@+id/btnBack"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_gravity="start|center_vertical"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:padding="10dp"
+            android:src="@drawable/ic_back"
+            app:tint="@color/mj_text_primary" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:text="硬件连接诊断"
+            android:textColor="@color/mj_text_primary"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+    </FrameLayout>
+
+    <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+        android:id="@+id/swipeDiag"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingStart="20dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="20dp"
+            android:paddingBottom="32dp">
+
+            <!-- Summary Card with Dual Actions -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_card_md"
+                android:orientation="vertical"
+                android:padding="20dp">
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+                    <FrameLayout android:layout_width="44dp" android:layout_height="44dp" android:background="@drawable/bg_circle_tonal">
+                        <ImageView android:layout_width="22dp" android:layout_height="22dp" android:layout_gravity="center" android:src="@drawable/ic_shield" app:tint="@color/mj_text_primary" />
+                    </FrameLayout>
+                    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:orientation="vertical">
+                        <TextView android:id="@+id/tvDiagSummaryTitle" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="正在检测..." android:textColor="@color/mj_text_primary" android:textSize="18sp" android:textStyle="bold" />
+                        <TextView android:id="@+id/tvDiagSummarySub" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="自动模式：三路并行竞速 · 最快链路" android:textColor="@color/mj_text_secondary" android:textSize="12sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="18dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/btnRunDiag"
+                        android:layout_width="0dp"
+                        android:layout_height="46dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_pill_white"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="全面检测"
+                        android:textColor="@color/mj_on_white"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <Space android:layout_width="10dp" android:layout_height="1dp" />
+
+                    <TextView
+                        android:id="@+id/btnTestBle"
+                        android:layout_width="0dp"
+                        android:layout_height="46dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_pill_tonal"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="实测蓝牙通信"
+                        android:textColor="@color/mj_text_primary"
+                        android:textSize="14sp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- Section 1: Phone Network Info -->
+            <TextView style="@style/MJGate.SectionTitle" android:text="本机网络与连接环境" />
+
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@drawable/bg_card_md" android:orientation="vertical">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="48dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="手机网络类型" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                    <TextView android:id="@+id/tvPhoneNetType" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="—" android:textColor="@color/mj_text_primary" android:textSize="13sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="48dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="当前 Wi-Fi 名称" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                    <TextView android:id="@+id/tvPhoneWifiSsid" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="—" android:textColor="@color/mj_text_primary" android:textSize="13sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="48dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="手机本机 IPv4" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                    <TextView android:id="@+id/tvPhoneLocalIp" android:layout_width="wrap_content" android:layout_height="wrap_content" android:fontFamily="monospace" android:text="—" android:textColor="@color/mj_text_primary" android:textSize="13sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:id="@+id/rowSoftApState" android:layout_width="match_parent" android:layout_height="48dp" android:background="?attr/selectableItemBackground" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="临时热点会话" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                    <TextView android:id="@+id/tvSoftApState" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="未连接" android:textColor="@color/mj_text_primary" android:textSize="13sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="48dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="门控 GPS 围栏" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                    <TextView android:id="@+id/tvDiagGeo" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="—" android:textColor="@color/mj_text_secondary" android:textSize="12sp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- Section 2: BLE Diagnostic & Active Ping Test -->
+            <TextView style="@style/MJGate.SectionTitle" android:text="蓝牙 BLE 专项检测与实测" />
+
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@drawable/bg_card_md" android:orientation="vertical">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <ImageView android:layout_width="18dp" android:layout_height="18dp" android:src="@drawable/ic_bluetooth" app:tint="@color/mj_text_secondary" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="12dp" android:layout_weight="1" android:text="蓝牙芯片 / 权限 / 开关" android:textColor="@color/mj_text_primary" android:textSize="14sp" />
+                    <TextView android:id="@+id/tvDiagBle" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="检测中" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <ImageView android:layout_width="18dp" android:layout_height="18dp" android:src="@drawable/ic_diag" app:tint="@color/mj_text_secondary" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="12dp" android:layout_weight="1" android:text="实时广播扫描" android:textColor="@color/mj_text_primary" android:textSize="14sp" />
+                    <TextView android:id="@+id/tvDiagBleScan" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="等待检测" android:textColor="@color/mj_text_secondary" android:textSize="12sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingTop="12dp" android:paddingEnd="18dp" android:paddingBottom="12dp">
+                    <ImageView android:layout_width="18dp" android:layout_height="18dp" android:src="@drawable/ic_tune" app:tint="@color/mj_text_secondary" />
+                    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="12dp" android:layout_weight="1" android:orientation="vertical">
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="蓝牙加密 Ping 实测" android:textColor="@color/mj_text_primary" android:textSize="14sp" />
+                        <TextView android:id="@+id/tvDiagBlePing" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="点击上方「实测蓝牙通信」单独测试 BLE" android:textColor="@color/mj_text_secondary" android:textSize="12sp" />
+                    </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- Section 3: LAN / SoftAP / TLS Capabilities -->
+            <TextView style="@style/MJGate.SectionTitle" android:text="局域网、热点与远程能力" />
+
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@drawable/bg_card_md" android:orientation="vertical">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="50dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <ImageView android:layout_width="18dp" android:layout_height="18dp" android:src="@drawable/ic_diag" app:tint="@color/mj_text_secondary" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="12dp" android:layout_weight="1" android:text="mDNS 局域网发现" android:textColor="@color/mj_text_primary" android:textSize="14sp" />
+                    <TextView android:id="@+id/tvDiagMdns" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="检测中" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="50dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <ImageView android:layout_width="18dp" android:layout_height="18dp" android:src="@drawable/ic_phone" app:tint="@color/mj_text_secondary" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="12dp" android:layout_weight="1" android:text="固定静态 IP 连通性" android:textColor="@color/mj_text_primary" android:textSize="14sp" />
+                    <TextView android:id="@+id/tvDiagStaticIp" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="检测中" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="50dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <ImageView android:layout_width="18dp" android:layout_height="18dp" android:src="@drawable/ic_wifi" app:tint="@color/mj_text_secondary" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="12dp" android:layout_weight="1" android:text="SoftAP 热点保持" android:textColor="@color/mj_text_primary" android:textSize="14sp" />
+                    <TextView android:id="@+id/tvDiagSoftAp" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="检测中" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="50dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <ImageView android:layout_width="18dp" android:layout_height="18dp" android:src="@drawable/ic_lock" app:tint="@color/mj_text_secondary" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="12dp" android:layout_weight="1" android:text="远程 HTTPS 证书链" android:textColor="@color/mj_text_primary" android:textSize="14sp" />
+                    <TextView android:id="@+id/tvDiagTls" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="检测中" android:textColor="@color/mj_text_secondary" android:textSize="12sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="50dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <ImageView android:layout_width="18dp" android:layout_height="18dp" android:src="@drawable/ic_cloud" app:tint="@color/mj_text_secondary" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="12dp" android:layout_weight="1" android:text="远程加密通道连通性" android:textColor="@color/mj_text_primary" android:textSize="14sp" />
+                    <TextView android:id="@+id/tvDiagRemote" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="检测中" android:textColor="@color/mj_text_secondary" android:textSize="12sp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- Section 4: Gate Device Live IP & Status -->
+            <TextView style="@style/MJGate.SectionTitle" android:text="门控设备当前 IP 与实时状态" />
+
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@drawable/bg_card_md" android:orientation="vertical">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="48dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Device ID" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                    <TextView android:id="@+id/tvInfoId" android:layout_width="wrap_content" android:layout_height="wrap_content" android:fontFamily="monospace" android:text="—" android:textColor="@color/mj_text_primary" android:textSize="13sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="48dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="设备局域网 IP" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                    <TextView android:id="@+id/tvInfoStaIp" android:layout_width="wrap_content" android:layout_height="wrap_content" android:fontFamily="monospace" android:text="—" android:textColor="@color/mj_text_primary" android:textSize="13sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="48dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="设备热点状态" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                    <TextView android:id="@+id/tvInfoAp" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="—" android:textColor="@color/mj_text_primary" android:textSize="13sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="48dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="固件 / 协议 / 运行" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                    <TextView android:id="@+id/tvInfoFw" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="—" android:textColor="@color/mj_text_primary" android:textSize="13sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="48dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="链路 / 绑定 / MQTT" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                    <TextView android:id="@+id/tvInfoLinkBind" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="—" android:textColor="@color/mj_text_primary" android:textSize="12sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="48dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="安全退避状态" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                    <TextView android:id="@+id/tvInfoLock" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="—" android:textColor="@color/mj_text_primary" android:textSize="13sp" />
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+    </ScrollView>
+    </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+</LinearLayout>

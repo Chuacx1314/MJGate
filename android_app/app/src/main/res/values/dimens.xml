@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="mj_outer_pad">20dp</dimen>
+    <dimen name="mj_car_pad">28dp</dimen>
+    <dimen name="mj_card_radius_lg">28dp</dimen>
+    <dimen name="mj_card_radius_md">20dp</dimen>
+    <dimen name="mj_row_height">56dp</dimen>
+</resources>

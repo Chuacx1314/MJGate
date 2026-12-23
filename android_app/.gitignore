@@ -1,0 +1,13 @@
+# Gradle & IDE artifacts
+.gradle/
+.kotlin/
+.idea/
+local.properties
+**/build/
+captures/
+
+# Release signing credentials (NEVER commit or share publicly)
+signing/
+keystore.properties
+*.jks
+*.keystore

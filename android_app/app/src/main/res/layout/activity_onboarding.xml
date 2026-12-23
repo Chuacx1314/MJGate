@@ -1,0 +1,862 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/mj_canvas"
+    android:clipToPadding="false"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="20dp"
+        android:paddingTop="14dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="28dp">
+
+        <ImageButton
+            android:id="@+id/btnBack"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:padding="10dp"
+            android:src="@drawable/ic_back"
+            app:tint="@color/mj_text_primary" />
+
+        <TextView
+            android:id="@+id/tvOnboardTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center"
+            android:text="添加门控设备"
+            android:textColor="@color/mj_text_primary"
+            android:textSize="28sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvOnboardSub"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center"
+            android:text="本地端到端加密 · 无需注册账号"
+            android:textColor="@color/mj_text_secondary"
+            android:textSize="14sp" />
+
+        <!-- Soft Pill Segmented Switcher -->
+        <LinearLayout
+            android:id="@+id/segmentTabs"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginTop="24dp"
+            android:background="@drawable/bg_segment_track"
+            android:orientation="horizontal"
+            android:padding="4dp">
+
+            <TextView
+                android:id="@+id/tabScanImport"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:background="@drawable/bg_pill_tonal"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:maxLines="1"
+                android:text="扫码导入"
+                android:textColor="@color/mj_text_primary"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/tabCarReceive"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:maxLines="1"
+                android:text="车机接收"
+                android:textColor="@color/mj_text_secondary"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/tabOwnerBind"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:maxLines="1"
+                android:text="首次绑定"
+                android:textColor="@color/mj_text_secondary"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <!-- TAB 1: Offline Key Import -->
+        <LinearLayout
+            android:id="@+id/paneScanImport"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:gravity="center_horizontal"
+            android:orientation="vertical">
+
+            <FrameLayout
+                android:id="@+id/qrCameraContainer"
+                android:layout_width="256dp"
+                android:layout_height="256dp"
+                android:background="@drawable/bg_card_lg"
+                android:clipToOutline="true">
+
+                <TextureView
+                    android:id="@+id/cameraPreview"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:visibility="gone" />
+
+                <ImageView
+                    android:id="@+id/ivQrPlaceholder"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_qr"
+                    app:tint="@color/mj_text_muted" />
+
+                <ImageView
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:padding="12dp"
+                    android:src="@drawable/ic_qr_corners" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/tvScanHint"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="扫描管理员分享的钥匙二维码"
+                android:textColor="@color/mj_text_secondary"
+                android:textSize="14sp" />
+
+            <LinearLayout
+                android:id="@+id/btnPickGallery"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_pill_tonal"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp">
+
+                <ImageView
+                    android:layout_width="16dp"
+                    android:layout_height="16dp"
+                    android:src="@drawable/ic_gallery"
+                    app:tint="@color/mj_text_primary" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:text="从相册选取"
+                    android:textColor="@color/mj_text_primary"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <EditText
+                android:id="@+id/etTokenInput"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:layout_marginTop="24dp"
+                android:background="@drawable/bg_pill_tonal"
+                android:hint="或粘贴离线分享口令"
+                android:inputType="textPassword"
+                android:paddingStart="20dp"
+                android:paddingEnd="20dp"
+                android:singleLine="true"
+                android:textColor="@color/mj_text_primary"
+                android:textColorHint="@color/mj_text_muted"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/btnImportToken"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:layout_marginTop="14dp"
+                android:background="@drawable/bg_pill_white"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:text="导入钥匙"
+                android:textColor="@color/mj_on_white"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:layout_width="13dp"
+                    android:layout_height="13dp"
+                    android:src="@drawable/ic_lock"
+                    app:tint="@color/mj_text_muted" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:text="将自动保存局域网与断网热点凭据，离线可用"
+                    android:textColor="@color/mj_text_muted"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/cardSwitchToBind"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:layout_marginTop="24dp"
+                android:background="@drawable/bg_card_md"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="18dp"
+                android:paddingEnd="14dp">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="新装设备？长按板载 K1 键 3 秒绑定管理员"
+                    android:textColor="@color/mj_text_secondary"
+                    android:textSize="13sp" />
+
+                <ImageView
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:src="@drawable/ic_chevron_right" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- TAB 2: Camera-less Car Head Unit Receive (Reverse-QR LAN/Hotspot + BLE Direct) -->
+        <LinearLayout
+            android:id="@+id/paneCarReceive"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="40dp"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/btnCarModeLan"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_pill_white"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="局域网/热点扫码"
+                    android:textColor="@color/mj_on_white"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <Space
+                    android:layout_width="10dp"
+                    android:layout_height="1dp" />
+
+                <TextView
+                    android:id="@+id/btnCarModeBle"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_pill_tonal"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="蓝牙近场接收"
+                    android:textColor="@color/mj_text_primary"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <!-- Sub-pane A: Reverse-QR LAN / Hotspot -->
+            <LinearLayout
+                android:id="@+id/groupCarLanReceive"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:gravity="center_horizontal"
+                android:orientation="vertical">
+
+                <FrameLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_card_lg"
+                    android:padding="24dp">
+
+                    <FrameLayout
+                        android:layout_width="228dp"
+                        android:layout_height="228dp"
+                        android:layout_gravity="center"
+                        android:background="@drawable/bg_qr_white_frame"
+                        android:padding="16dp">
+
+                        <ImageView
+                            android:id="@+id/ivCarReverseQr"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:scaleType="fitCenter" />
+                    </FrameLayout>
+                </FrameLayout>
+
+                <TextView
+                    android:id="@+id/tvCarLanStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:gravity="center"
+                    android:lineSpacingExtra="3dp"
+                    android:text="正在准备接收二维码..."
+                    android:textColor="@color/mj_text_secondary"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/btnCarLanRefresh"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="14dp"
+                    android:background="@drawable/bg_pill_tonal"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="刷新二维码"
+                    android:textColor="@color/mj_text_primary"
+                    android:textSize="14sp" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:gravity="center"
+                    android:lineSpacingExtra="3dp"
+                    android:text="管理员手机打开「分享电子钥匙 → 扫车机码直传」扫此码\n支持家庭 Wi-Fi 或车机连接管理员手机热点，端到端加密"
+                    android:textColor="@color/mj_text_muted"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <!-- Sub-pane B: BLE Direct Receive -->
+            <LinearLayout
+                android:id="@+id/groupCarBleReceive"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_card_md"
+                    android:orientation="vertical"
+                    android:padding="18dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="离线蓝牙接收（经典蓝牙 + BLE）"
+                        android:textColor="@color/mj_text_primary"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:lineSpacingExtra="3dp"
+                        android:text="1. 管理员手机打开「分享电子钥匙 → 蓝牙发送」\n2. 若车机已与手机系统蓝牙配对，直接点击下方「已配对设备」\n3. 输入手机屏幕显示的 6 位一次性配对码"
+                        android:textColor="@color/mj_text_secondary"
+                        android:textSize="13sp" />
+                </LinearLayout>
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:layout_marginStart="4dp"
+                    android:text="已配对手机（经典蓝牙 RFCOMM 直连）"
+                    android:textColor="@color/mj_text_secondary"
+                    android:textSize="12sp" />
+
+                <LinearLayout
+                    android:id="@+id/bondedDeviceListContainer"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="vertical" />
+
+                <TextView
+                    android:id="@+id/btnCarBtRefreshBonded"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_pill_tonal"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="刷新已配对列表"
+                    android:textColor="@color/mj_text_primary"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/btnCarBleScan"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:layout_marginTop="16dp"
+                    android:background="@drawable/bg_pill_white"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="扫描附近 BLE 分享手机"
+                    android:textColor="@color/mj_on_white"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvCarBleStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:gravity="center"
+                    android:text="已配对手机可直接点选，或点击上方扫描 BLE"
+                    android:textColor="@color/mj_text_secondary"
+                    android:textSize="13sp" />
+
+                <LinearLayout
+                    android:id="@+id/bleSenderListContainer"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="vertical" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:gravity="center"
+                    android:text="若车机蓝牙被原厂 MCU 限制无法扫描，请切回「局域网/热点扫码」"
+                    android:textColor="@color/mj_text_muted"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- TAB 3: First-time Slot 0 Owner Binding -->
+        <LinearLayout
+            android:id="@+id/paneOwnerBind"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_card_md"
+                android:orientation="vertical"
+                android:padding="20dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="配对准备"
+                    android:textColor="@color/mj_text_primary"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:lineSpacingExtra="4dp"
+                    android:text="1. 长按板载 K1 按键 3 秒，开启 60 秒配对窗与热点\n2. 优先通过蓝牙靠近配对，也可连热点或同局域网\n3. 输入初始安装配对码完成加密绑定（Slot 0）"
+                    android:textColor="@color/mj_text_secondary"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <TextView
+                style="@style/MJGate.SectionTitle"
+                android:text="安装配对码" />
+
+            <EditText
+                android:id="@+id/etSetupPin"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:background="@drawable/bg_pill_tonal"
+                android:hint="请输入安装配对码"
+                android:inputType="numberPassword"
+                android:paddingStart="20dp"
+                android:paddingEnd="20dp"
+                android:singleLine="true"
+                android:textColor="@color/mj_text_primary"
+                android:textColorHint="@color/mj_text_muted"
+                android:textSize="15sp" />
+
+            <TextView
+                style="@style/MJGate.SectionTitle"
+                android:text="本机钥匙名称" />
+
+            <EditText
+                android:id="@+id/etOwnerName"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:background="@drawable/bg_pill_tonal"
+                android:hint="例如：我的手机"
+                android:inputType="text"
+                android:paddingStart="20dp"
+                android:paddingEnd="20dp"
+                android:singleLine="true"
+                android:textColor="@color/mj_text_primary"
+                android:textColorHint="@color/mj_text_muted"
+                android:textSize="15sp" />
+
+            <TextView
+                style="@style/MJGate.SectionTitle"
+                android:text="设备地址（留空优先蓝牙自动探测）" />
+
+            <EditText
+                android:id="@+id/etPairHost"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:background="@drawable/bg_pill_tonal"
+                android:hint="可选，如 192.168.4.1"
+                android:inputType="textUri"
+                android:paddingStart="20dp"
+                android:paddingEnd="20dp"
+                android:singleLine="true"
+                android:textColor="@color/mj_text_primary"
+                android:textColorHint="@color/mj_text_muted"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/btnPairBind"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:layout_marginTop="24dp"
+                android:background="@drawable/bg_pill_white"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:text="加密绑定管理员"
+                android:textColor="@color/mj_on_white"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvPairStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:gravity="center"
+                android:textColor="@color/mj_text_secondary"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <!-- STEP 2: First-Time Wi-Fi Provisioning Wizard -->
+        <LinearLayout
+            android:id="@+id/paneWifiProvision"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_card_md"
+                android:orientation="vertical"
+                android:padding="20dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="连接家庭 Wi-Fi"
+                    android:textColor="@color/mj_text_primary"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:lineSpacingExtra="4dp"
+                    android:text="管理员已绑定（Slot 0）。为门控配置 2.4GHz Wi-Fi 后即可启用局域网控制与远程 OTA。"
+                    android:textColor="@color/mj_text_secondary"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <TextView
+                style="@style/MJGate.SectionTitle"
+                android:text="2.4G Wi-Fi 名称" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <EditText
+                    android:id="@+id/etProvSsid"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_pill_tonal"
+                    android:hint="输入或扫描选择 2.4G SSID"
+                    android:inputType="text"
+                    android:paddingStart="20dp"
+                    android:paddingEnd="16dp"
+                    android:singleLine="true"
+                    android:textColor="@color/mj_text_primary"
+                    android:textColorHint="@color/mj_text_muted"
+                    android:textSize="14sp" />
+
+                <TextView
+                    android:id="@+id/btnScanProvWifi"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:layout_marginStart="10dp"
+                    android:background="@drawable/bg_pill_tonal"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingStart="18dp"
+                    android:paddingEnd="18dp"
+                    android:text="扫描选择"
+                    android:textColor="@color/mj_text_primary"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <TextView
+                style="@style/MJGate.SectionTitle"
+                android:text="Wi-Fi 密码" />
+
+            <EditText
+                android:id="@+id/etProvPass"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:background="@drawable/bg_pill_tonal"
+                android:hint="输入 Wi-Fi 密码（无密码可留空）"
+                android:inputType="textPassword"
+                android:paddingStart="20dp"
+                android:paddingEnd="20dp"
+                android:singleLine="true"
+                android:textColor="@color/mj_text_primary"
+                android:textColorHint="@color/mj_text_muted"
+                android:textSize="14sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:background="@drawable/bg_card_md"
+                android:orientation="vertical">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:gravity="center_vertical"
+                    android:paddingStart="18dp"
+                    android:paddingEnd="18dp">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="配置固定静态 IP（可选）"
+                        android:textColor="@color/mj_text_primary"
+                        android:textSize="14sp" />
+
+                    <androidx.appcompat.widget.SwitchCompat
+                        android:id="@+id/swProvStaticIp"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:thumb="@drawable/switch_thumb"
+                        app:track="@drawable/switch_track" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/groupProvStatic"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <View style="@style/MJGate.RowDivider" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="50dp"
+                        android:gravity="center_vertical"
+                        android:paddingStart="18dp"
+                        android:paddingEnd="18dp">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="静态 IP"
+                            android:textColor="@color/mj_text_primary"
+                            android:textSize="14sp" />
+
+                        <EditText
+                            android:id="@+id/etProvStaticIp"
+                            android:layout_width="0dp"
+                            android:layout_height="match_parent"
+                            android:layout_marginStart="16dp"
+                            android:layout_weight="1"
+                            android:background="@null"
+                            android:gravity="end|center_vertical"
+                            android:hint="192.168.1.50"
+                            android:inputType="text"
+                            android:singleLine="true"
+                            android:textColor="@color/mj_text_secondary"
+                            android:textColorHint="@color/mj_text_muted"
+                            android:textSize="14sp" />
+                    </LinearLayout>
+
+                    <View style="@style/MJGate.RowDivider" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="50dp"
+                        android:gravity="center_vertical"
+                        android:paddingStart="18dp"
+                        android:paddingEnd="18dp">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="默认网关"
+                            android:textColor="@color/mj_text_primary"
+                            android:textSize="14sp" />
+
+                        <EditText
+                            android:id="@+id/etProvStaticGw"
+                            android:layout_width="0dp"
+                            android:layout_height="match_parent"
+                            android:layout_marginStart="16dp"
+                            android:layout_weight="1"
+                            android:background="@null"
+                            android:gravity="end|center_vertical"
+                            android:hint="192.168.1.1"
+                            android:inputType="text"
+                            android:singleLine="true"
+                            android:textColor="@color/mj_text_secondary"
+                            android:textColorHint="@color/mj_text_muted"
+                            android:textSize="14sp" />
+                    </LinearLayout>
+
+                    <View style="@style/MJGate.RowDivider" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="50dp"
+                        android:gravity="center_vertical"
+                        android:paddingStart="18dp"
+                        android:paddingEnd="18dp">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="子网掩码"
+                            android:textColor="@color/mj_text_primary"
+                            android:textSize="14sp" />
+
+                        <EditText
+                            android:id="@+id/etProvStaticMask"
+                            android:layout_width="0dp"
+                            android:layout_height="match_parent"
+                            android:layout_marginStart="16dp"
+                            android:layout_weight="1"
+                            android:background="@null"
+                            android:gravity="end|center_vertical"
+                            android:hint="255.255.255.0"
+                            android:inputType="text"
+                            android:singleLine="true"
+                            android:text="255.255.255.0"
+                            android:textColor="@color/mj_text_secondary"
+                            android:textColorHint="@color/mj_text_muted"
+                            android:textSize="14sp" />
+                    </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/btnProvSubmit"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:layout_marginTop="24dp"
+                android:background="@drawable/bg_pill_white"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:text="下发配网并验证"
+                android:textColor="@color/mj_on_white"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvProvStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:gravity="center"
+                android:lineSpacingExtra="3dp"
+                android:textColor="@color/mj_text_secondary"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/btnProvSkip"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_pill_tonal"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:text="暂不配网，仅用蓝牙/热点进入"
+                android:textColor="@color/mj_text_primary"
+                android:textSize="14sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/btnRestoreFromBackup"
+            android:layout_width="match_parent"
+            android:layout_height="46dp"
+            android:layout_marginTop="20dp"
+            android:background="@drawable/bg_pill_tonal"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="从加密备份文件 (.mjgbak) 恢复"
+            android:textColor="@color/mj_text_secondary"
+            android:textSize="13sp" />
+    </LinearLayout>
+</ScrollView>

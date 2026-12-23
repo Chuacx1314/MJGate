@@ -1,0 +1,266 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/mj_canvas"
+    android:orientation="vertical">
+
+    <!-- Borderless Header -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp">
+
+        <ImageButton
+            android:id="@+id/btnBack"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_gravity="start|center_vertical"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:padding="10dp"
+            android:src="@drawable/ic_back"
+            app:tint="@color/mj_text_primary" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:text="设置"
+            android:textColor="@color/mj_text_primary"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+    </FrameLayout>
+
+    <include
+        android:id="@+id/syncBannerInclude"
+        layout="@layout/include_sync_banner" />
+
+    <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+        android:id="@+id/swipeSettings"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingStart="20dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="20dp"
+            android:paddingBottom="32dp">
+
+            <!-- Compact Borderless Device Header Card -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_card_md"
+                android:orientation="vertical"
+                android:padding="20dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/tvHubDeviceName"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="前院大门"
+                        android:textColor="@color/mj_text_primary"
+                        android:textSize="18sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvHubRolePill"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_pill_tonal"
+                        android:paddingStart="12dp"
+                        android:paddingTop="4dp"
+                        android:paddingEnd="12dp"
+                        android:paddingBottom="4dp"
+                        android:text="管理员 · Slot 0"
+                        android:textColor="@color/mj_text_primary"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/tvHubMeta"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="自动 · 正在同步状态"
+                    android:textColor="@color/mj_text_secondary"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <!-- Section 1: ADMIN ONLY -->
+            <LinearLayout
+                android:id="@+id/groupAdminSection"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <TextView
+                    style="@style/MJGate.SectionTitle"
+                    android:text="设备管理" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_card_md"
+                    android:orientation="vertical">
+
+                    <LinearLayout android:id="@+id/rowRelay" android:layout_width="match_parent" android:layout_height="@dimen/mj_row_height" android:background="?attr/selectableItemBackground" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="14dp">
+                        <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_tune" app:tint="@color/mj_text_primary" />
+                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="继电器与联动" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                        <TextView android:id="@+id/tvRowRelayVal" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="点动模式" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                        <ImageView android:layout_width="18dp" android:layout_height="18dp" android:layout_marginStart="6dp" android:src="@drawable/ic_chevron_right" />
+                    </LinearLayout>
+                    <View style="@style/MJGate.RowDivider" />
+
+                    <LinearLayout android:id="@+id/rowKeys" android:layout_width="match_parent" android:layout_height="@dimen/mj_row_height" android:background="?attr/selectableItemBackground" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="14dp">
+                        <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_key" app:tint="@color/mj_text_primary" />
+                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="电子钥匙管理" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                        <TextView android:id="@+id/tvRowKeysVal" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="16 槽位" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                        <ImageView android:layout_width="18dp" android:layout_height="18dp" android:layout_marginStart="6dp" android:src="@drawable/ic_chevron_right" />
+                    </LinearLayout>
+                    <View style="@style/MJGate.RowDivider" />
+
+                    <LinearLayout android:id="@+id/rowNetwork" android:layout_width="match_parent" android:layout_height="@dimen/mj_row_height" android:background="?attr/selectableItemBackground" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="14dp">
+                        <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_wifi" app:tint="@color/mj_text_primary" />
+                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="网络与远程通道" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                        <TextView android:id="@+id/tvRowNetVal" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="静态 IP" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                        <ImageView android:layout_width="18dp" android:layout_height="18dp" android:layout_marginStart="6dp" android:src="@drawable/ic_chevron_right" />
+                    </LinearLayout>
+                    <View style="@style/MJGate.RowDivider" />
+
+                    <LinearLayout android:id="@+id/rowOta" android:layout_width="match_parent" android:layout_height="@dimen/mj_row_height" android:background="?attr/selectableItemBackground" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="14dp">
+                        <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_ota" app:tint="@color/mj_text_primary" />
+                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="固件更新 (OTA)" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                        <TextView android:id="@+id/tvRowOtaVal" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="—" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                        <ImageView android:layout_width="18dp" android:layout_height="18dp" android:layout_marginStart="6dp" android:src="@drawable/ic_chevron_right" />
+                    </LinearLayout>
+                    <View style="@style/MJGate.RowDivider" />
+
+                    <LinearLayout android:id="@+id/rowAudit" android:layout_width="match_parent" android:layout_height="@dimen/mj_row_height" android:background="?attr/selectableItemBackground" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="14dp">
+                        <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_history" app:tint="@color/mj_text_primary" />
+                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="操作记录" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="最近 64 条" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                        <ImageView android:layout_width="18dp" android:layout_height="18dp" android:layout_marginStart="6dp" android:src="@drawable/ic_chevron_right" />
+                    </LinearLayout>
+                    <View style="@style/MJGate.RowDivider" />
+
+                    <LinearLayout android:id="@+id/rowSecurity" android:layout_width="match_parent" android:layout_height="@dimen/mj_row_height" android:background="?attr/selectableItemBackground" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="14dp">
+                        <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_lock" app:tint="@color/mj_text_primary" />
+                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="硬件与安全锁" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="按键 / TTL" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                        <ImageView android:layout_width="18dp" android:layout_height="18dp" android:layout_marginStart="6dp" android:src="@drawable/ic_chevron_right" />
+                    </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- Section 2: LOCAL PREFERENCES (Visible to BOTH ADMIN & USER) -->
+            <TextView
+                style="@style/MJGate.SectionTitle"
+                android:text="本机偏好" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_card_md"
+                android:orientation="vertical">
+
+                <LinearLayout android:id="@+id/rowButtonStyle" android:layout_width="match_parent" android:layout_height="@dimen/mj_row_height" android:background="?attr/selectableItemBackground" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="14dp">
+                    <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_gate_double" app:tint="@color/mj_text_primary" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="按钮名称与图标" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <TextView android:id="@+id/tvRowButtonStyleVal" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="大门 / 单扇门" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                    <ImageView android:layout_width="18dp" android:layout_height="18dp" android:layout_marginStart="6dp" android:src="@drawable/ic_chevron_right" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:id="@+id/rowGateLocation" android:layout_width="match_parent" android:layout_height="@dimen/mj_row_height" android:background="?attr/selectableItemBackground" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="14dp">
+                    <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_location" app:tint="@color/mj_text_primary" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="门控 GPS 围栏" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <TextView android:id="@+id/tvRowGeoVal" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="未设置" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                    <ImageView android:layout_width="18dp" android:layout_height="18dp" android:layout_marginStart="6dp" android:src="@drawable/ic_chevron_right" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:id="@+id/rowCameraConfig" android:layout_width="match_parent" android:layout_height="@dimen/mj_row_height" android:background="?attr/selectableItemBackground" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="14dp">
+                    <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_camera" app:tint="@color/mj_text_primary" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="门控摄像头 (go2rtc)" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <TextView android:id="@+id/tvRowCamVal" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="未配置" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                    <ImageView android:layout_width="18dp" android:layout_height="18dp" android:layout_marginStart="6dp" android:src="@drawable/ic_chevron_right" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="@dimen/mj_row_height" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_car" app:tint="@color/mj_text_primary" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="车机横屏模式" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <androidx.appcompat.widget.SwitchCompat
+                        android:id="@+id/swCarMode"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:thumb="@drawable/switch_thumb"
+                        app:track="@drawable/switch_track" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:id="@+id/rowQuickAccess" android:layout_width="match_parent" android:layout_height="@dimen/mj_row_height" android:background="?attr/selectableItemBackground" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="14dp">
+                    <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_bell" app:tint="@color/mj_text_primary" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="悬浮按钮、小组件与自启" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <TextView android:id="@+id/tvRowProxVal" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="已关闭" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                    <ImageView android:layout_width="18dp" android:layout_height="18dp" android:layout_marginStart="6dp" android:src="@drawable/ic_chevron_right" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="@dimen/mj_row_height" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_shield" app:tint="@color/mj_text_primary" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="手机端防误触二次确认" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <androidx.appcompat.widget.SwitchCompat
+                        android:id="@+id/swConfirmTrigger"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:thumb="@drawable/switch_thumb"
+                        app:track="@drawable/switch_track" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:id="@+id/rowDiagnostics" android:layout_width="match_parent" android:layout_height="@dimen/mj_row_height" android:background="?attr/selectableItemBackground" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="14dp">
+                    <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_diag" app:tint="@color/mj_text_primary" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="硬件连接诊断" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="BLE / Wi-Fi" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                    <ImageView android:layout_width="18dp" android:layout_height="18dp" android:layout_marginStart="6dp" android:src="@drawable/ic_chevron_right" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:id="@+id/rowLocalDevices" android:layout_width="match_parent" android:layout_height="@dimen/mj_row_height" android:background="?attr/selectableItemBackground" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="14dp">
+                    <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_phone" app:tint="@color/mj_text_primary" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="本机钥匙与设备" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <TextView android:id="@+id/tvRowKeyLabel" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="OwnerPhone" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                    <ImageView android:layout_width="18dp" android:layout_height="18dp" android:layout_marginStart="6dp" android:src="@drawable/ic_chevron_right" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout android:id="@+id/rowBackupRestore" android:layout_width="match_parent" android:layout_height="@dimen/mj_row_height" android:background="?attr/selectableItemBackground" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="14dp">
+                    <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_file" app:tint="@color/mj_text_primary" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="备份与恢复 (.mjgbak)" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <TextView android:id="@+id/tvRowBackupVal" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="仅设备配置" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                    <ImageView android:layout_width="18dp" android:layout_height="18dp" android:layout_marginStart="6dp" android:src="@drawable/ic_chevron_right" />
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+    </ScrollView>
+    </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+</LinearLayout>
