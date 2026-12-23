@@ -19,6 +19,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageButton
@@ -53,7 +54,9 @@ class FloatingGateOverlayController(
     private var rootView: View? = null
     private var params: WindowManager.LayoutParams? = null
     private var expanded = false
+    private var isHiding = false
     private var snapAnimator: ValueAnimator? = null
+    private var windowTransitionAnimator: ValueAnimator? = null
     private var activeProfile: GateDeviceProfile? = null
 
     private val autoCollapseRunnable = Runnable { setExpanded(false) }
@@ -70,12 +73,19 @@ class FloatingGateOverlayController(
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    fun show(profile: GateDeviceProfile?) {
+    fun show(profile: GateDeviceProfile?, animated: Boolean = false) {
         activeProfile = profile
         if (!canDrawOverlays()) return
-        if (rootView != null) {
+        val existing = rootView
+        if (existing != null) {
             applyProfile(profile)
             applySizing()
+            if (isHiding) {
+                isHiding = false
+                windowTransitionAnimator?.cancel()
+                windowTransitionAnimator = null
+                animateWindowEnter(existing)
+            }
             return
         }
 
@@ -86,16 +96,34 @@ class FloatingGateOverlayController(
             return
         }
         val initialExpanded = prefs.floatingKeepExpanded
+        val useIsland = prefs.floatingExpandStyle == AppPreferences.EXPAND_ISLAND
         val lp = createLayoutParamsForState(initialExpanded)
 
         // Pre-apply visibility matching initialExpanded BEFORE addView so the first frame
         // never flashes the collapsed side ball when launching straight into Dynamic Island.
-        val useIsland = prefs.floatingExpandStyle == AppPreferences.EXPAND_ISLAND
         view.findViewById<View>(R.id.sysFloatBall).visibility = if (initialExpanded) View.GONE else View.VISIBLE
         view.findViewById<View>(R.id.sysFloatExpanded).visibility =
             if (initialExpanded && !useIsland) View.VISIBLE else View.GONE
         view.findViewById<View>(R.id.sysFloatIsland).visibility =
             if (initialExpanded && useIsland) View.VISIBLE else View.GONE
+
+        if (animated) {
+            if (initialExpanded && useIsland) {
+                lp.y = -UiHelpers.dp(context, OFFSCREEN_START_DP)
+                view.findViewById<View>(R.id.sysFloatIsland).apply {
+                    alpha = 0f
+                    scaleX = ISLAND_MIN_SCALE
+                    scaleY = ISLAND_MIN_SCALE
+                }
+            } else {
+                val targetId = if (initialExpanded) R.id.sysFloatExpanded else R.id.sysFloatBall
+                view.findViewById<View>(targetId).apply {
+                    alpha = 0f
+                    scaleX = COMPACT_MIN_SCALE
+                    scaleY = COMPACT_MIN_SCALE
+                }
+            }
+        }
 
         // Tap outside to collapse back to floating ball when not pinned open
         view.setOnTouchListener { _, ev ->
@@ -121,13 +149,13 @@ class FloatingGateOverlayController(
 
         val clickCh1 = View.OnClickListener {
             UiHelpers.hapticTap(it)
-            showStatus("正在触发...", R.color.mj_text_secondary)
+            showProgressStatus("正在触发...")
             scheduleAutoCollapseIfEnabled(IDLE_COLLAPSE_MS)
             onTriggerChannel(1)
         }
         val clickCh2 = View.OnClickListener {
             UiHelpers.hapticTap(it)
-            showStatus("正在触发...", R.color.mj_text_secondary)
+            showProgressStatus("正在触发...")
             scheduleAutoCollapseIfEnabled(IDLE_COLLAPSE_MS)
             onTriggerChannel(2)
         }
@@ -141,13 +169,23 @@ class FloatingGateOverlayController(
             rootView = view
             params = lp
             expanded = initialExpanded
+            isHiding = false
             applyProfile(profile)
             applySizing()
-            setExpanded(initialExpanded, animate = false)
-            // Belt-and-suspenders re-sync once WindowManager finishes attaching (fixes Sofia 6.0.1 left offset).
-            view.post {
-                if (rootView === view && view.isAttachedToWindow) {
-                    if (expanded) positionExpandedView() else updateCollapsedPosition()
+            if (animated) {
+                updateWindowFlagsForState(isExpanded = initialExpanded)
+                view.post {
+                    if (rootView === view && view.isAttachedToWindow && !isHiding) {
+                        animateWindowEnter(view)
+                    }
+                }
+            } else {
+                setExpanded(initialExpanded, animate = false)
+                // Belt-and-suspenders re-sync once WindowManager finishes attaching (fixes Sofia 6.0.1 left offset).
+                view.post {
+                    if (rootView === view && view.isAttachedToWindow && !isHiding) {
+                        if (expanded) positionExpandedView() else updateCollapsedPosition()
+                    }
                 }
             }
         }
@@ -203,21 +241,223 @@ class FloatingGateOverlayController(
         }
     }
 
-    fun hide() {
+    fun showProgressStatus(msg: String) {
+        val tv = rootView?.findViewById<TextView>(R.id.tvSysFloatStatus) ?: return
+        mainHandler.removeCallbacks(hideStatusRunnable)
+        tv.text = msg
+        tv.setTextColor(ContextCompat.getColor(context, R.color.mj_text_secondary))
+        tv.visibility = View.VISIBLE
+    }
+
+    fun hide(animated: Boolean = false) {
         mainHandler.removeCallbacks(autoCollapseRunnable)
         mainHandler.removeCallbacks(hideStatusRunnable)
         snapAnimator?.cancel()
         snapAnimator = null
+
         val v = rootView ?: return
-        rootView = null
-        params = null
-        expanded = false
+        if (!animated) {
+            windowTransitionAnimator?.cancel()
+            windowTransitionAnimator = null
+            isHiding = false
+            removeViewNow(v)
+            return
+        }
+        if (isHiding) return
+        windowTransitionAnimator?.cancel()
+        windowTransitionAnimator = null
+        isHiding = true
+        animateWindowExit(v)
+    }
+
+    private fun removeViewNow(v: View) {
+        if (rootView === v) {
+            rootView = null
+            params = null
+            expanded = false
+            isHiding = false
+        }
         try {
             wm.removeViewImmediate(v)
         } catch (_: Exception) {
             try {
                 wm.removeView(v)
             } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun activeSurfaceView(root: View): View = when {
+        expanded && prefs.floatingExpandStyle == AppPreferences.EXPAND_ISLAND -> root.findViewById(R.id.sysFloatIsland)
+        expanded -> root.findViewById(R.id.sysFloatExpanded)
+        else -> root.findViewById(R.id.sysFloatBall)
+    }
+
+    private fun animateWindowEnter(root: View) {
+        val lp = params ?: return
+        val target = activeSurfaceView(root)
+        val useIsland = expanded && prefs.floatingExpandStyle == AppPreferences.EXPAND_ISLAND
+        val screenH = screenHeight()
+
+        windowTransitionAnimator?.cancel()
+        if (useIsland) {
+            val targetY = UiHelpers.dp(context, prefs.floatingIslandTopMarginDp)
+                .coerceIn(0, (screenH / 2).coerceAtLeast(16))
+            val heightPx = target.height.takeIf { it > 0 } ?: UiHelpers.dp(context, 64)
+            val startY = -(heightPx + UiHelpers.dp(context, 24))
+            val curStartY = if (lp.y < targetY) lp.y else startY
+            val startScale = target.scaleX.takeIf { it in 0.5f..0.99f } ?: ISLAND_MIN_SCALE
+            val startAlpha = target.alpha.takeIf { it in 0f..0.99f } ?: 0f
+
+            lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            lp.x = 0
+            target.pivotX = (target.width / 2f).takeIf { it > 0f } ?: UiHelpers.dp(context, 120).toFloat()
+            target.pivotY = 0f
+
+            windowTransitionAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = ISLAND_ENTER_MS
+                interpolator = DecelerateInterpolator(1.6f)
+                addUpdateListener { anim ->
+                    if (rootView !== root || isHiding) return@addUpdateListener
+                    val t = anim.animatedValue as Float
+                    lp.y = (curStartY + (targetY - curStartY) * t).toInt()
+                    val s = startScale + (1f - startScale) * t
+                    target.scaleX = s
+                    target.scaleY = s
+                    target.alpha = startAlpha + (1f - startAlpha) * t
+                    try {
+                        if (root.isAttachedToWindow) wm.updateViewLayout(root, lp)
+                    } catch (_: Exception) {
+                    }
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (rootView === root && !isHiding) {
+                            target.scaleX = 1f
+                            target.scaleY = 1f
+                            target.alpha = 1f
+                            lp.y = targetY
+                            try {
+                                if (root.isAttachedToWindow) wm.updateViewLayout(root, lp)
+                            } catch (_: Exception) {
+                            }
+                            scheduleAutoCollapseIfEnabled(IDLE_COLLAPSE_MS)
+                        }
+                    }
+                })
+                start()
+            }
+        } else {
+            val startScale = target.scaleX.takeIf { it in 0.5f..0.99f } ?: COMPACT_MIN_SCALE
+            val startAlpha = target.alpha.takeIf { it in 0f..0.99f } ?: 0f
+            target.pivotX = (target.width / 2f).coerceAtLeast(0f)
+            target.pivotY = (target.height / 2f).coerceAtLeast(0f)
+            if (expanded) positionExpandedView() else updateCollapsedPosition()
+
+            windowTransitionAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = COMPACT_ENTER_MS
+                interpolator = DecelerateInterpolator(1.4f)
+                addUpdateListener { anim ->
+                    if (rootView !== root || isHiding) return@addUpdateListener
+                    val t = anim.animatedValue as Float
+                    val s = startScale + (1f - startScale) * t
+                    target.scaleX = s
+                    target.scaleY = s
+                    target.alpha = startAlpha + (1f - startAlpha) * t
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (rootView === root && !isHiding) {
+                            target.scaleX = 1f
+                            target.scaleY = 1f
+                            target.alpha = 1f
+                        }
+                    }
+                })
+                start()
+            }
+        }
+    }
+
+    private fun animateWindowExit(root: View) {
+        val lp = params ?: run {
+            removeViewNow(root)
+            return
+        }
+        val target = activeSurfaceView(root)
+        val useIsland = expanded && prefs.floatingExpandStyle == AppPreferences.EXPAND_ISLAND
+        val statusPill = root.findViewById<View>(R.id.tvSysFloatStatus)
+        statusPill.visibility = View.GONE
+
+        var cancelled = false
+        windowTransitionAnimator = if (useIsland) {
+            val startY = lp.y
+            val heightPx = target.height.takeIf { it > 0 } ?: UiHelpers.dp(context, 64)
+            val endY = -(heightPx + UiHelpers.dp(context, 24))
+            val startScale = target.scaleX.coerceIn(ISLAND_MIN_SCALE, 1f)
+            val startAlpha = target.alpha.coerceIn(0f, 1f)
+
+            target.pivotX = (target.width / 2f).takeIf { it > 0f } ?: UiHelpers.dp(context, 120).toFloat()
+            target.pivotY = 0f
+
+            ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = ISLAND_EXIT_MS
+                interpolator = AccelerateInterpolator(1.4f)
+                addUpdateListener { anim ->
+                    if (rootView !== root || !isHiding) return@addUpdateListener
+                    val t = anim.animatedValue as Float
+                    lp.y = (startY + (endY - startY) * t).toInt()
+                    val s = startScale + (ISLAND_MIN_SCALE - startScale) * t
+                    target.scaleX = s
+                    target.scaleY = s
+                    target.alpha = startAlpha * (1f - t)
+                    try {
+                        if (root.isAttachedToWindow) wm.updateViewLayout(root, lp)
+                    } catch (_: Exception) {
+                    }
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationCancel(animation: Animator) {
+                        cancelled = true
+                    }
+
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (!cancelled && isHiding && rootView === root) {
+                            removeViewNow(root)
+                        }
+                    }
+                })
+                start()
+            }
+        } else {
+            val startScale = target.scaleX.coerceIn(COMPACT_MIN_SCALE, 1f)
+            val startAlpha = target.alpha.coerceIn(0f, 1f)
+            target.pivotX = (target.width / 2f).coerceAtLeast(0f)
+            target.pivotY = (target.height / 2f).coerceAtLeast(0f)
+
+            ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = COMPACT_EXIT_MS
+                interpolator = AccelerateInterpolator(1.3f)
+                addUpdateListener { anim ->
+                    if (rootView !== root || !isHiding) return@addUpdateListener
+                    val t = anim.animatedValue as Float
+                    val s = startScale + (COMPACT_MIN_SCALE - startScale) * t
+                    target.scaleX = s
+                    target.scaleY = s
+                    target.alpha = startAlpha * (1f - t)
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationCancel(animation: Animator) {
+                        cancelled = true
+                    }
+
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (!cancelled && isHiding && rootView === root) {
+                            removeViewNow(root)
+                        }
+                    }
+                })
+                start()
             }
         }
     }
@@ -637,5 +877,12 @@ class FloatingGateOverlayController(
         private const val EDGE_MARGIN_DP = 10
         private const val IDLE_COLLAPSE_MS = 5000L
         private const val POST_TRIGGER_COLLAPSE_MS = 900L
+        private const val OFFSCREEN_START_DP = 76
+        private const val ISLAND_MIN_SCALE = 0.68f
+        private const val COMPACT_MIN_SCALE = 0.72f
+        private const val ISLAND_ENTER_MS = 260L
+        private const val ISLAND_EXIT_MS = 220L
+        private const val COMPACT_ENTER_MS = 220L
+        private const val COMPACT_EXIT_MS = 190L
     }
 }

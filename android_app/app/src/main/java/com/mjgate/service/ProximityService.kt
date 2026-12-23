@@ -259,7 +259,7 @@ class ProximityService : Service() {
         unregisterFytReceiver()
         syuBridge?.unbind()
         syuBridge = null
-        overlay.hide()
+        overlay.hide(animated = false)
         scope.cancel()
         isRunning = false
         if (instance === this) instance = null
@@ -326,7 +326,9 @@ class ProximityService : Service() {
             stopActiveGpsUpdates()
             app.router.ble.closeWarmSession()
             if (mode == AppPreferences.OVERLAY_PROXIMITY) {
-                presenceTracker.reset()
+                // Persist "last parked at home" instead of wiping visibility so waking at home
+                // keeps the Dynamic Island steady during Wi-Fi reconnection.
+                app.prefs.lastProximityInRange = presenceTracker.isVisible()
             }
             updateForegroundNotification(mode)
             return
@@ -334,10 +336,23 @@ class ProximityService : Service() {
 
         // Transitioned from sleep -> awake
         app.repo.getActiveDevice()?.let { app.router.invalidateProbes(it.id) }
+        val dev = app.repo.getActiveDevice()
         if (mode == AppPreferences.OVERLAY_ALWAYS) {
-            mainHandler.post { overlay.show(app.repo.getActiveDevice()) }
+            mainHandler.post { overlay.show(dev, animated = true) }
             updateForegroundNotification(mode)
             return
+        }
+
+        if (mode == AppPreferences.OVERLAY_PROXIMITY) {
+            val nowElapsed = SystemClock.elapsedRealtime()
+            if (!presenceTracker.isVisible() && app.prefs.lastProximityInRange) {
+                presenceTracker.initFromPersistedHome(true, nowElapsed, startGrace = true)
+            } else {
+                presenceTracker.beginWakeGrace(nowElapsed)
+            }
+            if (presenceTracker.isVisible()) {
+                mainHandler.post { overlay.show(dev, animated = true) }
+            }
         }
 
         val src = app.prefs.floatingTriggerSource
@@ -453,10 +468,20 @@ class ProximityService : Service() {
         val dev = app.repo.getActiveDevice()
         when (mode) {
             AppPreferences.OVERLAY_ALWAYS -> {
-                mainHandler.post { overlay.show(dev) }
+                mainHandler.post { overlay.show(dev, animated = false) }
             }
             AppPreferences.OVERLAY_PROXIMITY -> {
-                mainHandler.post { overlay.hide() }
+                val nowElapsed = SystemClock.elapsedRealtime()
+                presenceTracker.initFromPersistedHome(
+                    wasAtHome = app.prefs.lastProximityInRange,
+                    nowMs = nowElapsed,
+                    startGrace = true
+                )
+                if (presenceTracker.isVisible()) {
+                    mainHandler.post { overlay.show(dev, animated = true) }
+                } else {
+                    mainHandler.post { overlay.hide(animated = false) }
+                }
                 if (powerState.isSleeping) return
                 val source = app.prefs.floatingTriggerSource
                 if (source == AppPreferences.TRIGGER_ALL || source == AppPreferences.TRIGGER_GPS) {
@@ -489,24 +514,29 @@ class ProximityService : Service() {
     }
 
     private suspend fun evaluateOnce() {
-        if (!powerState.shouldScanNow(SystemClock.elapsedRealtime())) return
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (!powerState.shouldScanNow(nowElapsed)) return
         val dev = app.repo.getActiveDevice() ?: run {
-            applyPresence(false, null)
+            applyPresence(ProximitySample.OUT_OF_RANGE, gpsConfirmedFar = false, dev = null)
             return
         }
         val source = app.prefs.floatingTriggerSource
         val slot = RfScanCoordinator.pickSlot(scanTickIndex++)
         var inRange = false
+        var geoZone = GeoZone.UNKNOWN
+        var wifiConnected = false
 
-        // 1. GPS Geofence check (passive fix evaluation; no 2.4GHz contention)
-        if (!inRange && (source == AppPreferences.TRIGGER_ALL || source == AppPreferences.TRIGGER_GPS)) {
-            inRange = checkGpsInRange(dev)
+        // 1. GPS Geofence check (safe on no-GPS head units: returns UNKNOWN; auto-activates if GPS added later)
+        if (source == AppPreferences.TRIGGER_ALL || source == AppPreferences.TRIGGER_GPS) {
+            geoZone = checkGpsZone(dev)
+            if (geoZone == GeoZone.NEAR) inRange = true
         }
 
         // 2. Home Wi-Fi / SoftAP cached match (zero radio scan) + staggered startScan()
         if (!inRange && (source == AppPreferences.TRIGGER_ALL || source == AppPreferences.TRIGGER_BLE_WIFI)) {
             val rules = dev.homeWifis
             val connected = app.router.softAp.currentWifiIdentity()
+            wifiConnected = connected != null && (connected.first.isNotEmpty() || connected.second.isNotEmpty())
             if (connected != null && WifiProximityMatcher.matchesConnected(
                     rules = rules,
                     apSsid = dev.apSsid,
@@ -542,11 +572,17 @@ class ProximityService : Service() {
             }
         }
 
-        applyPresence(inRange, dev)
+        val sample = when {
+            inRange -> ProximitySample.IN_RANGE
+            geoZone == GeoZone.FAR -> ProximitySample.OUT_OF_RANGE
+            !wifiConnected && geoZone == GeoZone.UNKNOWN -> ProximitySample.UNKNOWN
+            else -> ProximitySample.OUT_OF_RANGE
+        }
+        applyPresence(sample, gpsConfirmedFar = (geoZone == GeoZone.FAR), dev = dev)
     }
 
-    private fun checkGpsInRange(dev: GateDeviceProfile): Boolean {
-        if (!dev.hasGateLocation() || !hasLocationPermission()) return false
+    private fun checkGpsZone(dev: GateDeviceProfile): GeoZone {
+        if (!dev.hasGateLocation() || !hasLocationPermission()) return GeoZone.UNKNOWN
         val fix = latestFix
         if (fix != null) {
             val age = GeoMath.normalizeFixAgeMs(System.currentTimeMillis(), fix.time)
@@ -560,23 +596,31 @@ class ProximityService : Service() {
                 gateLng = dev.gateLng,
                 radiusM = dev.geofenceRadiusM
             )
-            if (res.zone == GeoZone.NEAR) return true
-            if (res.zone == GeoZone.FAR) return false
+            if (res.zone != GeoZone.UNKNOWN) return res.zone
         }
-        return app.router.getLastGeoCheck(dev).zone == GeoZone.NEAR
+        return app.router.getLastGeoCheck(dev).zone
     }
 
-    private fun applyPresence(inRange: Boolean, dev: GateDeviceProfile?) {
-        val shouldShow = presenceTracker.update(inRange)
+    private fun applyPresence(sample: ProximitySample, gpsConfirmedFar: Boolean, dev: GateDeviceProfile?) {
+        val wasVisible = presenceTracker.isVisible()
+        val shouldShow = presenceTracker.update(
+            sample = sample,
+            nowMs = SystemClock.elapsedRealtime(),
+            gpsConfirmedFar = gpsConfirmedFar
+        )
+        if (shouldShow != wasVisible) {
+            app.prefs.lastProximityInRange = shouldShow
+        }
+        val inRange = (sample == ProximitySample.IN_RANGE)
         mainHandler.post {
             if (shouldShow) {
                 if (overlay.canDrawOverlays()) {
-                    overlay.show(dev)
+                    overlay.show(dev, animated = true)
                 } else if (inRange && dev != null) {
                     showFallbackNotification(dev)
                 }
             } else {
-                overlay.hide()
+                overlay.hide(animated = true)
                 dismissFallbackNotification()
             }
         }
@@ -641,7 +685,8 @@ class ProximityService : Service() {
                     cmd = "relay_trigger",
                     args = JSONObject().put("ch", ch),
                     allowSoftAp = true,
-                    allowRemote = true
+                    allowRemote = true,
+                    onProgress = { msg -> mainHandler.post { overlay.showProgressStatus(msg) } }
                 )
                 val label = if (ch == 1) dev.ch1Label else dev.ch2Label
                 app.repo.setLastEventText("最近：悬浮球 · $label · ${res.link.shortCode} · ${res.latencyMs}ms")

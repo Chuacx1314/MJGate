@@ -40,6 +40,8 @@ import com.mjgate.receiver.BootActionDecision
 import com.mjgate.receiver.BootAutoStartPolicy
 import com.mjgate.service.CarPowerStateMachine
 import com.mjgate.service.FytKeepAlivePolicy
+import com.mjgate.service.ProximityPresenceTracker
+import com.mjgate.service.ProximitySample
 import com.mjgate.service.RfScanCoordinator
 import com.mjgate.service.ScanSlot
 import com.mjgate.transport.BleTimingProfile
@@ -48,7 +50,9 @@ import com.mjgate.transport.GeoZone
 import com.mjgate.transport.Go2RtcClient
 import com.mjgate.transport.LinkDispatchPlanner
 import com.mjgate.transport.LinkProbeState
+import com.mjgate.transport.PreSendArbiter
 import com.mjgate.transport.ProbedLink
+import com.mjgate.transport.TransitionalRacePolicy
 import com.mjgate.transport.WifiObservation
 import com.mjgate.transport.WifiProximityMatcher
 import com.mjgate.update.AppUpdateParser
@@ -1544,5 +1548,78 @@ class ProtocolAndCryptoTest {
         assertFalse(LinkDispatchPlanner.shouldWaitForHttpGrace(bleFast, carMode = true, emptySet()))
         assertFalse(LinkDispatchPlanner.shouldWaitForHttpGrace(lanSlow, carMode = true, setOf(TransportLink.REMOTE)))
         assertFalse(LinkDispatchPlanner.shouldWaitForHttpGrace(bleFast, carMode = false, setOf(TransportLink.LAN)))
+    }
+
+    @Test
+    fun v231_proximityPresenceTracker_wakeGraceAndNoGps() {
+        val tracker = ProximityPresenceTracker(hideAfterMisses = 2, wakeGraceMs = 45_000L)
+        // Starting after parking AWAY stays hidden
+        tracker.initFromPersistedHome(wasAtHome = false, nowMs = 1_000L, startGrace = true)
+        assertFalse(tracker.isVisible())
+        assertFalse(tracker.update(ProximitySample.UNKNOWN, nowMs = 2_000L))
+
+        // Starting after parking AT HOME keeps overlay steady during 45s grace (no-GPS UNKNOWN & hotspot OUT_OF_RANGE)
+        tracker.initFromPersistedHome(wasAtHome = true, nowMs = 10_000L, startGrace = true)
+        assertTrue(tracker.isVisible())
+        assertTrue(tracker.isInWakeGrace(15_000L))
+        assertTrue(tracker.update(ProximitySample.UNKNOWN, nowMs = 20_000L))
+        assertTrue(tracker.update(ProximitySample.OUT_OF_RANGE, nowMs = 35_000L))
+        assertTrue(tracker.update(ProximitySample.UNKNOWN, nowMs = 54_999L))
+
+        // Once 45s grace expires, 2 consecutive misses cleanly hide (works with no GPS!)
+        assertTrue(tracker.update(ProximitySample.UNKNOWN, nowMs = 55_000L)) // miss 1
+        assertFalse(tracker.update(ProximitySample.UNKNOWN, nowMs = 60_000L)) // miss 2 -> hide
+
+        // Re-entering clears miss & grace
+        assertTrue(tracker.update(ProximitySample.IN_RANGE, nowMs = 65_000L))
+        assertFalse(tracker.isInWakeGrace(65_000L))
+
+        // Future GPS antenna: fresh GPS=FAR breaks grace early (still debounced by 2 hits)
+        tracker.beginWakeGrace(70_000L)
+        assertTrue(tracker.isInWakeGrace(71_000L))
+        assertTrue(tracker.update(ProximitySample.OUT_OF_RANGE, nowMs = 72_000L, gpsConfirmedFar = true)) // miss 1
+        assertFalse(tracker.isInWakeGrace(72_000L))
+        assertFalse(tracker.update(ProximitySample.OUT_OF_RANGE, nowMs = 77_000L, gpsConfirmedFar = true)) // miss 2 -> hide
+    }
+
+    @Test
+    fun v231_preSendArbiter_singleClaimAndRacePolicy() {
+        val lanFirst = PreSendArbiter()
+        assertNull(lanFirst.winner())
+        assertTrue(lanFirst.claim(TransportLink.LAN))
+        assertFalse(lanFirst.claim(TransportLink.BLE))
+        assertEquals(TransportLink.LAN, lanFirst.winner())
+
+        val bleFirst = PreSendArbiter()
+        assertTrue(bleFirst.claim(TransportLink.BLE))
+        assertFalse(bleFirst.claim(TransportLink.LAN))
+        assertEquals(TransportLink.BLE, bleFirst.winner())
+
+        assertTrue(
+            TransitionalRacePolicy.shouldUseTransitionalWifiBleRace(
+                carMode = true, wifiEnabled = true, wifiOrEthActive = false, hasInternet = false, hasRemoteConfig = true
+            )
+        )
+        assertTrue(
+            TransitionalRacePolicy.shouldUseTransitionalWifiBleRace(
+                carMode = true, wifiEnabled = true, wifiOrEthActive = false, hasInternet = true, hasRemoteConfig = false
+            )
+        )
+        // Skip when already on Wi-Fi, when phone mode, or when cellular+remote is already available
+        assertFalse(
+            TransitionalRacePolicy.shouldUseTransitionalWifiBleRace(
+                carMode = true, wifiEnabled = true, wifiOrEthActive = true, hasInternet = false, hasRemoteConfig = false
+            )
+        )
+        assertFalse(
+            TransitionalRacePolicy.shouldUseTransitionalWifiBleRace(
+                carMode = false, wifiEnabled = true, wifiOrEthActive = false, hasInternet = false, hasRemoteConfig = false
+            )
+        )
+        assertFalse(
+            TransitionalRacePolicy.shouldUseTransitionalWifiBleRace(
+                carMode = true, wifiEnabled = true, wifiOrEthActive = false, hasInternet = true, hasRemoteConfig = true
+            )
+        )
     }
 }

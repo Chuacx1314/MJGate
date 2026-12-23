@@ -8,6 +8,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.wifi.SupplicantState
 import android.net.wifi.WifiConfiguration
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
@@ -178,6 +179,76 @@ class SoftApHelper(context: Context) {
         wifiManager?.isWifiEnabled == true
     } catch (_: Exception) {
         false
+    }
+
+    /**
+     * Returns true when the OS Wi-Fi radio is actively authenticating / associating / completing
+     * the WPA handshake (meaning LAN is likely ~1-2s away from coming online).
+     */
+    fun isWifiActivelyConnecting(): Boolean {
+        val wm = wifiManager ?: return false
+        return try {
+            @Suppress("DEPRECATION")
+            when (wm.connectionInfo?.supplicantState) {
+                SupplicantState.AUTHENTICATING,
+                SupplicantState.ASSOCIATING,
+                SupplicantState.ASSOCIATED,
+                SupplicantState.FOUR_WAY_HANDSHAKE,
+                SupplicantState.GROUP_HANDSHAKE -> true
+                else -> false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Suspends until a TRANSPORT_WIFI network becomes available or [timeoutMs] expires.
+     * Unregisters callback automatically on completion or cancellation.
+     */
+    suspend fun awaitWifiAvailable(timeoutMs: Long): Boolean {
+        if (isWifiOrEthernetActive()) return true
+        val manager = cm ?: return false
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
+        return withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine { cont ->
+                val done = AtomicBoolean(false)
+                val cb = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        if (done.compareAndSet(false, true)) {
+                            try {
+                                manager.unregisterNetworkCallback(this)
+                            } catch (_: Exception) {
+                            }
+                            if (cont.isActive) cont.resume(true)
+                        }
+                    }
+                }
+                try {
+                    manager.registerNetworkCallback(request, cb)
+                    // Re-check after registration to close the check-then-register race.
+                    if (isWifiOrEthernetActive() && done.compareAndSet(false, true)) {
+                        try {
+                            manager.unregisterNetworkCallback(cb)
+                        } catch (_: Exception) {
+                        }
+                        if (cont.isActive) cont.resume(true)
+                    }
+                } catch (_: Exception) {
+                    if (done.compareAndSet(false, true) && cont.isActive) cont.resume(false)
+                }
+                cont.invokeOnCancellation {
+                    if (done.compareAndSet(false, true)) {
+                        try {
+                            manager.unregisterNetworkCallback(cb)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+        } ?: false
     }
 
     fun isWifiOrEthernetActive(): Boolean {

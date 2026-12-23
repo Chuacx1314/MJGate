@@ -49,11 +49,23 @@ class AppPreferences(context: Context) {
         }
         set(value) {
             val normalized = normalizeOverlayMode(value)
-            prefs.edit()
+            val editor = prefs.edit()
                 .putString("floating_overlay_mode", normalized)
                 .putBoolean("proximity_enabled", normalized == OVERLAY_PROXIMITY)
-                .commit()
+            if (normalized == OVERLAY_OFF) {
+                editor.putBoolean("last_proximity_in_range", false)
+            }
+            editor.commit()
         }
+
+    /**
+     * Remembers whether the vehicle was last parked inside range so wake/cold-boot
+     * keeps the floating overlay visible during the 45s reconnect grace window.
+     * Committed synchronously to survive sudden 12V ACC cuts.
+     */
+    var lastProximityInRange: Boolean
+        get() = prefs.getBoolean("last_proximity_in_range", false)
+        set(value) { prefs.edit().putBoolean("last_proximity_in_range", value).commit() }
 
     /**
      * Proximity trigger sources (car-optimized default: ALL = GPS geofence + BLE + Wi-Fi/SoftAP):

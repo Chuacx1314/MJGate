@@ -27,7 +27,13 @@ import com.mjgate.model.RelayMode
 import com.mjgate.model.TransportLink
 import com.mjgate.model.TransportMode
 import com.mjgate.service.RfScanCoordinator
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import javax.net.SocketFactory
@@ -158,7 +164,8 @@ class TransportRouter(context: Context) {
         args: JSONObject? = null,
         allowSoftAp: Boolean = true,
         allowRemote: Boolean = true,
-        modeOverride: TransportMode? = null
+        modeOverride: TransportMode? = null,
+        onProgress: ((String) -> Unit)? = null
     ): CommandResult = withContext(Dispatchers.IO) {
         RbacGuard.requireAdmin(profile.role, cmd)
 
@@ -433,6 +440,32 @@ class TransportRouter(context: Context) {
 
                 val tried = HashSet<TransportLink>()
 
+                // 0c. Car-mode transitional Wi-Fi reconnect race:
+                // Prepare Wi-Fi/LAN and BLE concurrently; PreSendArbiter strictly ensures at most ONE sends.
+                if (TransitionalRacePolicy.shouldUseTransitionalWifiBleRace(
+                        carMode = carMode,
+                        wifiEnabled = softAp.isWifiEnabled(),
+                        wifiOrEthActive = softAp.isWifiOrEthernetActive(),
+                        hasInternet = softAp.hasInternetCapability(),
+                        hasRemoteConfig = allowRemote && profile.hasRemoteConfig()
+                    )
+                ) {
+                    val raced = runTransitionalWifiBleRace(
+                        profile = profile,
+                        key = key,
+                        plaintext = plaintext,
+                        mutating = mutating,
+                        errors = errors,
+                        onProgress = onProgress
+                    )
+                    if (raced != null) {
+                        cacheFwIfPresent(raced)
+                        return@withContext raced
+                    }
+                    tried.add(TransportLink.BLE)
+                    tried.add(TransportLink.LAN)
+                }
+
                 // 1. Instant dispatch using fresh READY links (latency on phone; LAN>REMOTE>BLE on car)
                 val cachedReady = probeManager.getFreshReadyLinks(profile, allowRemote, carMode = carMode)
                 for (candidate in cachedReady) {
@@ -465,6 +498,186 @@ class TransportRouter(context: Context) {
 
                 throw GateApiException("ERR_UNREACHABLE", errors.joinToString("; ").ifBlank { "无法连接门控设备" })
             }
+        }
+    }
+
+    private suspend fun runTransitionalWifiBleRace(
+        profile: GateDeviceProfile,
+        key: ByteArray,
+        plaintext: ByteArray,
+        mutating: Boolean,
+        errors: MutableList<String>,
+        onProgress: ((String) -> Unit)?
+    ): CommandResult? = coroutineScope {
+        val arbiter = PreSendArbiter()
+        val winnerResult = CompletableDeferred<CommandResult>()
+        val terminalError = CompletableDeferred<Throwable>()
+        var bleJob: Job? = null
+        var wifiJob: Job? = null
+
+        onProgress?.invoke("Wi-Fi 连接中 · 蓝牙并行尝试...")
+
+        wifiJob = launch(Dispatchers.IO) {
+            val wifiReady = softAp.awaitWifiAvailable(TransitionalRacePolicy.TRANSITIONAL_WIFI_WAIT_MS)
+            if (!wifiReady || arbiter.isClaimed()) return@launch
+
+            val candidates = buildList {
+                if (profile.staticIp.isNotBlank()) add(profile.staticIp.trim())
+                mdns.getCachedIp()?.let { if (!contains(it)) add(it) }
+            }
+            var readyHost: String? = null
+            for (host in candidates) {
+                try {
+                    val info = lan.getInfoProbe(host)
+                    if (profile.deviceId.isBlank() || info.deviceId.isBlank() ||
+                        info.deviceId.equals(profile.deviceId, ignoreCase = true)
+                    ) {
+                        readyHost = host
+                        break
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            if (readyHost == null && profile.mdnsHost.isNotBlank()) {
+                val mh = profile.mdnsHost.trim()
+                if (mh !in candidates) {
+                    try {
+                        val info = lan.getInfoProbe(mh)
+                        if (profile.deviceId.isBlank() || info.deviceId.isBlank() ||
+                            info.deviceId.equals(profile.deviceId, ignoreCase = true)
+                        ) {
+                            readyHost = mh
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            val host = readyHost ?: run {
+                val hit = mdns.discoverFirst(profile.deviceId, 1200L)
+                hit?.hostIp
+            } ?: return@launch
+
+            if (!arbiter.claim(TransportLink.LAN)) return@launch
+            bleJob?.cancel()
+            onProgress?.invoke("Wi-Fi 已连，改走局域网...")
+
+            var frameSent = false
+            try {
+                val res = sendHttpCommand(profile, host, key, plaintext, TransportLink.LAN, null) {
+                    frameSent = true
+                }
+                repo.setLastLinkLabel("${res.link.shortCode} · $host")
+                if (!winnerResult.isCompleted) winnerResult.complete(res)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: GateApiException) {
+                if (isTerminalDeviceError(e.code)) {
+                    if (!terminalError.isCompleted) terminalError.complete(e)
+                } else if (mutating && frameSent) {
+                    val ex = GateApiException("ERR_DELIVERY_UNKNOWN", "局域网指令已发出但未收到回执，为防双触发已停止重试")
+                    if (!terminalError.isCompleted) terminalError.complete(ex)
+                } else {
+                    errors.add("LAN($host): ${e.code}")
+                }
+            } catch (e: Exception) {
+                if (mutating && frameSent) {
+                    val ex = GateApiException("ERR_DELIVERY_UNKNOWN", "局域网指令已发出但回执中断，为防双触发已停止重试")
+                    if (!terminalError.isCompleted) terminalError.complete(ex)
+                } else {
+                    errors.add("LAN($host): ${e.message}")
+                }
+            }
+        }
+
+        bleJob = launch(Dispatchers.IO) {
+            if (arbiter.isClaimed()) return@launch
+            if (!ble.isHardwareSupported() || !ble.hasBlePermissions() || !ble.isAdapterEnabled()) {
+                return@launch
+            }
+            // If OS Wi-Fi is actively finishing WPA handshake, give LAN a short head start
+            // before spinning up the slow 6.0.1 BLE GATT connect sequence.
+            if (softAp.isWifiActivelyConnecting()) {
+                delay(TransitionalRacePolicy.WIFI_HANDSHAKE_HEADSTART_MS)
+                if (arbiter.isClaimed()) return@launch
+            }
+            var frameSent = false
+            try {
+                var sentCounter = 0L
+                var sentNonce = ByteArray(12)
+                val ex = ble.exchangeEncryptedDetailed(
+                    targetDeviceId = profile.deviceId,
+                    allowWarmReuse = prefs.carModeEnabled && prefs.carBleWarmReuse,
+                    onBeforeSend = {
+                        if (!arbiter.claim(TransportLink.BLE)) {
+                            throw CancellationException("Preempted by LAN")
+                        }
+                        wifiJob?.cancel()
+                        onProgress?.invoke("蓝牙已就绪，正在发送...")
+                        frameSent = true
+                    }
+                ) { nonce ->
+                    sentNonce = nonce
+                    sentCounter = repo.allocateNextCounter(profile.id)
+                    GateCrypto.sealFrame(key, GateCrypto.DIR_CLIENT_CMD, profile.slotId, sentCounter, nonce, plaintext)
+                }
+                val respStr = GateCrypto.openVerifiedResponse(
+                    key, ex.responseBytes, GateCrypto.DIR_ESP_RESP, profile.slotId, sentCounter, sentNonce
+                )
+                val respJson = JSONObject(respStr)
+                throwIfErr(respJson)
+                repo.setLastLinkLabel("BLE")
+                val res = CommandResult(
+                    json = respJson,
+                    link = TransportLink.BLE,
+                    rssi = ex.rssi,
+                    latencyMs = ex.totalMs,
+                    endpoint = profile.deviceId
+                )
+                if (!winnerResult.isCompleted) winnerResult.complete(res)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: GateApiException) {
+                if (isTerminalDeviceError(e.code)) {
+                    wifiJob?.cancel()
+                    if (!terminalError.isCompleted) terminalError.complete(e)
+                } else if (mutating && frameSent) {
+                    wifiJob?.cancel()
+                    val ex = GateApiException("ERR_DELIVERY_UNKNOWN", "蓝牙指令已发出但未收到回执，为防双触发已停止重试")
+                    if (!terminalError.isCompleted) terminalError.complete(ex)
+                } else {
+                    errors.add("BLE: ${e.code}")
+                    if (!arbiter.isClaimed() && wifiJob?.isActive == true) {
+                        onProgress?.invoke("蓝牙未响应，继续等待 Wi-Fi...")
+                    }
+                }
+            } catch (e: Exception) {
+                if (mutating && frameSent) {
+                    wifiJob?.cancel()
+                    val ex = GateApiException("ERR_DELIVERY_UNKNOWN", "蓝牙指令已发出但回执中断，为防双触发已停止重试")
+                    if (!terminalError.isCompleted) terminalError.complete(ex)
+                } else {
+                    errors.add("BLE: ${e.message}")
+                    if (!arbiter.isClaimed() && wifiJob?.isActive == true) {
+                        onProgress?.invoke("蓝牙未响应，继续等待 Wi-Fi...")
+                    }
+                }
+            }
+        }
+
+        try {
+            while (!winnerResult.isCompleted && !terminalError.isCompleted && (wifiJob.isActive || bleJob.isActive)) {
+                delay(25L)
+            }
+            if (terminalError.isCompleted) {
+                throw terminalError.await()
+            }
+            if (winnerResult.isCompleted) {
+                return@coroutineScope winnerResult.await()
+            }
+            null
+        } finally {
+            wifiJob.cancel()
+            bleJob.cancel()
         }
     }
 
