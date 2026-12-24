@@ -271,11 +271,11 @@ final class PassthroughDockHostView: UIView, UIGestureRecognizerDelegate {
 
     // MARK: - Native UIKit 120Hz Pan Gesture
 
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer === panGesture && isHoldingButton {
-            return false
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === panGesture {
+            return !isHoldingButton
         }
-        return true
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
     @objc private func handlePan(_ gr: UIPanGestureRecognizer) {
