@@ -58,6 +58,7 @@ import com.mjgate.transport.WifiSsidStatusHelper
 import com.mjgate.ui.CameraHandoffMatcher
 import com.mjgate.transport.WifiProximityMatcher
 import com.mjgate.update.AppUpdateParser
+import com.mjgate.util.GateFeedbackPalette
 import java.io.File
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
@@ -1669,5 +1670,33 @@ class ProtocolAndCryptoTest {
             slotId = 0, role = KeyRole.ADMIN, keyB64 = keyB64
         ).toJson().apply { remove("displayName") }
         assertEquals("MJGate", GateDeviceProfile.fromJson(json).displayName)
+    }
+
+    @Test
+    fun v235_gateFeedbackPalette_highContrastAndStyleMapping() {
+        val whiteIdle = GateFeedbackPalette.idleFor(ButtonCircleStyle.WHITE)
+        val darkIdle = GateFeedbackPalette.idleFor(ButtonCircleStyle.DARK)
+        assertEquals(0xFFFFFFFF.toInt(), whiteIdle.bgColor)
+        assertEquals(0xFF131314.toInt(), whiteIdle.iconColor)
+        assertEquals(0xFF282A2C.toInt(), darkIdle.bgColor)
+        assertEquals(0xFFE3E3E3.toInt(), darkIdle.iconColor)
+
+        val whitePulse = GateFeedbackPalette.sendingPulseTargetFor(ButtonCircleStyle.WHITE)
+        val darkPulse = GateFeedbackPalette.sendingPulseTargetFor(ButtonCircleStyle.DARK)
+        assertTrue(whitePulse.bgColor != whiteIdle.bgColor)
+        assertTrue(darkPulse.bgColor != darkIdle.bgColor)
+
+        // Semantic success/error match Calm Monochrome colors.xml tokens
+        assertEquals(0xFF6DD58C.toInt(), GateFeedbackPalette.SUCCESS.bgColor)
+        assertEquals(0xFF131314.toInt(), GateFeedbackPalette.SUCCESS.iconColor)
+        assertEquals(0xFFE56B6F.toInt(), GateFeedbackPalette.ERROR.bgColor)
+        assertEquals(0xFFFFFFFF.toInt(), GateFeedbackPalette.ERROR.iconColor)
+
+        // Readability contrast checks (WCAG AA large/UI icon >= 3.0; dark on mint green is > 9.0)
+        assertTrue(GateFeedbackPalette.contrastRatio(whiteIdle.iconColor, whiteIdle.bgColor) >= 12.0)
+        assertTrue(GateFeedbackPalette.contrastRatio(darkIdle.iconColor, darkIdle.bgColor) >= 9.0)
+        assertTrue(GateFeedbackPalette.contrastRatio(GateFeedbackPalette.SUCCESS.iconColor, GateFeedbackPalette.SUCCESS.bgColor) >= 9.0)
+        assertTrue(GateFeedbackPalette.contrastRatio(GateFeedbackPalette.ERROR.iconColor, GateFeedbackPalette.ERROR.bgColor) >= 3.0)
+        assertTrue(GateFeedbackPalette.contrastRatio(GateFeedbackPalette.COOLDOWN.iconColor, GateFeedbackPalette.COOLDOWN.bgColor) >= 3.0)
     }
 }

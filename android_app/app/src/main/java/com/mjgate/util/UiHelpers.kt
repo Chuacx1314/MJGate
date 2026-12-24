@@ -374,6 +374,38 @@ object UiHelpers {
             .start()
     }
 
+    /**
+     * Smoothly crossfades footer status text without causing layout height changes.
+     */
+    fun crossfadeText(tv: TextView, text: String, colorRes: Int? = null) {
+        val targetColor = colorRes?.let { ContextCompat.getColor(tv.context, it) }
+        val sameText = tv.text.toString() == text
+        val sameColor = targetColor == null || tv.currentTextColor == targetColor
+        if (sameText && sameColor && tv.alpha >= 0.99f) return
+
+        tv.animate().cancel()
+        if (tv.text.isNullOrEmpty() && text.isNotEmpty()) {
+            tv.alpha = 0f
+            tv.text = text
+            if (targetColor != null) tv.setTextColor(targetColor)
+            tv.animate().alpha(1f).setDuration(140L).start()
+            return
+        }
+        tv.animate()
+            .alpha(0f)
+            .setDuration(70L)
+            .withEndAction {
+                tv.text = text
+                if (targetColor != null) tv.setTextColor(targetColor)
+                if (text.isEmpty()) {
+                    tv.alpha = 1f
+                } else {
+                    tv.animate().alpha(1f).setDuration(140L).start()
+                }
+            }
+            .start()
+    }
+
     fun styleSwipeRefresh(srl: SwipeRefreshLayout, onRefresh: () -> Unit) {
         srl.setProgressBackgroundColorSchemeColor(ContextCompat.getColor(srl.context, R.color.mj_tonal))
         srl.setColorSchemeColors(

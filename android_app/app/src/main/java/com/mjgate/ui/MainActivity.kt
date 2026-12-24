@@ -35,6 +35,7 @@ import com.mjgate.model.TransportLink
 import com.mjgate.model.TransportMode
 import com.mjgate.service.ProximityService
 import com.mjgate.util.FeedbackKind
+import com.mjgate.util.GateButtonFeedback
 import com.mjgate.util.PermissionHelper
 import com.mjgate.util.UiHelpers
 import kotlinx.coroutines.CancellationException
@@ -64,6 +65,7 @@ class MainActivity : AppCompatActivity() {
     private var countdownJob2: Job? = null
     private var feedbackJob1: Job? = null
     private var feedbackJob2: Job? = null
+    private var footerRestoreJob: Job? = null
     private var lockedOutUntilMs: Long = 0L
     private var lastStatus: DeviceStatus? = null
     private val inFlightChannels = HashSet<Int>()
@@ -185,8 +187,15 @@ class MainActivity : AppCompatActivity() {
         holdJob = null
         feedbackJob1?.cancel()
         feedbackJob2?.cancel()
+        cooldownJob1?.cancel()
+        cooldownJob2?.cancel()
+        footerRestoreJob?.cancel()
         countdownJob1?.cancel()
         countdownJob2?.cancel()
+        activeProfile?.let { dev ->
+            channelButtonViews(1).forEach { (btn, icon) -> GateButtonFeedback.restore(btn, icon, dev.ch1Style, animated = false) }
+            channelButtonViews(2).forEach { (btn, icon) -> GateButtonFeedback.restore(btn, icon, dev.ch2Style, animated = false) }
+        }
         camSnapJob?.cancel()
         camSnapJob = null
         setSnapshotRefreshing(false)
@@ -197,6 +206,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        footerRestoreJob?.cancel()
+        GateButtonFeedback.cancelAll(binding.btnCh1, binding.btnCh2, binding.btnCompactCh1, binding.btnCompactCh2)
         setSnapshotRefreshing(false)
         if (!isHandingOffCamera) {
             stopCameraStream(freezeLastFrame = false)
@@ -727,13 +738,10 @@ class MainActivity : AppCompatActivity() {
         setChannelStatusText(2, null)
 
         val lastEv = app.repo.getLastEventText()
-        if (lastEv.isNotBlank()) {
-            binding.tvFooterWhisper.text = lastEv
-            binding.tvFooterWhisper.visibility = View.VISIBLE
-        } else {
-            binding.tvFooterWhisper.text = ""
-            binding.tvFooterWhisper.visibility = View.GONE
-        }
+        binding.tvFooterWhisper.visibility = View.VISIBLE
+        binding.tvFooterWhisper.alpha = 1f
+        binding.tvFooterWhisper.setTextColor(ContextCompat.getColor(this, R.color.mj_text_muted))
+        binding.tvFooterWhisper.text = lastEv
 
         val statusSuffix = if (dev.role == KeyRole.USER) " · 普通用户" else ""
         val mode = app.prefs.transportMode
@@ -953,14 +961,38 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun cancelCooldown(ch: Int) {
+        if (ch == 1) {
+            cooldownJob1?.cancel()
+            cooldownJob1 = null
+        } else {
+            cooldownJob2?.cancel()
+            cooldownJob2 = null
+        }
+    }
+
+    private fun scheduleFooterRestore(delayMs: Long) {
+        footerRestoreJob?.cancel()
+        footerRestoreJob = lifecycleScope.launch {
+            delay(delayMs)
+            UiHelpers.crossfadeText(binding.tvFooterWhisper, app.repo.getLastEventText(), R.color.mj_text_muted)
+        }
+    }
+
     private fun triggerChannel(dev: GateDeviceProfile, ch: Int) {
         if (!inFlightChannels.add(ch)) return
         statusJob?.cancel()
         statusJob = null
         cancelFeedback(ch)
+        cancelCooldown(ch)
+        footerRestoreJob?.cancel()
         val anchor = if (isCameraModeActive(dev)) channelCardViews(ch)[1] else channelCardViews(ch)[0]
         val label = if (ch == 1) dev.ch1Label else dev.ch2Label
-        setChannelStatusText(ch, "发送中...", R.color.mj_text_secondary)
+        val style = if (ch == 1) dev.ch1Style else dev.ch2Style
+        val buttons = channelButtonViews(ch)
+
+        buttons.forEach { (btn, icon) -> GateButtonFeedback.showSending(btn, icon, style) }
+        UiHelpers.crossfadeText(binding.tvFooterWhisper, "$label · 发送中...", R.color.mj_text_secondary)
 
         lifecycleScope.launch {
             try {
@@ -982,15 +1014,19 @@ class MainActivity : AppCompatActivity() {
 
                 val summary = "最近：${dev.keyLabel} · $label · ${res.link.shortCode} · ${res.latencyMs}ms"
                 app.repo.setLastEventText(summary)
-                binding.tvFooterWhisper.text = summary
-                binding.tvFooterWhisper.visibility = View.VISIBLE
+                buttons.forEach { (btn, icon) -> GateButtonFeedback.showSuccess(btn, icon, style) }
+                UiHelpers.crossfadeText(
+                    binding.tvFooterWhisper,
+                    "✓ $label · ${res.link.shortCode} ${res.latencyMs}ms",
+                    R.color.mj_dot_online
+                )
+                scheduleFooterRestore(1500L)
 
                 val mode = if (ch == 1) dev.ch1Mode else dev.ch2Mode
                 val cooldownMs = (if (ch == 1) dev.ch1CooldownMs else dev.ch2CooldownMs).toLong()
                 val countdownMs = (if (ch == 1) dev.ch1CountdownSec else dev.ch2CountdownSec) * 1000L
                 val on = res.json.optBoolean("on", true)
 
-                setChannelStatusText(ch, "✓ 已触发 · ${res.link.shortCode} ${res.latencyMs}ms", R.color.mj_dot_online)
                 val restoreJob = lifecycleScope.launch {
                     delay(1500L)
                     if (activeProfile?.id != dev.id) return@launch
@@ -1008,24 +1044,30 @@ class MainActivity : AppCompatActivity() {
                 UiHelpers.hapticReject(anchor)
                 when (e.code) {
                     "ERR_LOCKED_OUT" -> {
+                        buttons.forEach { (btn, icon) -> GateButtonFeedback.showError(btn, icon, style) }
                         showLockout(e.retryMs.coerceAtLeast(10_000L))
-                        UiHelpers.showFeedback(this@MainActivity, e.detail, FeedbackKind.WARN)
+                        UiHelpers.crossfadeText(binding.tvFooterWhisper, e.detail, R.color.mj_warn_amber)
+                        scheduleFooterRestore(3000L)
                     }
                     "ERR_COOLDOWN" -> {
                         val cd = (if (ch == 1) dev.ch1CooldownMs else dev.ch2CooldownMs).coerceAtLeast(300).toLong()
+                        UiHelpers.crossfadeText(binding.tvFooterWhisper, "$label · 冷却中", R.color.mj_warn_amber)
+                        scheduleFooterRestore(cd.coerceAtLeast(1200L))
                         startCooldownHint(ch, cd)
                     }
                     else -> {
-                        setChannelStatusText(ch, "触发失败 · 点击重试", R.color.mj_danger_coral)
-                        UiHelpers.showFeedback(this@MainActivity, "触发失败：${e.detail}", FeedbackKind.ERROR)
+                        buttons.forEach { (btn, icon) -> GateButtonFeedback.showError(btn, icon, style) }
+                        UiHelpers.crossfadeText(binding.tvFooterWhisper, "触发失败：${e.detail}", R.color.mj_danger_coral)
+                        scheduleFooterRestore(3000L)
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 UiHelpers.hapticReject(anchor)
-                setChannelStatusText(ch, "连接失败，请检查蓝牙或网络", R.color.mj_danger_coral)
-                UiHelpers.showFeedback(this@MainActivity, "连接失败，请检查蓝牙或网络", FeedbackKind.ERROR)
+                buttons.forEach { (btn, icon) -> GateButtonFeedback.showError(btn, icon, style) }
+                UiHelpers.crossfadeText(binding.tvFooterWhisper, "连接失败，请检查蓝牙或网络", R.color.mj_danger_coral)
+                scheduleFooterRestore(3000L)
             } finally {
                 inFlightChannels.remove(ch)
             }
@@ -1034,7 +1076,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun startHold(dev: GateDeviceProfile, ch: Int) {
         holdJob?.cancel()
-        setChannelStatusText(ch, "长按吸合中...")
+        cancelFeedback(ch)
+        cancelCooldown(ch)
+        footerRestoreJob?.cancel()
+        val label = if (ch == 1) dev.ch1Label else dev.ch2Label
+        val style = if (ch == 1) dev.ch1Style else dev.ch2Style
+        val buttons = channelButtonViews(ch)
+        buttons.forEach { (btn, icon) -> GateButtonFeedback.showSending(btn, icon, style) }
+        setChannelStatusText(ch, "长按吸合中", R.color.mj_text_secondary)
+        UiHelpers.crossfadeText(binding.tvFooterWhisper, "$label · 长按吸合中...", R.color.mj_text_secondary)
         holdJob = lifecycleScope.launch {
             try {
                 app.router.executeCommand(dev, "relay_hold_start", JSONObject().put("ch", ch), allowSoftAp = false)
@@ -1045,7 +1095,10 @@ class MainActivity : AppCompatActivity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                setChannelStatusText(ch, "按住吸合已中断")
+                buttons.forEach { (btn, icon) -> GateButtonFeedback.showError(btn, icon, style) }
+                setChannelStatusText(ch, null)
+                UiHelpers.crossfadeText(binding.tvFooterWhisper, "$label · 按住吸合已中断", R.color.mj_danger_coral)
+                scheduleFooterRestore(2500L)
             }
         }
     }
@@ -1053,7 +1106,12 @@ class MainActivity : AppCompatActivity() {
     private fun stopHold(dev: GateDeviceProfile, ch: Int) {
         holdJob?.cancel()
         holdJob = null
+        val label = if (ch == 1) dev.ch1Label else dev.ch2Label
+        val style = if (ch == 1) dev.ch1Style else dev.ch2Style
+        channelButtonViews(ch).forEach { (btn, icon) -> GateButtonFeedback.restore(btn, icon, style) }
         setChannelStatusText(ch, null)
+        UiHelpers.crossfadeText(binding.tvFooterWhisper, "$label · 已释放", R.color.mj_text_secondary)
+        scheduleFooterRestore(1500L)
         lifecycleScope.launch {
             try {
                 app.router.executeCommand(dev, "relay_hold_stop", JSONObject().put("ch", ch), allowSoftAp = false)
@@ -1066,10 +1124,10 @@ class MainActivity : AppCompatActivity() {
         val dev = activeProfile ?: return
         val buttons = channelButtonViews(ch)
         val style = if (ch == 1) dev.ch1Style else dev.ch2Style
+        cancelCooldown(ch)
         val job = lifecycleScope.launch {
             buttons.forEach { (btn, icon) ->
-                btn.setBackgroundResource(R.drawable.bg_circle_tonal)
-                icon.imageTintList = ColorStateList.valueOf(ContextCompat.getColor(this@MainActivity, R.color.mj_text_secondary))
+                GateButtonFeedback.showCooldown(btn, icon)
             }
             var rem = totalMs
             while (rem > 0L) {
@@ -1079,14 +1137,12 @@ class MainActivity : AppCompatActivity() {
             }
             setChannelStatusText(ch, null)
             buttons.forEach { (btn, icon) ->
-                UiHelpers.applyChannelCircleStyle(btn, icon, style)
+                GateButtonFeedback.restore(btn, icon, style)
             }
         }
         if (ch == 1) {
-            cooldownJob1?.cancel()
             cooldownJob1 = job
         } else {
-            cooldownJob2?.cancel()
             cooldownJob2 = job
         }
     }
@@ -1126,6 +1182,14 @@ class MainActivity : AppCompatActivity() {
                 if (which == devices.size) {
                     startActivity(Intent(this, OnboardingActivity::class.java))
                 } else {
+                    feedbackJob1?.cancel()
+                    feedbackJob2?.cancel()
+                    cooldownJob1?.cancel()
+                    cooldownJob2?.cancel()
+                    footerRestoreJob?.cancel()
+                    countdownJob1?.cancel()
+                    countdownJob2?.cancel()
+                    GateButtonFeedback.cancelAll(binding.btnCh1, binding.btnCh2, binding.btnCompactCh1, binding.btnCompactCh2)
                     stopCameraStream(freezeLastFrame = false)
                     binding.camPreviewView.resetZoom()
                     binding.swipeMain.isEnabled = true

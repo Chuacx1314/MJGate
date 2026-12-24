@@ -31,6 +31,7 @@ import com.mjgate.databinding.ActivityCameraFullscreenBinding
 import com.mjgate.model.GateDeviceProfile
 import com.mjgate.model.GateIconCatalog
 import com.mjgate.model.RelayMode
+import com.mjgate.util.GateButtonFeedback
 import com.mjgate.util.UiHelpers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -663,8 +664,15 @@ class CameraFullscreenActivity : AppCompatActivity() {
         }
     }
 
+    private fun floatCirclePair(ch: Int) =
+        if (ch == 1) binding.bgFloatCh1 to binding.ivFloatCh1Icon
+        else binding.bgFloatCh2 to binding.ivFloatCh2Icon
+
     private fun startHold(dev: GateDeviceProfile, ch: Int) {
         holdJob?.cancel()
+        val style = if (ch == 1) dev.ch1Style else dev.ch2Style
+        val (circle, icon) = floatCirclePair(ch)
+        GateButtonFeedback.showSending(circle, icon, style)
         showTriggerToast("按住吸合中...", R.color.mj_text_primary)
         holdJob = lifecycleScope.launch {
             try {
@@ -676,6 +684,7 @@ class CameraFullscreenActivity : AppCompatActivity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
+                GateButtonFeedback.showError(circle, icon, style)
                 showTriggerToast("按住吸合已中断", R.color.mj_danger_coral)
             }
         }
@@ -684,6 +693,9 @@ class CameraFullscreenActivity : AppCompatActivity() {
     private fun stopHold(dev: GateDeviceProfile, ch: Int) {
         holdJob?.cancel()
         holdJob = null
+        val style = if (ch == 1) dev.ch1Style else dev.ch2Style
+        val (circle, icon) = floatCirclePair(ch)
+        GateButtonFeedback.restore(circle, icon, style)
         showTriggerToast("已释放", R.color.mj_text_secondary)
         lifecycleScope.launch {
             try {
@@ -696,6 +708,9 @@ class CameraFullscreenActivity : AppCompatActivity() {
     private fun triggerGate(dev: GateDeviceProfile, ch: Int, anchor: View) {
         if (!inFlightChannels.add(ch)) return
         val label = if (ch == 1) dev.ch1Label else dev.ch2Label
+        val style = if (ch == 1) dev.ch1Style else dev.ch2Style
+        val (circle, icon) = floatCirclePair(ch)
+        GateButtonFeedback.showSending(circle, icon, style)
         showTriggerToast("正在触发 $label...", R.color.mj_text_primary)
         lifecycleScope.launch {
             try {
@@ -707,12 +722,14 @@ class CameraFullscreenActivity : AppCompatActivity() {
                     allowRemote = true
                 )
                 UiHelpers.hapticConfirm(anchor)
+                GateButtonFeedback.showSuccess(circle, icon, style)
                 app.repo.setLastEventText("最近：${dev.keyLabel} · $label · ${res.link.shortCode} · ${res.latencyMs}ms")
                 showTriggerToast("✓ ${label}已触发 · ${res.link.shortCode} ${res.latencyMs}ms", R.color.mj_dot_online)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 UiHelpers.hapticReject(anchor)
+                GateButtonFeedback.showError(circle, icon, style)
                 showTriggerToast("触发失败：${e.message ?: "请检查连接"}", R.color.mj_danger_coral)
             } finally {
                 inFlightChannels.remove(ch)
@@ -766,6 +783,7 @@ class CameraFullscreenActivity : AppCompatActivity() {
     override fun onDestroy() {
         floatToggleAnimator?.cancel()
         floatToggleAnimator = null
+        GateButtonFeedback.cancelAll(binding.bgFloatCh1, binding.bgFloatCh2)
         if (!isHandingOffBack) {
             stopStream(freezeFrame = false)
         }

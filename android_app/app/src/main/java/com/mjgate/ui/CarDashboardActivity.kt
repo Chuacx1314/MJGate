@@ -20,6 +20,7 @@ import com.mjgate.model.TransportLink
 import com.mjgate.model.TransportMode
 import com.mjgate.service.ProximityService
 import com.mjgate.util.FeedbackKind
+import com.mjgate.util.GateButtonFeedback
 import com.mjgate.util.UiHelpers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -129,13 +130,23 @@ class CarDashboardActivity : AppCompatActivity() {
         super.onPause()
         app.router.softAp.removeSessionListener(softApListener)
         holdJob?.cancel()
+        feedbackResetJob?.cancel()
+        app.repo.getActiveDevice()?.let { dev ->
+            GateButtonFeedback.restore(binding.bgCarCh1Circle, binding.ivCarCh1Icon, dev.ch1Style, animated = false)
+            GateButtonFeedback.restore(binding.bgCarCh2Circle, binding.ivCarCh2Icon, dev.ch2Style, animated = false)
+        }
     }
 
     override fun onDestroy() {
         holdJob?.cancel()
         feedbackResetJob?.cancel()
+        GateButtonFeedback.cancelAll(binding.bgCarCh1Circle, binding.bgCarCh2Circle)
         super.onDestroy()
     }
+
+    private fun channelCirclePair(ch: Int) =
+        if (ch == 1) binding.bgCarCh1Circle to binding.ivCarCh1Icon
+        else binding.bgCarCh2Circle to binding.ivCarCh2Icon
 
     private fun updateDisconnectApButton() {
         binding.btnCarDisconnectAp.visibility = if (app.router.softAp.isActive()) View.VISIBLE else View.GONE
@@ -178,6 +189,9 @@ class CarDashboardActivity : AppCompatActivity() {
         panel.setOnTouchListener(null)
         panel.setOnClickListener(null)
         val mode = if (ch == 1) dev.ch1Mode else dev.ch2Mode
+        val label = if (ch == 1) dev.ch1Label else dev.ch2Label
+        val style = if (ch == 1) dev.ch1Style else dev.ch2Style
+        val (circle, icon) = channelCirclePair(ch)
         val subTv = if (ch == 1) binding.tvCarCh1Sub else binding.tvCarCh2Sub
         panel.setOnTouchListener { v, ev ->
             when (ev.actionMasked) {
@@ -187,10 +201,11 @@ class CarDashboardActivity : AppCompatActivity() {
                     if (mode == RelayMode.MOMENTARY_HOLD) {
                         v.isPressed = true
                         holdJob?.cancel()
-                        subTv.text = "长按吸合中..."
+                        feedbackResetJob?.cancel()
+                        GateButtonFeedback.showSending(circle, icon, style)
+                        subTv.text = "长按吸合中"
                         subTv.visibility = View.VISIBLE
-                        binding.tvCarFeedback.text = "正在长按吸合..."
-                        binding.tvCarFeedback.setTextColor(ContextCompat.getColor(this, R.color.mj_text_secondary))
+                        UiHelpers.crossfadeText(binding.tvCarFeedback, "$label · 长按吸合中...", R.color.mj_text_secondary)
                         holdJob = lifecycleScope.launch {
                             try {
                                 app.router.executeCommand(dev, "relay_hold_start", JSONObject().put("ch", ch), allowSoftAp = false)
@@ -201,6 +216,10 @@ class CarDashboardActivity : AppCompatActivity() {
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (_: Exception) {
+                                GateButtonFeedback.showError(circle, icon, style)
+                                subTv.visibility = View.GONE
+                                UiHelpers.crossfadeText(binding.tvCarFeedback, "$label · 按住吸合已中断", R.color.mj_danger_coral)
+                                scheduleCarFeedbackClear(2500L)
                             }
                         }
                         true
@@ -213,6 +232,7 @@ class CarDashboardActivity : AppCompatActivity() {
                     if (mode == RelayMode.MOMENTARY_HOLD) {
                         v.isPressed = false
                         holdJob?.cancel()
+                        GateButtonFeedback.restore(circle, icon, style)
                         subTv.visibility = View.GONE
                         lifecycleScope.launch {
                             try {
@@ -222,7 +242,8 @@ class CarDashboardActivity : AppCompatActivity() {
                             } catch (_: Exception) {
                             }
                         }
-                        binding.tvCarFeedback.text = "已释放"
+                        UiHelpers.crossfadeText(binding.tvCarFeedback, "$label · 已释放", R.color.mj_text_secondary)
+                        scheduleCarFeedbackClear(1500L)
                         true
                     } else {
                         false
@@ -236,12 +257,22 @@ class CarDashboardActivity : AppCompatActivity() {
         }
     }
 
+    private fun scheduleCarFeedbackClear(delayMs: Long) {
+        feedbackResetJob?.cancel()
+        feedbackResetJob = lifecycleScope.launch {
+            delay(delayMs)
+            UiHelpers.crossfadeText(binding.tvCarFeedback, "", R.color.mj_text_secondary)
+        }
+    }
+
     private fun trigger(dev: GateDeviceProfile, ch: Int, panel: View) {
         if (!inFlightChannels.add(ch)) return
         feedbackResetJob?.cancel()
         val label = if (ch == 1) dev.ch1Label else dev.ch2Label
-        binding.tvCarFeedback.text = "正在触发$label..."
-        binding.tvCarFeedback.setTextColor(ContextCompat.getColor(this, R.color.mj_text_secondary))
+        val style = if (ch == 1) dev.ch1Style else dev.ch2Style
+        val (circle, icon) = channelCirclePair(ch)
+        GateButtonFeedback.showSending(circle, icon, style)
+        UiHelpers.crossfadeText(binding.tvCarFeedback, "$label · 发送中...", R.color.mj_text_secondary)
         lifecycleScope.launch {
             try {
                 val res = app.router.executeCommand(
@@ -267,20 +298,21 @@ class CarDashboardActivity : AppCompatActivity() {
                         }
                     )
                 )
-                binding.tvCarFeedback.text = "✓ ${label}已触发 · ${res.link.shortCode} ${res.latencyMs}ms"
-                binding.tvCarFeedback.setTextColor(ContextCompat.getColor(this@CarDashboardActivity, R.color.mj_dot_online))
-                feedbackResetJob = lifecycleScope.launch {
-                    delay(1500L)
-                    binding.tvCarFeedback.setTextColor(ContextCompat.getColor(this@CarDashboardActivity, R.color.mj_text_secondary))
-                }
+                GateButtonFeedback.showSuccess(circle, icon, style)
+                UiHelpers.crossfadeText(
+                    binding.tvCarFeedback,
+                    "✓ $label · ${res.link.shortCode} ${res.latencyMs}ms",
+                    R.color.mj_dot_online
+                )
+                scheduleCarFeedbackClear(1500L)
                 app.repo.setLastEventText("最近：${dev.keyLabel} · $label · ${res.link.shortCode} · ${res.latencyMs}ms")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 UiHelpers.hapticReject(panel)
-                binding.tvCarFeedback.text = "触发失败：${e.message}"
-                binding.tvCarFeedback.setTextColor(ContextCompat.getColor(this@CarDashboardActivity, R.color.mj_danger_coral))
-                UiHelpers.showFeedback(this@CarDashboardActivity, "触发失败：${e.message}", FeedbackKind.ERROR)
+                GateButtonFeedback.showError(circle, icon, style)
+                UiHelpers.crossfadeText(binding.tvCarFeedback, "触发失败：${e.message ?: "未连接"}", R.color.mj_danger_coral)
+                scheduleCarFeedbackClear(3000L)
             } finally {
                 inFlightChannels.remove(ch)
             }

@@ -31,6 +31,7 @@ import com.mjgate.data.AppPreferences
 import com.mjgate.model.ButtonCircleStyle
 import com.mjgate.model.GateDeviceProfile
 import com.mjgate.model.GateIconCatalog
+import com.mjgate.util.GateButtonFeedback
 import com.mjgate.util.UiHelpers
 import kotlin.math.hypot
 
@@ -149,12 +150,16 @@ class FloatingGateOverlayController(
 
         val clickCh1 = View.OnClickListener {
             UiHelpers.hapticTap(it)
+            val style = activeProfile?.ch1Style ?: ButtonCircleStyle.WHITE
+            channelTargets(view, 1).forEach { (bg, iv) -> GateButtonFeedback.showSending(bg, iv, style) }
             showProgressStatus("正在触发...")
             scheduleAutoCollapseIfEnabled(IDLE_COLLAPSE_MS)
             onTriggerChannel(1)
         }
         val clickCh2 = View.OnClickListener {
             UiHelpers.hapticTap(it)
+            val style = activeProfile?.ch2Style ?: ButtonCircleStyle.WHITE
+            channelTargets(view, 2).forEach { (bg, iv) -> GateButtonFeedback.showSending(bg, iv, style) }
             showProgressStatus("正在触发...")
             scheduleAutoCollapseIfEnabled(IDLE_COLLAPSE_MS)
             onTriggerChannel(2)
@@ -232,8 +237,27 @@ class FloatingGateOverlayController(
         }
     }
 
-    fun showTriggerResult(ok: Boolean, msg: String) {
-        if (rootView == null) return
+    private fun channelTargets(root: View, ch: Int): List<Pair<FrameLayout, ImageView>> =
+        if (ch == 1) {
+            listOf(
+                root.findViewById<FrameLayout>(R.id.bgSysFloatCh1) to root.findViewById(R.id.ivSysFloatCh1Icon),
+                root.findViewById<FrameLayout>(R.id.bgIslandCh1) to root.findViewById(R.id.ivIslandCh1Icon)
+            )
+        } else {
+            listOf(
+                root.findViewById<FrameLayout>(R.id.bgSysFloatCh2) to root.findViewById(R.id.ivSysFloatCh2Icon),
+                root.findViewById<FrameLayout>(R.id.bgIslandCh2) to root.findViewById(R.id.ivIslandCh2Icon)
+            )
+        }
+
+    fun showTriggerResult(ch: Int, ok: Boolean, msg: String) {
+        val v = rootView ?: return
+        val style = if (ch == 1) activeProfile?.ch1Style ?: ButtonCircleStyle.WHITE
+        else activeProfile?.ch2Style ?: ButtonCircleStyle.WHITE
+        channelTargets(v, ch).forEach { (bg, iv) ->
+            if (ok) GateButtonFeedback.showSuccess(bg, iv, style)
+            else GateButtonFeedback.showError(bg, iv, style)
+        }
         val colorRes = if (ok) R.color.mj_dot_online else R.color.mj_danger_coral
         showStatus(msg, colorRes)
         if (expanded) {
@@ -271,6 +295,12 @@ class FloatingGateOverlayController(
     }
 
     private fun removeViewNow(v: View) {
+        GateButtonFeedback.cancelAll(
+            v.findViewById(R.id.bgSysFloatCh1),
+            v.findViewById(R.id.bgSysFloatCh2),
+            v.findViewById(R.id.bgIslandCh1),
+            v.findViewById(R.id.bgIslandCh2)
+        )
         if (rootView === v) {
             rootView = null
             params = null
@@ -494,24 +524,26 @@ class FloatingGateOverlayController(
         v.findViewById<TextView>(R.id.tvSysFloatCh2).text = ch2Label
         val capBg1 = v.findViewById<FrameLayout>(R.id.bgSysFloatCh1)
         val capIv1 = v.findViewById<ImageView>(R.id.ivSysFloatCh1Icon)
+        val capBg2 = v.findViewById<FrameLayout>(R.id.bgSysFloatCh2)
+        val capIv2 = v.findViewById<ImageView>(R.id.ivSysFloatCh2Icon)
+        val islBg1 = v.findViewById<FrameLayout>(R.id.bgIslandCh1)
+        val islIv1 = v.findViewById<ImageView>(R.id.ivIslandCh1Icon)
+        val islBg2 = v.findViewById<FrameLayout>(R.id.bgIslandCh2)
+        val islIv2 = v.findViewById<ImageView>(R.id.ivIslandCh2Icon)
+        GateButtonFeedback.cancelAll(capBg1, capBg2, islBg1, islBg2)
+
         capIv1.setImageResource(ch1Icon)
         applyCircleStyle(capBg1, capIv1, ch1Style)
 
-        val capBg2 = v.findViewById<FrameLayout>(R.id.bgSysFloatCh2)
-        val capIv2 = v.findViewById<ImageView>(R.id.ivSysFloatCh2Icon)
         capIv2.setImageResource(ch2Icon)
         applyCircleStyle(capBg2, capIv2, ch2Style)
 
         // Top-center Dynamic Island
         v.findViewById<TextView>(R.id.tvIslandCh1).text = ch1Label
         v.findViewById<TextView>(R.id.tvIslandCh2).text = ch2Label
-        val islBg1 = v.findViewById<FrameLayout>(R.id.bgIslandCh1)
-        val islIv1 = v.findViewById<ImageView>(R.id.ivIslandCh1Icon)
         islIv1.setImageResource(ch1Icon)
         applyCircleStyle(islBg1, islIv1, ch1Style)
 
-        val islBg2 = v.findViewById<FrameLayout>(R.id.bgIslandCh2)
-        val islIv2 = v.findViewById<ImageView>(R.id.ivIslandCh2Icon)
         islIv2.setImageResource(ch2Icon)
         applyCircleStyle(islBg2, islIv2, ch2Style)
     }

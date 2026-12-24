@@ -675,7 +675,7 @@ class ProximityService : Service() {
 
     private fun triggerFromFloating(ch: Int) {
         val dev = app.repo.getActiveDevice() ?: run {
-            mainHandler.post { overlay.showTriggerResult(false, "未绑定设备") }
+            mainHandler.post { overlay.showTriggerResult(ch, false, "未绑定设备") }
             return
         }
         scope.launch {
@@ -691,13 +691,13 @@ class ProximityService : Service() {
                 val label = if (ch == 1) dev.ch1Label else dev.ch2Label
                 app.repo.setLastEventText("最近：悬浮球 · $label · ${res.link.shortCode} · ${res.latencyMs}ms")
                 mainHandler.post {
-                    overlay.showTriggerResult(true, "✓ $label · ${res.link.shortCode} ${res.latencyMs}ms")
+                    overlay.showTriggerResult(ch, true, "✓ $label · ${res.link.shortCode} ${res.latencyMs}ms")
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 mainHandler.post {
-                    overlay.showTriggerResult(false, "失败：${e.message?.take(18) ?: "未连接"}")
+                    overlay.showTriggerResult(ch, false, "失败：${e.message?.take(18) ?: "未连接"}")
                 }
             }
         }
