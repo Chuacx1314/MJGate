@@ -6,8 +6,10 @@ enum SettingsDestination: String, Hashable, Identifiable {
     case relayConfig
     case keyManagement
     case networkConfig
+    case cameraConfig
     case auditSecurity
     case otaCenter
+    case geofence
     case backup
     case diagnostics
     case shortcuts
@@ -133,6 +135,7 @@ struct SettingsRootView: View {
                     navRow(.relayConfig, title: "继电器与外观", systemImage: "slider.horizontal.3")
                     navRow(.keyManagement, title: "钥匙管理（16 槽位）", systemImage: "key.fill")
                     navRow(.networkConfig, title: "网络与远程通道", systemImage: "network")
+                    navRow(.cameraConfig, title: "摄像头配置（go2rtc）", systemImage: "video.fill")
                     navRow(.auditSecurity, title: "记录与安全", systemImage: "shield.lefthalf.filled")
                     navRow(.otaCenter, title: "OTA 升级中心", systemImage: "arrow.up.circle")
                 }
@@ -157,6 +160,7 @@ struct SettingsRootView: View {
                     Label("添加 / 导入 / 近场传钥匙", systemImage: "plus.circle")
                 }
 
+                navRow(.geofence, title: "GPS 地理围栏", systemImage: "map")
                 navRow(.diagnostics, title: "硬件诊断", systemImage: "waveform.path.ecg")
                 navRow(.backup, title: "加密备份与恢复（.mjgbak）", systemImage: "lock.doc")
                 navRow(.shortcuts, title: "捷径与 URL 触发", systemImage: "command")
@@ -214,10 +218,14 @@ struct SettingsRootView: View {
             if isAdmin { KeyManagementView().environment(appModel) } else { adminLockedPlaceholder }
         case .networkConfig:
             if isAdmin { NetworkConfigView().environment(appModel) } else { adminLockedPlaceholder }
+        case .cameraConfig:
+            if isAdmin { CameraConfigView().environment(appModel) } else { adminLockedPlaceholder }
         case .auditSecurity:
             if isAdmin { AuditSecurityView().environment(appModel) } else { adminLockedPlaceholder }
         case .otaCenter:
             if isAdmin { OtaCenterView().environment(appModel) } else { adminLockedPlaceholder }
+        case .geofence:
+            GateMapPickerView().environment(appModel)
         case .diagnostics:
             DiagnosticsView().environment(appModel)
         case .backup:
@@ -291,6 +299,15 @@ private struct ShortcutsConfigView: View {
 
     var body: some View {
         Form {
+            Section {
+                Text("已内置原生 App Intents：打开系统「快捷指令」App 搜索「MJGate」，即可直接添加「触发通道 1 / 通道 2」，并绑定到操作按钮、轻点背面、NFC 贴纸或 CarPlay 自动化。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } header: {
+                Text("系统快捷指令（推荐）")
+            }
+
             Section {
                 if token.isEmpty {
                     Text("当前未生成 Token，外部 mjgate:// 触发处于 Fail-Closed 拒绝状态。")

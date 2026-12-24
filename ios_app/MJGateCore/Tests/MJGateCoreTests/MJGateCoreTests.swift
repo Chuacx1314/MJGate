@@ -430,4 +430,58 @@ final class MJGateCoreTests: XCTestCase {
         XCTAssertTrue(AppUpdateParser.isNewerThan(picked, currentVersion: "1.0.0"))
         XCTAssertFalse(AppUpdateParser.isNewerThan(picked, currentVersion: "1.2.0"))
     }
+
+    // MARK: - M3 Camera Models, Safe Streams Parser & ZoomMath
+
+    func testM3CameraModelsAndSafety() throws {
+        XCTAssertEqual(Go2RtcUrlBuilder.cleanBaseUrl("192.168.0.250:1984/", defaultScheme: "http"), "http://192.168.0.250:1984")
+        XCTAssertEqual(Go2RtcUrlBuilder.cleanBaseUrl("cam.example.com/", defaultScheme: "https"), "https://cam.example.com")
+        XCTAssertEqual(Go2RtcUrlBuilder.buildFrameUrl(baseUrl: "http://192.168.0.250:1984/", streamName: "cw500 sub"), "http://192.168.0.250:1984/api/frame.jpeg?src=cw500%20sub")
+        XCTAssertEqual(Go2RtcUrlBuilder.buildMp4StreamUrl(baseUrl: "https://cam.example.com", streamName: "a&b"), "https://cam.example.com/api/stream.mp4?src=a%26b")
+
+        let profReuse = GateDeviceProfile(
+            id: "D_0", deviceId: "844693E6F7E0", slotId: 0, role: .admin,
+            keyB64: Base64Codec.encode(Data(repeating: 2, count: 16)),
+            remoteUrl: "https://gate.example.com",
+            remoteHeaderName: "X-Gate-Key",
+            remoteHeaderValue: "gate-tok",
+            cfAccessClientId: "cf-id",
+            cfAccessClientSecret: "cf-sec",
+            camReuseGateAuth: true,
+            camBasicUser: "camuser",
+            camBasicPass: "campass"
+        )
+        let remHdrs = Go2RtcUrlBuilder.buildHeaders(profile: profReuse, isRemote: true)
+        XCTAssertEqual(remHdrs["X-Gate-Key"], "gate-tok")
+        XCTAssertEqual(remHdrs["CF-Access-Client-Id"], "cf-id")
+        XCTAssertTrue(remHdrs["Authorization"]?.hasPrefix("Basic ") == true)
+
+        var profCustom = profReuse
+        profCustom.camReuseGateAuth = false
+        profCustom.camHeaderName = "X-Cam"
+        profCustom.camHeaderValue = "cam-only"
+        let customHdrs = Go2RtcUrlBuilder.buildHeaders(profile: profCustom, isRemote: true)
+        XCTAssertNil(customHdrs["X-Gate-Key"])
+        XCTAssertNil(customHdrs["CF-Access-Client-Id"])
+        XCTAssertEqual(customHdrs["X-Cam"], "cam-only")
+
+        // Ensure RTSP credentials inside producers[].url are NEVER returned.
+        let streamsJson = Data(#"{"cw500":{"producers":[{"url":"rtsp://admin:SUPERSECRET@192.168.0.10:554/stream"}]},"cw500_sub":{"producers":[]}}"#.utf8)
+        let names = try Go2RtcStreamsParser.parseTopLevelStreamNames(jsonData: streamsJson)
+        XCTAssertEqual(names, ["cw500", "cw500_sub"])
+        XCTAssertFalse(names.joined().contains("SUPERSECRET"))
+
+        let key = SnapshotCacheKey.key(deviceId: "844693E6F7E0", streamName: "cw500_sub")
+        XCTAssertEqual(key.count, 24)
+        XCTAssertTrue(key.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) })
+        XCTAssertFalse(key.contains("cw500"))
+
+        XCTAssertEqual(ZoomMath.clampScale(0.5, minScale: 1, maxScale: 4), 1)
+        XCTAssertEqual(ZoomMath.clampScale(9.0, minScale: 1, maxScale: 4), 4)
+        XCTAssertEqual(ZoomMath.clampTranslation(offset: 100, contentSize: 400, viewSize: 400), 0)
+        XCTAssertEqual(ZoomMath.clampTranslation(offset: 300, contentSize: 800, viewSize: 400), 200)
+        let fit = ZoomMath.computeFitDimensions(videoW: 0, videoH: 0, viewW: 1600, viewH: 1000)
+        XCTAssertEqual(fit.width, 1600, accuracy: 0.1)
+        XCTAssertEqual(fit.height, 900, accuracy: 0.1)
+    }
 }

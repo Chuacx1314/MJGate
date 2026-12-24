@@ -5,6 +5,7 @@ struct HomeView: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.openURL) private var openURL
+    @State private var cameraZoomActive = false
 
     var body: some View {
         @Bindable var model = appModel
@@ -18,11 +19,57 @@ struct HomeView: View {
                     .padding(.bottom, 8)
 
                 if let device = appModel.store.activeDevice {
+                    let showCamera = appModel.store.cameraPreviewEnabled && device.hasCameraConfig
                     GeometryReader { geo in
                         let useSideBySide = (geo.size.width > geo.size.height) || (horizontalSizeClass == .regular && geo.size.width >= 680)
                         ScrollView(.vertical, showsIndicators: false) {
                             Group {
-                                if useSideBySide {
+                                if showCamera {
+                                    if useSideBySide {
+                                        // Landscape / iPad wide: 62% camera + 38% stacked gate cards
+                                        HStack(spacing: 16) {
+                                            CameraPreviewCard(
+                                                device: device,
+                                                onOpenFullscreen: { hd, snap in
+                                                    appModel.fullscreenPreferHd = hd
+                                                    appModel.fullscreenBackdrop = snap
+                                                    appModel.showCameraFullscreen = true
+                                                },
+                                                onZoomActiveChanged: { active in cameraZoomActive = active }
+                                            )
+                                            .frame(width: max(280, (geo.size.width - 48) * 0.62))
+                                            .frame(minHeight: max(260, geo.size.height - 24))
+
+                                            VStack(spacing: 14) {
+                                                channelCard(device: device, ch: 1)
+                                                channelCard(device: device, ch: 2)
+                                            }
+                                            .frame(maxWidth: .infinity, minHeight: max(260, geo.size.height - 24))
+                                        }
+                                    } else {
+                                        // Portrait / Compact: 16:9 preview + side-by-side compact gate cards
+                                        VStack(spacing: 14) {
+                                            CameraPreviewCard(
+                                                device: device,
+                                                onOpenFullscreen: { hd, snap in
+                                                    appModel.fullscreenPreferHd = hd
+                                                    appModel.fullscreenBackdrop = snap
+                                                    appModel.showCameraFullscreen = true
+                                                },
+                                                onZoomActiveChanged: { active in cameraZoomActive = active }
+                                            )
+                                            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+
+                                            HStack(spacing: 14) {
+                                                channelCard(device: device, ch: 1)
+                                                    .frame(minHeight: 196)
+                                                channelCard(device: device, ch: 2)
+                                                    .frame(minHeight: 196)
+                                            }
+                                        }
+                                        .padding(.vertical, 6)
+                                    }
+                                } else if useSideBySide {
                                     HStack(spacing: 18) {
                                         channelCard(device: device, ch: 1)
                                         channelCard(device: device, ch: 2)
@@ -41,7 +88,9 @@ struct HomeView: View {
                             .padding(.horizontal, 16)
                             .frame(maxWidth: .infinity)
                         }
+                        .scrollDisabled(cameraZoomActive)
                         .refreshable {
+                            guard !cameraZoomActive else { return }
                             await appModel.refreshStatus(silent: false)
                         }
                     }
@@ -66,6 +115,16 @@ struct HomeView: View {
         .sheet(isPresented: $model.showSettings) {
             SettingsRootView()
                 .environment(appModel)
+        }
+        .fullScreenCover(isPresented: $model.showCameraFullscreen) {
+            if let dev = appModel.store.activeDevice, dev.hasCameraConfig {
+                CameraFullscreenView(
+                    device: dev,
+                    initialPreferHd: appModel.fullscreenPreferHd,
+                    initialBackdrop: appModel.fullscreenBackdrop
+                )
+                .environment(appModel)
+            }
         }
         .alert("需要手动连接门控热点", isPresented: $model.showManualApPrompt) {
             Button("打开系统设置") {

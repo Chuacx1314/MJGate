@@ -36,6 +36,8 @@ final class DeviceStore: @unchecked Sendable {
     private static let confirmTriggerKey = "mjgate.confirm_trigger"
     private static let updateUrlKey = "mjgate.update_url"
     private static let updateUseRemoteAuthKey = "mjgate.update_use_remote_auth"
+    private static let camPreviewEnabledKey = "mjgate.cam_preview_enabled"
+    private static let camDefaultHdKey = "mjgate.cam_default_hd"
 
     var devices: [GateDeviceProfile] = []
     var activeDeviceId: String?
@@ -57,6 +59,13 @@ final class DeviceStore: @unchecked Sendable {
     var updateUseRemoteAuth: Bool = false {
         didSet { defaults.set(updateUseRemoteAuth, forKey: Self.updateUseRemoteAuthKey) }
     }
+    /// Default false per spec §9.1 to keep legacy devices snappy & avoid unnecessary power draw.
+    var cameraPreviewEnabled: Bool = false {
+        didSet { defaults.set(cameraPreviewEnabled, forKey: Self.camPreviewEnabledKey) }
+    }
+    var cameraDefaultHd: Bool = false {
+        didSet { defaults.set(cameraDefaultHd, forKey: Self.camDefaultHdKey) }
+    }
     var lastEventText: String = "" {
         didSet { defaults.set(lastEventText, forKey: Self.lastEventKey) }
     }
@@ -71,6 +80,8 @@ final class DeviceStore: @unchecked Sendable {
         self.confirmBeforeTrigger = defaults.bool(forKey: Self.confirmTriggerKey)
         self.updateUrl = defaults.string(forKey: Self.updateUrlKey) ?? ""
         self.updateUseRemoteAuth = defaults.bool(forKey: Self.updateUseRemoteAuthKey)
+        self.cameraPreviewEnabled = defaults.bool(forKey: Self.camPreviewEnabledKey)
+        self.cameraDefaultHd = defaults.bool(forKey: Self.camDefaultHdKey)
         self.lastEventText = defaults.string(forKey: Self.lastEventKey) ?? ""
         self.lastLinkLabel = defaults.string(forKey: Self.lastLinkKey) ?? ""
         self.activeDeviceId = defaults.string(forKey: Self.activeIdKey)
@@ -204,6 +215,20 @@ final class DeviceStore: @unchecked Sendable {
         saveDevicesLocked(list)
         let snapshot = list
         DispatchQueue.main.async { self.devices = snapshot }
+    }
+
+    func updateGateLocation(id: String, lat: Double?, lng: Double?, radiusM: Int) {
+        let clamped = GateDeviceProfile.clampGeofenceRadius(radiusM)
+        updateDeviceProfile(id: id) { p in
+            if let lat, let lng, (-90.0...90.0).contains(lat), (-180.0...180.0).contains(lng) {
+                p.gateLat = GeoMath.roundCoord5(lat)
+                p.gateLng = GeoMath.roundCoord5(lng)
+            } else {
+                p.gateLat = nil
+                p.gateLng = nil
+            }
+            p.geofenceRadiusM = clamped
+        }
     }
 
     func updateCachedFwVersion(profileId: String, fw: String) {

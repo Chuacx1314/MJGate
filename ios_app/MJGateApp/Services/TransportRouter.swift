@@ -31,6 +31,11 @@ final class TransportRouter: @unchecked Sendable {
     let http = HttpTransport()
     let bonjour = BonjourBrowser()
     let ble = BleClientManager()
+    let location = LocationManager()
+    lazy var go2rtc = Go2RtcClient(location: location) { [weak self] in
+        guard let self else { return false }
+        return !self.hasReceivedPathUpdate || self.hasWifiOrEthernet
+    }
 
     private let pathMonitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "com.mjgate.pathmonitor")
@@ -629,6 +634,9 @@ final class TransportRouter: @unchecked Sendable {
 
     private func probeLanFast(profile: GateDeviceProfile) async -> ProbedLink {
         let now = Self.nowMs()
+        if location.evaluateZone(for: profile).zone == .far {
+            return ProbedLink(link: .lan, state: .skipped, latencyMs: .max, timestampMs: now, detail: "GPS 远距已跳过")
+        }
         var candidates: [String] = []
         if !profile.staticIp.isEmpty { candidates.append(profile.staticIp) }
         if let cached = bonjour.cachedIp(for: profile.deviceId), !candidates.contains(cached) { candidates.append(cached) }
@@ -688,6 +696,9 @@ final class TransportRouter: @unchecked Sendable {
     }
 
     private func probeBlePassive(profile: GateDeviceProfile) async -> ProbedLink {
+        if location.evaluateZone(for: profile).zone == .far {
+            return ProbedLink(link: .ble, state: .skipped, latencyMs: .max, timestampMs: Self.nowMs(), detail: "GPS 远距已跳过")
+        }
         let r = await ble.probeDevice(deviceId: profile.deviceId, timeoutMs: 1600)
         if r.found {
             return ProbedLink(

@@ -19,6 +19,9 @@ struct MJGateApp: App {
             .onOpenURL { url in
                 appModel.handleIncomingURL(url)
             }
+            .onReceive(NotificationCenter.default.publisher(for: PendingIntentBus.triggerNotification)) { _ in
+                appModel.drainPendingIntent()
+            }
             .onChange(of: scenePhase) { _, newPhase in
                 appModel.handleScenePhase(newPhase)
             }

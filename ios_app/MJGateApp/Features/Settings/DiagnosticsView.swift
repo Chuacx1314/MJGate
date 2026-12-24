@@ -24,6 +24,8 @@ struct DiagnosticsView: View {
                     LabeledContent("角色 / 槽位", value: "\(dev.role.displayName) · Slot \(dev.slotId)")
                     LabeledContent("缓存固件版本", value: appModel.deviceStatus?.fw ?? (dev.lastFwVersion.isEmpty ? "未同步" : dev.lastFwVersion))
                     LabeledContent("当前网络", value: appModel.router.networkSummary)
+                    let geoCheck = appModel.router.location.evaluateZone(for: dev)
+                    LabeledContent("GPS 围栏", value: "\(geoCheck.zone.rawValue.uppercased()) · \(geoCheck.note)")
                     LabeledContent("静态 IP", value: dev.staticIp.isEmpty ? "未设置" : dev.staticIp)
                     LabeledContent("mDNS 主机", value: dev.mdnsHost.isEmpty ? "mjgate.local" : dev.mdnsHost)
                     LabeledContent("远程通道", value: dev.hasRemoteConfig ? HttpTransport.extractHostDisplay(dev.remoteUrl) : "未配置")

@@ -16,6 +16,7 @@ enum StatusBannerTone: Equatable {
 final class AppModel {
     let store = DeviceStore()
     let router: TransportRouter
+    let cameraSession = SharedCameraSession()
 
     // Live device status & link state
     var deviceStatus: DeviceStatus?
@@ -37,6 +38,9 @@ final class AppModel {
     var showAddDevice = false
     var showSettings = false
     var showManualApPrompt = false
+    var showCameraFullscreen = false
+    var fullscreenPreferHd = false
+    var fullscreenBackdrop: UIImage?
     var manualApSsidHint = ""
     var pendingConfirmChannel: Int?
     var isUnlocked = true
@@ -71,12 +75,14 @@ final class AppModel {
             if store.appLockEnabled && !isUnlocked {
                 Task { await authenticateFaceId() }
             }
+            drainPendingIntent()
             Task { await refreshStatus(silent: true) }
         case .background:
             holdTask?.cancel()
             holdTask = nil
-            // Immediately release ESP32's single BLE connection slot on background!
+            // Immediately release ESP32's single BLE slot and tear down live camera stream on background!
             router.ble.disconnectImmediately()
+            cameraSession.stop()
             if store.appLockEnabled {
                 isUnlocked = false
             }
@@ -85,6 +91,12 @@ final class AppModel {
         @unknown default:
             break
         }
+    }
+
+    func drainPendingIntent() {
+        guard let ch = PendingIntentBus.shared.consume() else { return }
+        guard !store.appLockEnabled || isUnlocked else { return }
+        Task { await triggerChannel(ch, bypassConfirm: true) }
     }
 
     func authenticateFaceId(reason: String = "验证身份以解锁 MJGate") async {
