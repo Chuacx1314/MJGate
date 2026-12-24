@@ -17,7 +17,7 @@ public enum BackupCrypto {
 
     private static let saltLength = 16
     private static let ivLength = 12
-    private static let keyLength = 32
+    public static let keyLength = 32
     private static let tagLength = 16
     private static let aadData = Data("\(magic):v\(version)".utf8)
 
