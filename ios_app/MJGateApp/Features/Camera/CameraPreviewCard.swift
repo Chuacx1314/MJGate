@@ -32,7 +32,7 @@ struct CameraPreviewCard: View {
 
                 // Underlying video or cached/live snapshot
                 Group {
-                    if isPlayingThisDevice {
+                    if isPlayingThisDevice && appModel.cameraSession.surfaceOwner == .preview {
                         ZStack {
                             if let img = snapshotImage, !appModel.cameraSession.hasReceivedFirstFrame {
                                 Image(uiImage: img)
@@ -41,7 +41,8 @@ struct CameraPreviewCard: View {
                             }
                             SampleBufferSurfaceView(
                                 displayLayer: appModel.cameraSession.displayLayer,
-                                reattachToken: appModel.cameraSession.surfaceGeneration
+                                reattachToken: appModel.cameraSession.surfaceGeneration,
+                                isActiveOwner: appModel.cameraSession.surfaceOwner == .preview
                             )
                             .opacity(appModel.cameraSession.hasReceivedFirstFrame ? 1 : 0.01)
                         }
@@ -247,8 +248,14 @@ struct CameraPreviewCard: View {
             }
         }
         .onChange(of: appModel.showCameraFullscreen) { _, showing in
-            if !showing && isPlayingThisDevice {
-                appModel.cameraSession.requestSurfaceReattach()
+            if !showing {
+                // Keep HD/SD pill synced if user switched quality inside fullscreen.
+                if appModel.cameraSession.isPlaying && appModel.cameraSession.activeDeviceId == device.deviceId {
+                    isHd = appModel.cameraSession.isHd
+                    if appModel.cameraSession.surfaceOwner != .preview {
+                        appModel.cameraSession.returnToPreview(deviceId: device.deviceId)
+                    }
+                }
             }
         }
     }
@@ -335,7 +342,8 @@ struct CameraPreviewCard: View {
             profile: device,
             preferHd: isHd,
             muted: appModel.cameraSession.isMuted,
-            go2rtc: appModel.router.go2rtc
+            go2rtc: appModel.router.go2rtc,
+            owner: .preview
         )
     }
 }

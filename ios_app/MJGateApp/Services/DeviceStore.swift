@@ -38,6 +38,11 @@ final class DeviceStore: @unchecked Sendable {
     private static let updateUseRemoteAuthKey = "mjgate.update_use_remote_auth"
     private static let camPreviewEnabledKey = "mjgate.cam_preview_enabled"
     private static let camDefaultHdKey = "mjgate.cam_default_hd"
+    private static let dockExpandedKey = "mjgate.dock_expanded"
+    private static let dockRightKey = "mjgate.dock_right"
+    private static let dockSnappedKey = "mjgate.dock_snapped"
+    private static let dockXFracKey = "mjgate.dock_x_frac"
+    private static let dockYFracKey = "mjgate.dock_y_frac"
 
     var devices: [GateDeviceProfile] = []
     var activeDeviceId: String?
@@ -66,6 +71,15 @@ final class DeviceStore: @unchecked Sendable {
     var cameraDefaultHd: Bool = false {
         didSet { defaults.set(cameraDefaultHd, forKey: Self.camDefaultHdKey) }
     }
+    var floatingDockPlacement: DockPlacement = DockPlacement() {
+        didSet {
+            defaults.set(floatingDockPlacement.isExpanded, forKey: Self.dockExpandedKey)
+            defaults.set(floatingDockPlacement.dockedRight, forKey: Self.dockRightKey)
+            defaults.set(floatingDockPlacement.isSnappedToEdge, forKey: Self.dockSnappedKey)
+            defaults.set(floatingDockPlacement.xFraction, forKey: Self.dockXFracKey)
+            defaults.set(floatingDockPlacement.yFraction, forKey: Self.dockYFracKey)
+        }
+    }
     var lastEventText: String = "" {
         didSet { defaults.set(lastEventText, forKey: Self.lastEventKey) }
     }
@@ -82,6 +96,18 @@ final class DeviceStore: @unchecked Sendable {
         self.updateUseRemoteAuth = defaults.bool(forKey: Self.updateUseRemoteAuthKey)
         self.cameraPreviewEnabled = defaults.bool(forKey: Self.camPreviewEnabledKey)
         self.cameraDefaultHd = defaults.bool(forKey: Self.camDefaultHdKey)
+        let dockExpanded = (defaults.object(forKey: Self.dockExpandedKey) as? Bool) ?? true
+        let dockRight = (defaults.object(forKey: Self.dockRightKey) as? Bool) ?? true
+        let dockSnapped = (defaults.object(forKey: Self.dockSnappedKey) as? Bool) ?? true
+        let dockX = (defaults.object(forKey: Self.dockXFracKey) as? Double) ?? 1.0
+        let dockY = (defaults.object(forKey: Self.dockYFracKey) as? Double) ?? 0.56
+        self.floatingDockPlacement = DockPlacement(
+            isExpanded: dockExpanded,
+            dockedRight: dockRight,
+            isSnappedToEdge: dockSnapped,
+            xFraction: dockX,
+            yFraction: dockY
+        )
         self.lastEventText = defaults.string(forKey: Self.lastEventKey) ?? ""
         self.lastLinkLabel = defaults.string(forKey: Self.lastLinkKey) ?? ""
         self.activeDeviceId = defaults.string(forKey: Self.activeIdKey)

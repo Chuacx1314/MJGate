@@ -20,128 +20,171 @@ struct CameraFullscreenView: View {
     @State private var offset: CGSize = .zero
     @State private var lastOffset: CGSize = .zero
 
-    // Draggable edge-snapping floating capsule
-    @State private var capsuleExpanded = true
-    @State private var dockedRight = true
-    @State private var capsuleOffset: CGSize = .zero
-    @State private var dragStartY: CGFloat?
-    @State private var capsuleYFraction: CGFloat = 0.56
+    private let canvasCoordSpace = "fsCanvas"
 
     private var isPlayingThisDevice: Bool {
         appModel.cameraSession.isPlaying && appModel.cameraSession.activeDeviceId == device.deviceId
     }
 
     var body: some View {
-        GeometryReader { geo in
-            let safe = geo.safeAreaInsets
-            ZStack {
-                Color.black.ignoresSafeArea()
+        ZStack {
+            Color.black.ignoresSafeArea()
 
-                // Video or snapshot backdrop
-                Group {
-                    if isPlayingThisDevice {
-                        ZStack {
-                            if let img = backdrop ?? appModel.cameraSession.transitionFrame,
-                               !appModel.cameraSession.hasReceivedFirstFrame {
+            // Outer GeometryReader stays INSIDE safe area so `realSafe` reflects true Dynamic Island / notch / Home bar insets.
+            GeometryReader { safeGeo in
+                let realSafe = safeGeo.safeAreaInsets
+                GeometryReader { geo in
+                    ZStack {
+                        // Video or snapshot backdrop
+                        Group {
+                            if isPlayingThisDevice && appModel.cameraSession.surfaceOwner == .fullscreen {
+                                ZStack {
+                                    if let img = backdrop ?? appModel.cameraSession.transitionFrame,
+                                       !appModel.cameraSession.hasReceivedFirstFrame {
+                                        Image(uiImage: img)
+                                            .resizable()
+                                            .scaledToFit()
+                                    }
+                                    SampleBufferSurfaceView(
+                                        displayLayer: appModel.cameraSession.displayLayer,
+                                        reattachToken: appModel.cameraSession.surfaceGeneration,
+                                        isActiveOwner: appModel.cameraSession.surfaceOwner == .fullscreen
+                                    )
+                                    .opacity(appModel.cameraSession.hasReceivedFirstFrame ? 1 : 0.01)
+                                }
+                            } else if let img = backdrop ?? appModel.cameraSession.transitionFrame {
                                 Image(uiImage: img)
                                     .resizable()
                                     .scaledToFit()
+                            } else {
+                                Image(systemName: "video.fill")
+                                    .font(.largeTitle)
+                                    .foregroundStyle(.white.opacity(0.35))
                             }
-                            SampleBufferSurfaceView(
-                                displayLayer: appModel.cameraSession.displayLayer,
-                                reattachToken: appModel.cameraSession.surfaceGeneration
-                            )
-                            .opacity(appModel.cameraSession.hasReceivedFirstFrame ? 1 : 0.01)
                         }
-                    } else if let img = backdrop ?? appModel.cameraSession.transitionFrame {
-                        Image(uiImage: img)
-                            .resizable()
-                            .scaledToFit()
-                    } else {
-                        Image(systemName: "video.fill")
-                            .font(.largeTitle)
-                            .foregroundStyle(.white.opacity(0.35))
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .scaleEffect(scale)
+                        .offset(offset)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            withAnimation(.easeInOut(duration: 0.2)) { overlayVisible.toggle() }
+                            if overlayVisible { scheduleAutoHide() }
+                        }
+                        .simultaneousGesture(
+                            TapGesture(count: 2).onEnded { resetZoom() }
+                        )
+                        .gesture(zoomGesture(in: geo.size))
+
+                        if isPlayingThisDevice && appModel.cameraSession.isBuffering {
+                            ProgressView()
+                                .tint(.white)
+                                .scaleEffect(1.3)
+                                .padding(20)
+                                .background(.ultraThinMaterial, in: Circle())
+                        } else if !isPlayingThisDevice {
+                            Button {
+                                Task { await startOrRestartStream() }
+                            } label: {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 30, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(22)
+                                    .background(.ultraThinMaterial, in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if appModel.cameraSession.errorDeviceId == device.deviceId,
+                           let err = appModel.cameraSession.errorMessage {
+                            CameraErrorOverlay(message: err) {
+                                appModel.cameraSession.clearError()
+                            }
+                            .padding(.horizontal, max(max(realSafe.leading, realSafe.trailing), 18))
+                            .padding(.bottom, max(realSafe.bottom, 16) + 64)
+                            .frame(maxWidth: 520)
+                            .frame(maxHeight: .infinity, alignment: .bottom)
+                        }
+
+                        // Auto-hiding top & bottom bars
+                        if overlayVisible {
+                            topBar
+                                .padding(.top, max(realSafe.top, 12))
+                                .padding(.horizontal, max(max(realSafe.leading, realSafe.trailing), 16))
+                                .frame(maxHeight: .infinity, alignment: .top)
+                                .transition(.opacity)
+
+                            bottomBar
+                                .padding(.bottom, max(realSafe.bottom, 16))
+                                .padding(.horizontal, max(max(realSafe.leading, realSafe.trailing), 16))
+                                .frame(maxHeight: .infinity, alignment: .bottom)
+                                .transition(.opacity)
+                        }
+
+                        // Calm top-center trigger feedback toast (visible only during active gate triggers)
+                        if appModel.bannerTone != .idle && !appModel.bannerText.isEmpty {
+                            Text(appModel.bannerText)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(triggerToastColor)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7)
+                                .background(.black.opacity(0.68), in: Capsule())
+                                .overlay {
+                                    Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6)
+                                }
+                                .padding(.top, max(realSafe.top, 12) + 48)
+                                .frame(maxHeight: .infinity, alignment: .top)
+                                .allowsHitTesting(false)
+                                .transition(.opacity)
+                        }
+
+                        // Smart magnetic floating gate dock (1:1 drag, flush edge-peek tab, idle dim)
+                        FloatingGateDock(
+                            device: device,
+                            canvasSize: geo.size,
+                            safeInsets: realSafe,
+                            coordinateSpaceName: canvasCoordSpace,
+                            isIdleDimmed: !overlayVisible,
+                            onInteract: {
+                                if overlayVisible { scheduleAutoHide() }
+                            }
+                        )
+                        .environment(appModel)
                     }
+                    .coordinateSpace(name: canvasCoordSpace)
                 }
-                .frame(width: geo.size.width, height: geo.size.height)
-                .scaleEffect(scale)
-                .offset(offset)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    withAnimation(.easeInOut(duration: 0.2)) { overlayVisible.toggle() }
-                    if overlayVisible { scheduleAutoHide() }
-                }
-                .simultaneousGesture(
-                    TapGesture(count: 2).onEnded { resetZoom() }
-                )
-                .gesture(zoomGesture(in: geo.size))
-
-                if isPlayingThisDevice && appModel.cameraSession.isBuffering {
-                    ProgressView()
-                        .tint(.white)
-                        .scaleEffect(1.3)
-                        .padding(20)
-                        .background(.ultraThinMaterial, in: Circle())
-                } else if !isPlayingThisDevice {
-                    Button {
-                        Task { await startOrRestartStream() }
-                    } label: {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 30, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(22)
-                            .background(.ultraThinMaterial, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if appModel.cameraSession.errorDeviceId == device.deviceId,
-                   let err = appModel.cameraSession.errorMessage {
-                    CameraErrorOverlay(message: err) {
-                        appModel.cameraSession.clearError()
-                    }
-                    .padding(.horizontal, max(max(safe.leading, safe.trailing), 18))
-                    .padding(.bottom, max(safe.bottom, 16) + 64)
-                    .frame(maxWidth: 520)
-                    .frame(maxHeight: .infinity, alignment: .bottom)
-                }
-
-                // Auto-hiding top & bottom bars
-                if overlayVisible {
-                    topBar
-                        .padding(.top, max(safe.top, 12))
-                        .padding(.horizontal, max(max(safe.leading, safe.trailing), 16))
-                        .frame(maxHeight: .infinity, alignment: .top)
-                        .transition(.opacity)
-
-                    bottomBar
-                        .padding(.bottom, max(safe.bottom, 16))
-                        .padding(.horizontal, max(max(safe.leading, safe.trailing), 16))
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                        .transition(.opacity)
-                }
-
-                // Draggable edge-snapping floating gate capsule
-                floatingCapsule(in: geo)
+                .ignoresSafeArea()
             }
         }
-        .ignoresSafeArea()
         .statusBarHidden(true)
         .onAppear {
             isHd = initialPreferHd
             backdrop = initialBackdrop
             let stream = device.resolveCameraStream(preferHd: isHd)
-            if !appModel.cameraSession.claimHandoff(deviceId: device.deviceId, streamName: stream) {
+            if !appModel.cameraSession.claimHandoff(deviceId: device.deviceId, streamName: stream, targetOwner: .fullscreen) {
                 Task { await startOrRestartStream() }
             }
             scheduleAutoHide()
         }
         .onDisappear {
             hideTask?.cancel()
-            // Hand back gracefully if still playing; AppModel stops immediately on app backgrounding.
-            if isPlayingThisDevice {
-                appModel.cameraSession.beginHandoff(snapshotBackdrop: backdrop)
+            // Keep video live in Fullscreen during the dismiss slide-down; transfer ownership
+            // back to Home preview atomically once dismissed (no reload, no 4s watchdog kill).
+            let canReturnToPreview = appModel.store.cameraPreviewEnabled &&
+                appModel.store.activeDevice?.deviceId == device.deviceId &&
+                isPlayingThisDevice
+            if canReturnToPreview {
+                appModel.cameraSession.returnToPreview(deviceId: device.deviceId)
+            } else if isPlayingThisDevice {
+                appModel.cameraSession.stop(clearError: false)
             }
+        }
+    }
+
+    private var triggerToastColor: Color {
+        switch appModel.bannerTone {
+        case .success: return .mjSage
+        case .error: return .mjCoral
+        default: return .white
         }
     }
 
@@ -250,107 +293,6 @@ struct CameraFullscreenView: View {
         }
     }
 
-    private func floatingCapsule(in geo: GeometryProxy) -> some View {
-        let safe = geo.safeAreaInsets
-        let minY = safe.top + 86
-        let maxY = max(minY + 40, geo.size.height - safe.bottom - 110)
-        let posY = min(max(geo.size.height * capsuleYFraction + capsuleOffset.height, minY), maxY)
-        let edgePad: CGFloat = 12
-
-        return HStack(spacing: 8) {
-            if dockedRight {
-                capsuleToggleArrow
-                if capsuleExpanded { capsuleGateButtons }
-            } else {
-                if capsuleExpanded { capsuleGateButtons }
-                capsuleToggleArrow
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 7)
-        .adaptiveGlassCapsule(interactive: true)
-        .animation(.easeInOut(duration: capsuleExpanded ? 0.22 : 0.18), value: capsuleExpanded)
-        .frame(maxWidth: .infinity, alignment: dockedRight ? .trailing : .leading)
-        .padding(.leading, dockedRight ? 0 : safe.leading + edgePad)
-        .padding(.trailing, dockedRight ? safe.trailing + edgePad : 0)
-        .offset(x: capsuleOffset.width)
-        .position(x: geo.size.width / 2, y: posY)
-        .gesture(
-            DragGesture(minimumDistance: 8)
-                .onChanged { value in
-                    if dragStartY == nil { dragStartY = geo.size.height * capsuleYFraction }
-                    capsuleOffset = value.translation
-                }
-                .onEnded { value in
-                    let finalX = (dockedRight ? geo.size.width : 0) + value.translation.width
-                    let snapRight = finalX > (geo.size.width / 2)
-                    let base = dragStartY ?? (geo.size.height * capsuleYFraction)
-                    let clampedY = min(max(base + value.translation.height, minY), maxY)
-                    dragStartY = nil
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
-                        dockedRight = snapRight
-                        capsuleYFraction = clampedY / max(1, geo.size.height)
-                        capsuleOffset = .zero
-                    }
-                }
-        )
-    }
-
-    private var capsuleToggleArrow: some View {
-        Button {
-            HapticsManager.shared.selection()
-            withAnimation(.easeInOut(duration: capsuleExpanded ? 0.18 : 0.22)) {
-                capsuleExpanded.toggle()
-            }
-        } label: {
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.bold))
-                .foregroundStyle(.white)
-                .rotationEffect(.degrees(dockedRight ? (capsuleExpanded ? 0 : 180) : (capsuleExpanded ? 180 : 0)))
-                .frame(width: 28, height: 40)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var capsuleGateButtons: some View {
-        HStack(spacing: 8) {
-            capsuleButton(ch: 1, visual: appModel.ch1Visual)
-            capsuleButton(ch: 2, visual: appModel.ch2Visual)
-        }
-        .transition(.scale(scale: 0.85, anchor: dockedRight ? .trailing : .leading).combined(with: .opacity))
-    }
-
-    private func capsuleButton(ch: Int, visual: GateButtonVisualState) -> some View {
-        let style = device.channelStyle(ch)
-        let bg: Color = {
-            switch visual {
-            case .success: return .mjSage
-            case .error: return .mjCoral
-            case .cooldown: return Color(hex: 0x3C3F43)
-            default: return style == .white ? .white : Color(hex: 0x282A2C)
-            }
-        }()
-        let fg: Color = {
-            switch visual {
-            case .success: return .mjCharcoal
-            case .error: return .white
-            case .cooldown: return Color(hex: 0x9AA0A6)
-            default: return style == .white ? .mjCharcoal : Color(hex: 0xE3E3E3)
-            }
-        }()
-        return Button {
-            appModel.requestTrigger(ch)
-        } label: {
-            GateIconView(iconId: device.channelIcon(ch), channel: ch, size: 20)
-                .foregroundStyle(fg)
-                .frame(width: 44, height: 44)
-                .background(bg, in: Circle())
-                .shadow(color: .black.opacity(0.28), radius: 5, y: 2)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(device.channelLabel(ch))
-    }
-
     private func zoomGesture(in viewSize: CGSize) -> some Gesture {
         let magnify = MagnificationGesture()
             .onChanged { value in
@@ -404,7 +346,8 @@ struct CameraFullscreenView: View {
             profile: device,
             preferHd: isHd,
             muted: appModel.cameraSession.isMuted,
-            go2rtc: appModel.router.go2rtc
+            go2rtc: appModel.router.go2rtc,
+            owner: .fullscreen
         )
     }
 }

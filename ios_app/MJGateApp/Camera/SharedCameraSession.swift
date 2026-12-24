@@ -4,9 +4,14 @@ import Observation
 import SwiftUI
 import UIKit
 
+enum CameraSurfaceOwner: Equatable {
+    case preview
+    case fullscreen
+}
+
 /// Application-scoped native low-latency live camera session enabling seamless Home <-> Fullscreen
-/// handoff by reparenting the single `AVSampleBufferDisplayLayer`, with a 4s auto-release watchdog
-/// and instant background disconnect.
+/// handoff by reparenting the single `AVSampleBufferDisplayLayer` under strict single-owner control,
+/// with a 4s auto-release watchdog and instant background disconnect.
 @MainActor
 @Observable
 final class SharedCameraSession {
@@ -23,6 +28,7 @@ final class SharedCameraSession {
     var errorMessage: String?
     var errorDeviceId: String = ""
     var transitionFrame: UIImage?
+    var surfaceOwner: CameraSurfaceOwner = .preview
     var surfaceGeneration: Int = 0
 
     private var handoffTicket: CameraHandoffTicket?
@@ -73,7 +79,8 @@ final class SharedCameraSession {
         profile: GateDeviceProfile,
         preferHd: Bool,
         muted: Bool,
-        go2rtc: Go2RtcClient
+        go2rtc: Go2RtcClient,
+        owner: CameraSurfaceOwner = .preview
     ) async {
         stop(clearError: true)
         let stream = profile.resolveCameraStream(preferHd: preferHd)
@@ -90,6 +97,7 @@ final class SharedCameraSession {
         isBuffering = true
         hasReceivedFirstFrame = false
         errorMessage = nil
+        surfaceOwner = owner
         surfaceGeneration &+= 1
 
         do {
@@ -155,17 +163,46 @@ final class SharedCameraSession {
     }
 
     @discardableResult
-    func claimHandoff(deviceId: String, streamName: String) -> Bool {
+    func claimHandoff(deviceId: String, streamName: String?, targetOwner: CameraSurfaceOwner) -> Bool {
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        guard CameraHandoffMatcher.canReuse(ticket: handoffTicket, deviceId: deviceId, streamName: streamName, nowMs: nowMs) else {
-            return false
+        let ticket = handoffTicket
+        let canReuse: Bool
+        if let ticket {
+            if let streamName {
+                canReuse = CameraHandoffMatcher.canReuse(ticket: ticket, deviceId: deviceId, streamName: streamName, nowMs: nowMs)
+            } else {
+                let age = nowMs - ticket.createdAtMs
+                canReuse = age >= 0 && age <= CameraHandoffMatcher.watchdogMs &&
+                    ticket.deviceId.caseInsensitiveCompare(deviceId) == .orderedSame
+            }
+        } else {
+            // Also allow direct reuse if already actively playing the same device/stream without needing a restart.
+            canReuse = isPlaying &&
+                activeDeviceId.caseInsensitiveCompare(deviceId) == .orderedSame &&
+                (streamName == nil || activeStreamName == streamName)
+        }
+        guard canReuse, isPlaying else { return false }
+        watchdogTask?.cancel()
+        watchdogTask = nil
+        handoffTicket = nil
+        transitionFrame = nil
+        surfaceOwner = targetOwner
+        surfaceGeneration &+= 1
+        return true
+    }
+
+    /// Atomically returns the active live layer back to Home preview without stopping or reloading.
+    func returnToPreview(deviceId: String) {
+        guard isPlaying, activeDeviceId.caseInsensitiveCompare(deviceId) == .orderedSame else {
+            stop(clearError: false)
+            return
         }
         watchdogTask?.cancel()
         watchdogTask = nil
         handoffTicket = nil
         transitionFrame = nil
+        surfaceOwner = .preview
         surfaceGeneration &+= 1
-        return isPlaying
     }
 
     func stop(clearError: Bool = true) {
@@ -179,6 +216,7 @@ final class SharedCameraSession {
         transitionFrame = nil
         activeDeviceId = ""
         activeStreamName = ""
+        surfaceOwner = .preview
         if clearError {
             errorMessage = nil
             errorDeviceId = ""
@@ -191,15 +229,20 @@ final class SharedCameraSession {
 struct SampleBufferSurfaceView: UIViewRepresentable {
     let displayLayer: AVSampleBufferDisplayLayer
     let reattachToken: Int
+    let isActiveOwner: Bool
 
     func makeUIView(context: Context) -> SampleBufferContainerView {
         let view = SampleBufferContainerView()
-        view.attach(displayLayer)
+        if isActiveOwner {
+            view.attach(displayLayer)
+        }
         return view
     }
 
     func updateUIView(_ uiView: SampleBufferContainerView, context: Context) {
-        uiView.attach(displayLayer)
+        if isActiveOwner {
+            uiView.attach(displayLayer)
+        }
     }
 }
 
@@ -227,6 +270,21 @@ final class SampleBufferContainerView: UIView {
             layer.addSublayer(target)
         }
         target.frame = bounds
+        if let scale = window?.screen.scale {
+            target.contentsScale = scale
+        }
+        CATransaction.commit()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard let target = attachedLayer, target.superlayer === layer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        target.frame = bounds
+        if let scale = window?.screen.scale {
+            target.contentsScale = scale
+        }
         CATransaction.commit()
     }
 

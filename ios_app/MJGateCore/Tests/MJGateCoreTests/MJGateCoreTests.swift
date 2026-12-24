@@ -762,4 +762,73 @@ final class MJGateCoreTests: XCTestCase {
             XCTAssertEqual(b.data, Data([5, 6, 7, 8, 9]))
         } else { XCTFail("Expected 2 video samples") }
     }
+
+    func testFloatingDockMathSmartMagneticSnapAndSafeInsets() {
+        let safe = DockSafeInsets(leading: 59, trailing: 59, top: 0, bottom: 21)
+        let w = 852.0
+        let h = 393.0
+
+        // Drop within 44pt of left safe edge -> snaps flush left, chevron points left.
+        let leftSnap = FloatingDockMath.resolveDropPlacement(
+            isExpanded: true,
+            predictedX: 59 + 10 + 32 + 25,
+            finalY: 200,
+            canvasWidth: w,
+            canvasHeight: h,
+            safeInsets: safe
+        )
+        XCTAssertTrue(leftSnap.isSnappedToEdge)
+        XCTAssertFalse(leftSnap.dockedRight)
+        XCTAssertEqual(leftSnap.xFraction, 0.0, accuracy: 0.001)
+
+        // Drop within 44pt of right safe edge -> snaps flush right, chevron points right.
+        let rightSnap = FloatingDockMath.resolveDropPlacement(
+            isExpanded: true,
+            predictedX: w - 59 - 10 - 32 - 30,
+            finalY: 200,
+            canvasWidth: w,
+            canvasHeight: h,
+            safeInsets: safe
+        )
+        XCTAssertTrue(rightSnap.isSnappedToEdge)
+        XCTAssertTrue(rightSnap.dockedRight)
+        XCTAssertEqual(rightSnap.xFraction, 1.0, accuracy: 0.001)
+
+        // Drop freely left of center (outside magnetic zone) -> stays free, arrow aimed left.
+        let freeLeft = FloatingDockMath.resolveDropPlacement(
+            isExpanded: true,
+            predictedX: 300,
+            finalY: 180,
+            canvasWidth: w,
+            canvasHeight: h,
+            safeInsets: safe
+        )
+        XCTAssertFalse(freeLeft.isSnappedToEdge)
+        XCTAssertFalse(freeLeft.dockedRight)
+        XCTAssertGreaterThan(freeLeft.xFraction, 0.2)
+        XCTAssertLessThan(freeLeft.xFraction, 0.5)
+
+        // Drop freely right of center -> stays free, arrow aimed right.
+        let freeRight = FloatingDockMath.resolveDropPlacement(
+            isExpanded: true,
+            predictedX: 560,
+            finalY: 220,
+            canvasWidth: w,
+            canvasHeight: h,
+            safeInsets: safe
+        )
+        XCTAssertFalse(freeRight.isSnappedToEdge)
+        XCTAssertTrue(freeRight.dockedRight)
+
+        // Round-trip center stays strictly inside safe area.
+        let freeCenter = FloatingDockMath.expandedCenter(placement: freeRight, canvasWidth: w, canvasHeight: h, safeInsets: safe)
+        XCTAssertEqual(freeCenter.x, 560, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(freeCenter.y, safe.top + FloatingDockMath.defaultTopClearance + FloatingDockMath.expandedHeight / 2.0)
+
+        // Collapsed tab is strictly flush against safe edge.
+        let tabRight = FloatingDockMath.collapsedTabCenter(dockedRight: true, yFraction: 0.5, canvasWidth: w, canvasHeight: h, safeInsets: safe)
+        XCTAssertEqual(tabRight.x, w - safe.trailing - FloatingDockMath.tabWidth / 2.0, accuracy: 0.01)
+        let tabLeft = FloatingDockMath.collapsedTabCenter(dockedRight: false, yFraction: 0.5, canvasWidth: w, canvasHeight: h, safeInsets: safe)
+        XCTAssertEqual(tabLeft.x, safe.leading + FloatingDockMath.tabWidth / 2.0, accuracy: 0.01)
+    }
 }
