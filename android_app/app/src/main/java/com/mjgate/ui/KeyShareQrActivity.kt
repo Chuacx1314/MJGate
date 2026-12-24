@@ -225,6 +225,16 @@ class KeyShareQrActivity : AppCompatActivity() {
         }
 
         binding.btnSaveQr.setOnClickListener { saveQrToGallery() }
+        binding.qrShareFrame.setOnClickListener {
+            val bmp = currentBitmap ?: return@setOnClickListener
+            UiHelpers.hapticTap(it)
+            QrUtils.showFullscreenQr(
+                activity = this,
+                bitmap = bmp,
+                title = keyName,
+                subtitle = "${role.displayName()} · Slot $slotId · 请保持 20–30cm 扫码"
+            )
+        }
         binding.btnSendReverseQr.setOnClickListener {
             UiHelpers.hapticTap(it)
             if (currentToken.isBlank()) return@setOnClickListener
@@ -423,9 +433,14 @@ class KeyShareQrActivity : AppCompatActivity() {
         currentToken = tok.encode()
         // Never expose raw key token plaintext on screen
         binding.tvTokenPreview.text = "离线分享口令已生成（明文已隐藏，请扫码或复制）"
-        val bmp = QrUtils.encodeQrBitmap(currentToken, 512)
+        val bmp = QrUtils.encodeQrBitmap(currentToken, 1024)
         currentBitmap = bmp
-        binding.ivShareQr.setImageBitmap(bmp)
+        QrUtils.bindCrispQr(binding.ivShareQr, bmp)
+        binding.tvQrTapHint.text = if (currentToken.length > QrUtils.LONG_TOKEN_THRESHOLD) {
+            "内容较长，建议点击放大高亮或改用蓝牙/扫车机码直传"
+        } else {
+            "点击二维码可全屏高亮放大（便于 20–30cm 对焦）"
+        }
     }
 
     private fun saveQrToGallery() {

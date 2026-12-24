@@ -17,13 +17,27 @@
     </style>
 
     <style name="ThemeOverlay.MJGate.Dialog" parent="ThemeOverlay.MaterialComponents.MaterialAlertDialog">
-        <item name="android:background">@color/mj_surface</item>
         <item name="colorSurface">@color/mj_surface</item>
         <item name="colorPrimary">@color/mj_white</item>
         <item name="android:textColorPrimary">@color/mj_text_primary</item>
         <item name="android:textColorSecondary">@color/mj_text_secondary</item>
+        <item name="alertDialogStyle">@style/Widget.MJGate.AlertDialog</item>
+        <item name="shapeAppearanceMediumComponent">@style/ShapeAppearance.MJGate.Dialog</item>
         <item name="buttonBarPositiveButtonStyle">@style/Widget.MJGate.DialogBtn</item>
         <item name="buttonBarNegativeButtonStyle">@style/Widget.MJGate.DialogBtnMuted</item>
+        <item name="buttonBarNeutralButtonStyle">@style/Widget.MJGate.DialogBtnMuted</item>
+    </style>
+
+    <style name="Widget.MJGate.AlertDialog" parent="MaterialAlertDialog.MaterialComponents">
+        <item name="shapeAppearance">@style/ShapeAppearance.MJGate.Dialog</item>
+        <item name="shapeAppearanceOverlay">@style/ShapeAppearance.MJGate.Dialog</item>
+        <item name="backgroundInsetStart">20dp</item>
+        <item name="backgroundInsetEnd">20dp</item>
+    </style>
+
+    <style name="ShapeAppearance.MJGate.Dialog" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">24dp</item>
     </style>
 
     <style name="Widget.MJGate.DialogBtn" parent="Widget.MaterialComponents.Button.TextButton.Dialog">

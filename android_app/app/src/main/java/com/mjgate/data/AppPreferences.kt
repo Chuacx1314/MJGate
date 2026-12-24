@@ -1,6 +1,7 @@
 package com.mjgate.data
 
 import android.content.Context
+import com.mjgate.model.DockPlacement
 import com.mjgate.model.TransportMode
 
 class AppPreferences(context: Context) {
@@ -167,6 +168,29 @@ class AppPreferences(context: Context) {
     var cameraDefaultHd: Boolean
         get() = prefs.getBoolean("camera_default_hd", false)
         set(value) = prefs.edit().putBoolean("camera_default_hd", value).apply()
+
+    /**
+     * Independent local placement state for the in-app fullscreen camera floating gate dock.
+     * Strictly isolated from car/system overlay prefs (floating_side_right / floating_pos_y_ratio).
+     */
+    var camDockPlacement: DockPlacement
+        get() = DockPlacement(
+            isExpanded = prefs.getBoolean("cam_dock_expanded", true),
+            dockedRight = prefs.getBoolean("cam_dock_right", true),
+            isSnappedToEdge = prefs.getBoolean("cam_dock_snapped", true),
+            xFraction = prefs.getFloat("cam_dock_x_frac", 1f),
+            yFraction = prefs.getFloat("cam_dock_y_frac", 0.56f)
+        ).normalized()
+        set(value) {
+            val n = value.normalized()
+            prefs.edit()
+                .putBoolean("cam_dock_expanded", n.isExpanded)
+                .putBoolean("cam_dock_right", n.dockedRight)
+                .putBoolean("cam_dock_snapped", n.isSnappedToEdge)
+                .putFloat("cam_dock_x_frac", n.xFraction)
+                .putFloat("cam_dock_y_frac", n.yFraction)
+                .apply()
+        }
 
     companion object {
         private const val PREFS_NAME = "mjgate_prefs"

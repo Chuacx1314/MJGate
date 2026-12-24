@@ -5,14 +5,15 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.res.ColorStateList
+import android.graphics.Rect
 import android.os.Bundle
-import android.view.Gravity
 import android.view.MotionEvent
+import android.view.TouchDelegate
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
-import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
-import android.widget.FrameLayout
+import android.view.animation.OvershootInterpolator
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -28,6 +29,9 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.mjgate.MJGateApp
 import com.mjgate.R
 import com.mjgate.databinding.ActivityCameraFullscreenBinding
+import com.mjgate.model.DockPlacement
+import com.mjgate.model.DockSafeInsets
+import com.mjgate.model.FloatingDockMath
 import com.mjgate.model.GateDeviceProfile
 import com.mjgate.model.GateIconCatalog
 import com.mjgate.model.RelayMode
@@ -64,9 +68,14 @@ class CameraFullscreenActivity : AppCompatActivity() {
     private var holdJob: Job? = null
     private val inFlightChannels = HashSet<Int>()
 
-    private var isFloatExpanded = true
-    private var isFloatRightEdge = true
-    private var floatToggleAnimator: ValueAnimator? = null
+    private var dockPlacement = DockPlacement()
+    private var liveNearestRight = true
+    private var isDockDragging = false
+    private var isDockHoldingButton = false
+    private var dockTempAwake = false
+    private var dockAwakeJob: Job? = null
+    private var dockPosAnimator: ValueAnimator? = null
+    private var dockToggleAnimator: ValueAnimator? = null
     private var safeInsetLeft = 0
     private var safeInsetTop = 0
     private var safeInsetRight = 0
@@ -88,7 +97,7 @@ class CameraFullscreenActivity : AppCompatActivity() {
             safeInsetTop = top
             safeInsetRight = right
             safeInsetBottom = bottom
-            binding.floatingGateRoot.post { snapFloatingToEdge(animate = false) }
+            binding.floatingGateRoot.post { applyDockPosition(animate = false) }
         }
 
         val insetsCtrl = WindowInsetsControllerCompat(window, binding.root)
@@ -193,7 +202,12 @@ class CameraFullscreenActivity : AppCompatActivity() {
         val vis = if (overlayVisible) View.VISIBLE else View.GONE
         binding.fsTopBar.visibility = vis
         binding.fsBottomBar.visibility = vis
-        if (overlayVisible) scheduleOverlayAutoHide() else controlsHideJob?.cancel()
+        if (overlayVisible) {
+            scheduleOverlayAutoHide()
+        } else {
+            controlsHideJob?.cancel()
+        }
+        applyDockOpacity(animated = true)
     }
 
     private fun scheduleOverlayAutoHide() {
@@ -204,6 +218,7 @@ class CameraFullscreenActivity : AppCompatActivity() {
                 overlayVisible = false
                 binding.fsTopBar.visibility = View.GONE
                 binding.fsBottomBar.visibility = View.GONE
+                applyDockOpacity(animated = true)
             }
         }
     }
@@ -421,107 +436,237 @@ class CameraFullscreenActivity : AppCompatActivity() {
         activeProfile?.let { updateControlIcons(it) }
     }
 
+    private fun dpF(dp: Float): Float = dp * resources.displayMetrics.density
+
+    private fun currentSafeInsets(): DockSafeInsets = DockSafeInsets(
+        leading = safeInsetLeft.toFloat(),
+        trailing = safeInsetRight.toFloat(),
+        top = safeInsetTop.toFloat(),
+        bottom = safeInsetBottom.toFloat()
+    )
+
+    private fun activeDockSizePx(expanded: Boolean = dockPlacement.isExpanded): Pair<Float, Float> {
+        return if (expanded) {
+            val v = binding.floatingGateExpanded
+            val w = if (v.width > 20) v.width.toFloat() else dpF(FloatingDockMath.EXPANDED_WIDTH_DP)
+            val h = if (v.height > 60) v.height.toFloat() else dpF(FloatingDockMath.EXPANDED_HEIGHT_DP)
+            w to h
+        } else {
+            dpF(FloatingDockMath.TAB_WIDTH_DP) to dpF(FloatingDockMath.TAB_HEIGHT_DP)
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun setupFloatingCapsule(dev: GateDeviceProfile) {
+        dockPlacement = app.prefs.camDockPlacement
+        liveNearestRight = dockPlacement.dockedRight
+
         binding.ivFloatCh1Icon.setImageResource(GateIconCatalog.resolveResId(dev.ch1Icon, 1))
         binding.ivFloatCh2Icon.setImageResource(GateIconCatalog.resolveResId(dev.ch2Icon, 2))
         UiHelpers.applyChannelCircleStyle(binding.bgFloatCh1, binding.ivFloatCh1Icon, dev.ch1Style)
         UiHelpers.applyChannelCircleStyle(binding.bgFloatCh2, binding.ivFloatCh2Icon, dev.ch2Style)
-        binding.ivFloatBallIcon.setImageResource(GateIconCatalog.resolveResId(dev.ch1Icon, 1))
         binding.tvFloatCh1Label.text = dev.ch1Label
         binding.tvFloatCh2Label.text = dev.ch2Label
 
-        binding.btnCollapseFloat.setOnClickListener {
-            UiHelpers.hapticTap(it)
-            setFloatExpanded(false)
-        }
+        // Apply saved expanded/collapsed state immediately without animation flash
+        binding.floatingGateExpanded.visibility = if (dockPlacement.isExpanded) View.VISIBLE else View.GONE
+        binding.floatingGateBall.visibility = if (dockPlacement.isExpanded) View.GONE else View.VISIBLE
+        updateDockDirectionVisuals(dockPlacement.dockedRight, lifted = false)
+        applyDockOpacity(animated = false)
 
-        attachDraggable(binding.floatingDragHeader, onTap = {
-            setFloatExpanded(false)
-        })
-        attachDraggable(binding.floatingGateBall, onTap = {
-            setFloatExpanded(true)
-        })
+        binding.floatingGateExpanded.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (!isDockDragging && dockPlacement.isExpanded && dockPosAnimator == null && dockToggleAnimator == null) {
+                applyDockPosition(animate = false)
+            }
+        }
+        binding.floatingGateRoot.post { applyDockPosition(animate = false) }
+
+        attachDockDraggable(binding.floatingDragHeader, isTabHandle = false) {
+            collapseDockToNearestEdge()
+        }
+        attachDockDraggable(binding.floatingGateExpanded, isTabHandle = false) {
+            wakeDockTemporarily()
+        }
+        attachDockDraggable(binding.floatingGateBall, isTabHandle = true) {
+            expandDockFromEdge()
+        }
 
         bindFloatingGateButton(dev, 1, binding.btnFloatCh1)
         bindFloatingGateButton(dev, 2, binding.btnFloatCh2)
     }
 
-    private fun alignFloatingChildrenToEdge(rightEdge: Boolean) {
-        val g = (if (rightEdge) Gravity.END else Gravity.START) or Gravity.CENTER_VERTICAL
-        val expLp = binding.floatingGateExpanded.layoutParams as? FrameLayout.LayoutParams
-        if (expLp != null && expLp.gravity != g) {
-            expLp.gravity = g
-            binding.floatingGateExpanded.layoutParams = expLp
-        }
-        val ballLp = binding.floatingGateBall.layoutParams as? FrameLayout.LayoutParams
-        if (ballLp != null && ballLp.gravity != g) {
-            ballLp.gravity = g
-            binding.floatingGateBall.layoutParams = ballLp
-        }
-        binding.btnCollapseFloat.rotation = if (rightEdge) 0f else 180f
+    private fun updateDockDirectionVisuals(nearestRight: Boolean, lifted: Boolean) {
+        liveNearestRight = nearestRight
+        // ic_chevron_right points RIGHT (>):
+        // - Expanded collapse chevron points OUTWARD toward nearest edge
+        binding.btnCollapseFloat.rotation = if (nearestRight) 0f else 180f
+        // - Collapsed edge tab chevron points INWARD toward screen center
+        binding.ivFloatTabArrow.rotation = if (nearestRight) 180f else 0f
+        binding.floatingGateBall.setBackgroundResource(
+            when {
+                lifted -> R.drawable.bg_cam_tab_lifted
+                nearestRight -> R.drawable.bg_cam_tab_right
+                else -> R.drawable.bg_cam_tab_left
+            }
+        )
     }
 
-    private fun setFloatExpanded(expanded: Boolean) {
-        if (expanded == isFloatExpanded && floatToggleAnimator == null) return
-        floatToggleAnimator?.cancel()
-        floatToggleAnimator = null
-        binding.floatingGateRoot.animate().cancel()
-        isFloatExpanded = expanded
+    private fun updateCollapsedTabTouchDelegate() {
+        val parent = binding.floatingGateRoot.parent as? View ?: return
+        if (dockPlacement.isExpanded || binding.floatingGateBall.visibility != View.VISIBLE) {
+            parent.touchDelegate = null
+            return
+        }
+        val tab = binding.floatingGateBall
+        val root = binding.floatingGateRoot
+        val hit = Rect()
+        tab.getHitRect(hit)
+        hit.offset(root.x.toInt(), root.y.toInt())
+        val extraW = UiHelpers.dp(this, 22)
+        val extraV = UiHelpers.dp(this, 8)
+        if (dockPlacement.dockedRight) {
+            hit.left = (hit.left - extraW).coerceAtLeast(0)
+        } else {
+            hit.right = (hit.right + extraW).coerceAtMost(parent.width)
+        }
+        hit.top = (hit.top - extraV).coerceAtLeast(0)
+        hit.bottom = (hit.bottom + extraV).coerceAtMost(parent.height)
+        parent.touchDelegate = TouchDelegate(hit, tab)
+    }
+
+    private fun computeRestCenterPx(
+        placement: DockPlacement = dockPlacement,
+        canvasW: Float,
+        canvasH: Float
+    ): Pair<Float, Float> {
+        val (itemW, itemH) = activeDockSizePx(placement.isExpanded)
+        val safe = currentSafeInsets()
+        return if (placement.isExpanded) {
+            FloatingDockMath.expandedCenter(
+                placement = placement,
+                itemWidth = itemW,
+                itemHeight = itemH,
+                canvasWidth = canvasW,
+                canvasHeight = canvasH,
+                safeInsets = safe,
+                edgeMargin = dpF(FloatingDockMath.DEFAULT_EDGE_MARGIN_DP),
+                topClearance = dpF(FloatingDockMath.DEFAULT_TOP_CLEARANCE_DP),
+                bottomClearance = dpF(FloatingDockMath.DEFAULT_BOTTOM_CLEARANCE_DP)
+            )
+        } else {
+            FloatingDockMath.collapsedTabCenter(
+                dockedRight = placement.dockedRight,
+                yFraction = placement.yFraction,
+                tabWidth = itemW,
+                tabHeight = itemH,
+                canvasWidth = canvasW,
+                canvasHeight = canvasH,
+                safeInsets = safe,
+                topClearance = dpF(FloatingDockMath.DEFAULT_TOP_CLEARANCE_DP),
+                bottomClearance = dpF(FloatingDockMath.DEFAULT_BOTTOM_CLEARANCE_DP)
+            )
+        }
+    }
+
+    private fun applyDockPosition(animate: Boolean) {
+        val root = binding.floatingGateRoot
+        val parent = root.parent as? View ?: return
+        if (parent.width <= 1 || parent.height <= 1) return
+
+        val (itemW, itemH) = activeDockSizePx(dockPlacement.isExpanded)
+        val (cx, cy) = computeRestCenterPx(dockPlacement, parent.width.toFloat(), parent.height.toFloat())
+        val targetX = cx - itemW / 2f
+        val targetY = cy - itemH / 2f
+        updateDockDirectionVisuals(dockPlacement.dockedRight, lifted = isDockDragging)
+
+        dockPosAnimator?.cancel()
+        dockPosAnimator = null
+        if (!animate) {
+            root.x = targetX
+            root.y = targetY
+            root.scaleX = 1f
+            root.scaleY = 1f
+            updateCollapsedTabTouchDelegate()
+            return
+        }
+
+        val startX = root.x
+        val startY = root.y
+        val startScale = root.scaleX
+        dockPosAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 320L
+            interpolator = OvershootInterpolator(0.55f)
+            addUpdateListener { a ->
+                val t = a.animatedValue as Float
+                root.x = startX + (targetX - startX) * t
+                root.y = startY + (targetY - startY) * t
+                val s = startScale + (1f - startScale) * t
+                root.scaleX = s
+                root.scaleY = s
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    dockPosAnimator = null
+                    root.scaleX = 1f
+                    root.scaleY = 1f
+                    updateCollapsedTabTouchDelegate()
+                }
+            })
+            start()
+        }
+    }
+
+    private fun collapseDockToNearestEdge() {
+        val root = binding.floatingGateRoot
+        val parent = root.parent as? View ?: return
+        if (parent.width <= 1 || parent.height <= 1) return
+
+        dockPosAnimator?.cancel()
+        dockToggleAnimator?.cancel()
+        UiHelpers.hapticTap(binding.floatingDragHeader)
+        wakeDockTemporarily()
+
+        val (expW, _) = activeDockSizePx(expanded = true)
+        val curCx = root.x + expW / 2f
+        val nearestRight = FloatingDockMath.nearestEdgeIsRight(curCx, parent.width.toFloat())
+        val next = DockPlacement(
+            isExpanded = false,
+            dockedRight = nearestRight,
+            isSnappedToEdge = true,
+            xFraction = if (nearestRight) 1f else 0f,
+            yFraction = dockPlacement.yFraction
+        )
+        dockPlacement = next
+        app.prefs.camDockPlacement = next
+        updateDockDirectionVisuals(nearestRight, lifted = false)
+
+        val (tabW, tabH) = activeDockSizePx(expanded = false)
+        val (endCx, endCy) = computeRestCenterPx(next, parent.width.toFloat(), parent.height.toFloat())
+        val startX = root.x
+        val startY = root.y
+        val endX = endCx - tabW / 2f
+        val endY = endCy - tabH / 2f
 
         val exp = binding.floatingGateExpanded
-        val ball = binding.floatingGateBall
-        alignFloatingChildrenToEdge(isFloatRightEdge)
-
-        // Anchor scale pivot directly at the docked edge so capsule shrinks/expands smoothly into the ball
-        exp.pivotX = if (isFloatRightEdge) {
-            exp.width.takeIf { it > 0 }?.toFloat() ?: UiHelpers.dp(this, 68).toFloat()
-        } else {
-            0f
-        }
-        exp.pivotY = (exp.height.takeIf { it > 0 }?.toFloat() ?: UiHelpers.dp(this, 160).toFloat()) / 2f
-        ball.pivotX = if (isFloatRightEdge) {
-            ball.width.takeIf { it > 0 }?.toFloat() ?: UiHelpers.dp(this, 48).toFloat()
-        } else {
-            0f
-        }
-        ball.pivotY = (ball.height.takeIf { it > 0 }?.toFloat() ?: UiHelpers.dp(this, 48).toFloat()) / 2f
-
+        val tab = binding.floatingGateBall
         exp.visibility = View.VISIBLE
-        ball.visibility = View.VISIBLE
-
-        val expStartScale = if (expanded) 0.56f else 1f
-        val expEndScale = if (expanded) 1f else 0.56f
-        val expStartAlpha = if (expanded) 0f else 1f
-        val expEndAlpha = if (expanded) 1f else 0f
-
-        val ballStartScale = if (expanded) 1f else 0.62f
-        val ballEndScale = if (expanded) 0.62f else 1f
-        val ballStartAlpha = if (expanded) 1f else 0f
-        val ballEndAlpha = if (expanded) 0f else 1f
-
-        exp.scaleX = expStartScale
-        exp.scaleY = expStartScale
-        exp.alpha = expStartAlpha
-        ball.scaleX = ballStartScale
-        ball.scaleY = ballStartScale
-        ball.alpha = ballStartAlpha
+        tab.visibility = View.VISIBLE
+        exp.alpha = 1f
+        tab.alpha = 0f
 
         var cancelled = false
-        floatToggleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = if (expanded) 220L else 180L
-            interpolator = if (expanded) DecelerateInterpolator(1.5f) else AccelerateDecelerateInterpolator()
-            addUpdateListener { anim ->
-                val t = anim.animatedValue as Float
-                val es = expStartScale + (expEndScale - expStartScale) * t
-                exp.scaleX = es
-                exp.scaleY = es
-                exp.alpha = expStartAlpha + (expEndAlpha - expStartAlpha) * t
-
-                val bs = ballStartScale + (ballEndScale - ballStartScale) * t
-                ball.scaleX = bs
-                ball.scaleY = bs
-                ball.alpha = ballStartAlpha + (ballEndAlpha - ballStartAlpha) * t
+        dockToggleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 280L
+            interpolator = DecelerateInterpolator(1.6f)
+            addUpdateListener { a ->
+                val t = a.animatedValue as Float
+                root.x = startX + (endX - startX) * t
+                root.y = startY + (endY - startY) * t
+                val s = 1f - 0.35f * t
+                exp.scaleX = s
+                exp.scaleY = s
+                exp.alpha = 1f - t
+                tab.alpha = t
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationCancel(animation: Animator) {
@@ -530,92 +675,235 @@ class CameraFullscreenActivity : AppCompatActivity() {
 
                 override fun onAnimationEnd(animation: Animator) {
                     if (cancelled) return
-                    floatToggleAnimator = null
-                    exp.visibility = if (isFloatExpanded) View.VISIBLE else View.GONE
-                    ball.visibility = if (isFloatExpanded) View.GONE else View.VISIBLE
+                    dockToggleAnimator = null
+                    exp.visibility = View.GONE
                     exp.scaleX = 1f
                     exp.scaleY = 1f
                     exp.alpha = 1f
-                    ball.scaleX = 1f
-                    ball.scaleY = 1f
-                    ball.alpha = 1f
-                    binding.floatingGateRoot.post { snapFloatingToEdge(animate = false) }
+                    tab.alpha = 1f
+                    root.x = endX
+                    root.y = endY
+                    updateCollapsedTabTouchDelegate()
+                    applyDockOpacity(animated = true)
                 }
             })
             start()
         }
     }
 
+    private fun expandDockFromEdge() {
+        val root = binding.floatingGateRoot
+        val parent = root.parent as? View ?: return
+        if (parent.width <= 1 || parent.height <= 1) return
+
+        dockPosAnimator?.cancel()
+        dockToggleAnimator?.cancel()
+        UiHelpers.hapticTap(binding.floatingGateBall)
+        wakeDockTemporarily()
+
+        val next = DockPlacement(
+            isExpanded = true,
+            dockedRight = dockPlacement.dockedRight,
+            isSnappedToEdge = true,
+            xFraction = if (dockPlacement.dockedRight) 1f else 0f,
+            yFraction = dockPlacement.yFraction
+        )
+        dockPlacement = next
+        app.prefs.camDockPlacement = next
+        updateDockDirectionVisuals(next.dockedRight, lifted = false)
+
+        val (expW, expH) = activeDockSizePx(expanded = true)
+        val (endCx, endCy) = computeRestCenterPx(next, parent.width.toFloat(), parent.height.toFloat())
+        val startX = root.x
+        val startY = root.y
+        val endX = endCx - expW / 2f
+        val endY = endCy - expH / 2f
+
+        val exp = binding.floatingGateExpanded
+        val tab = binding.floatingGateBall
+        tab.visibility = View.VISIBLE
+        exp.visibility = View.VISIBLE
+        exp.alpha = 0f
+        exp.scaleX = 0.65f
+        exp.scaleY = 0.65f
+        tab.alpha = 1f
+        parent.touchDelegate = null
+
+        var cancelled = false
+        dockToggleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 300L
+            interpolator = DecelerateInterpolator(1.6f)
+            addUpdateListener { a ->
+                val t = a.animatedValue as Float
+                root.x = startX + (endX - startX) * t
+                root.y = startY + (endY - startY) * t
+                val s = 0.65f + 0.35f * t
+                exp.scaleX = s
+                exp.scaleY = s
+                exp.alpha = t
+                tab.alpha = 1f - t
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (cancelled) return
+                    dockToggleAnimator = null
+                    tab.visibility = View.GONE
+                    tab.alpha = 1f
+                    exp.scaleX = 1f
+                    exp.scaleY = 1f
+                    exp.alpha = 1f
+                    applyDockPosition(animate = false)
+                    applyDockOpacity(animated = true)
+                }
+            })
+            start()
+        }
+    }
+
+    private fun wakeDockTemporarily() {
+        dockTempAwake = true
+        applyDockOpacity(animated = true)
+        if (overlayVisible) scheduleOverlayAutoHide()
+        dockAwakeJob?.cancel()
+        dockAwakeJob = lifecycleScope.launch {
+            delay(2500L)
+            dockTempAwake = false
+            applyDockOpacity(animated = true)
+        }
+    }
+
+    private fun applyDockOpacity(animated: Boolean) {
+        val targetAlpha = if (isDockDragging || dockTempAwake || overlayVisible) {
+            1.0f
+        } else if (dockPlacement.isExpanded) {
+            0.72f
+        } else {
+            0.55f
+        }
+        val root = binding.floatingGateRoot
+        if (animated) {
+            root.animate().alpha(targetAlpha).setDuration(220L).start()
+        } else {
+            root.alpha = targetAlpha
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
-    private fun attachDraggable(handle: View, onTap: () -> Unit) {
+    private fun attachDockDraggable(handle: View, isTabHandle: Boolean, onTap: () -> Unit) {
         var downRawX = 0f
         var downRawY = 0f
-        var startX = 0f
-        var startY = 0f
+        var startCenterX = 0f
+        var startCenterY = 0f
         var dragging = false
+        var tracker: VelocityTracker? = null
 
         handle.setOnTouchListener { _, ev ->
+            if (isDockHoldingButton) return@setOnTouchListener false
             val root = binding.floatingGateRoot
             val parent = root.parent as? View ?: return@setOnTouchListener false
+            val (itemW, itemH) = activeDockSizePx(dockPlacement.isExpanded)
+
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    dockPosAnimator?.cancel()
+                    dockPosAnimator = null
+                    dockToggleAnimator?.cancel()
+                    dockToggleAnimator = null
+                    tracker?.recycle()
+                    tracker = VelocityTracker.obtain().also { it.addMovement(ev) }
                     downRawX = ev.rawX
                     downRawY = ev.rawY
-                    startX = root.x
-                    startY = root.y
+                    startCenterX = root.x + itemW / 2f
+                    startCenterY = root.y + itemH / 2f
                     dragging = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    tracker?.addMovement(ev)
                     val dx = ev.rawX - downRawX
                     val dy = ev.rawY - downRawY
                     if (!dragging && hypot(dx.toDouble(), dy.toDouble()) > touchSlop) {
                         dragging = true
-                        floatToggleAnimator?.cancel()
-                        floatToggleAnimator = null
+                        isDockDragging = true
+                        parent.touchDelegate = null
+                        wakeDockTemporarily()
+                        root.animate().scaleX(1.04f).scaleY(1.04f).setDuration(140L).start()
+                        root.elevation = dpF(16f)
+                        if (isTabHandle) {
+                            updateDockDirectionVisuals(liveNearestRight, lifted = true)
+                        }
                     }
                     if (dragging) {
-                        val pad = UiHelpers.dp(this, 8).toFloat()
-                        val minX = pad + safeInsetLeft
-                        val minY = pad + safeInsetTop
-                        val maxX = (parent.width - root.width - pad - safeInsetRight).coerceAtLeast(minX)
-                        val maxY = (parent.height - root.height - pad - safeInsetBottom).coerceAtLeast(minY)
-                        root.x = (startX + dx).coerceIn(minX, maxX)
-                        root.y = (startY + dy).coerceIn(minY, maxY)
+                        val canvasW = parent.width.toFloat()
+                        val canvasH = parent.height.toFloat()
+                        val (cx, cy) = FloatingDockMath.clampCenter(
+                            x = startCenterX + dx,
+                            y = startCenterY + dy,
+                            itemWidth = itemW,
+                            itemHeight = itemH,
+                            canvasWidth = canvasW,
+                            canvasHeight = canvasH,
+                            safeInsets = currentSafeInsets(),
+                            edgeMargin = if (dockPlacement.isExpanded) dpF(FloatingDockMath.DEFAULT_EDGE_MARGIN_DP) else 0f,
+                            topClearance = dpF(FloatingDockMath.DEFAULT_TOP_CLEARANCE_DP),
+                            bottomClearance = dpF(FloatingDockMath.DEFAULT_BOTTOM_CLEARANCE_DP)
+                        )
+                        // Direct 1:1 center tracking with zero animation lag
+                        root.x = cx - itemW / 2f
+                        root.y = cy - itemH / 2f
+                        val nearest = FloatingDockMath.nearestEdgeIsRight(cx, canvasW)
+                        if (nearest != liveNearestRight) {
+                            updateDockDirectionVisuals(nearest, lifted = isTabHandle)
+                        }
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    tracker?.addMovement(ev)
+                    tracker?.computeCurrentVelocity(1000)
+                    val velX = tracker?.xVelocity ?: 0f
+                    tracker?.recycle()
+                    tracker = null
+
                     if (dragging) {
-                        snapFloatingToEdge(animate = true)
+                        isDockDragging = false
+                        root.elevation = dpF(12f)
+                        val canvasW = parent.width.toFloat()
+                        val canvasH = parent.height.toFloat()
+                        val endCx = root.x + itemW / 2f
+                        val endCy = root.y + itemH / 2f
+                        val predictedX = if (dockPlacement.isExpanded) endCx else (endCx + velX * 0.12f)
+                        val next = FloatingDockMath.resolveDropPlacement(
+                            isExpanded = dockPlacement.isExpanded,
+                            predictedX = predictedX,
+                            finalY = endCy,
+                            itemWidth = itemW,
+                            itemHeight = itemH,
+                            canvasWidth = canvasW,
+                            canvasHeight = canvasH,
+                            safeInsets = currentSafeInsets(),
+                            edgeMargin = dpF(FloatingDockMath.DEFAULT_EDGE_MARGIN_DP),
+                            magneticThreshold = dpF(FloatingDockMath.DEFAULT_MAGNETIC_THRESHOLD_DP),
+                            topClearance = dpF(FloatingDockMath.DEFAULT_TOP_CLEARANCE_DP),
+                            bottomClearance = dpF(FloatingDockMath.DEFAULT_BOTTOM_CLEARANCE_DP)
+                        )
+                        dockPlacement = next
+                        app.prefs.camDockPlacement = next
+                        updateDockDirectionVisuals(next.dockedRight, lifted = false)
+                        applyDockPosition(animate = true)
+                        wakeDockTemporarily()
                     } else {
-                        UiHelpers.hapticTap(handle)
                         onTap()
                     }
+                    dragging = false
                     true
                 }
                 else -> false
             }
-        }
-    }
-
-    private fun snapFloatingToEdge(animate: Boolean) {
-        val root = binding.floatingGateRoot
-        val parent = root.parent as? View ?: return
-        val margin = UiHelpers.dp(this, 14).toFloat()
-        val minX = margin + safeInsetLeft
-        val minY = margin + safeInsetTop + UiHelpers.dp(this, 44).toFloat()
-        val maxX = (parent.width - root.width - margin - safeInsetRight).coerceAtLeast(minX)
-        val maxY = (parent.height - root.height - margin - safeInsetBottom - UiHelpers.dp(this, 48).toFloat()).coerceAtLeast(minY)
-        val targetX = if (root.width <= 0) maxX else if (root.x + root.width / 2f < parent.width / 2f) minX else maxX
-        isFloatRightEdge = (targetX == maxX)
-        alignFloatingChildrenToEdge(isFloatRightEdge)
-        val targetY = root.y.coerceIn(minY, maxY)
-        if (animate) {
-            root.animate().x(targetX).y(targetY).setDuration(180L).setInterpolator(DecelerateInterpolator()).start()
-        } else {
-            root.x = targetX
-            root.y = targetY
         }
     }
 
@@ -627,7 +915,9 @@ class CameraFullscreenActivity : AppCompatActivity() {
                 MotionEvent.ACTION_DOWN -> {
                     UiHelpers.animatePress(v, true)
                     UiHelpers.hapticTap(v)
+                    wakeDockTemporarily()
                     if (mode == RelayMode.MOMENTARY_HOLD) {
+                        isDockHoldingButton = true
                         v.isPressed = true
                         startHold(dev, ch)
                         true
@@ -638,6 +928,7 @@ class CameraFullscreenActivity : AppCompatActivity() {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     UiHelpers.animatePress(v, false)
                     if (mode == RelayMode.MOMENTARY_HOLD) {
+                        isDockHoldingButton = false
                         v.isPressed = false
                         stopHold(dev, ch)
                         true
@@ -752,8 +1043,13 @@ class CameraFullscreenActivity : AppCompatActivity() {
         super.onPause()
         holdJob?.cancel()
         controlsHideJob?.cancel()
-        floatToggleAnimator?.cancel()
-        floatToggleAnimator = null
+        dockAwakeJob?.cancel()
+        dockPosAnimator?.cancel()
+        dockPosAnimator = null
+        dockToggleAnimator?.cancel()
+        dockToggleAnimator = null
+        isDockHoldingButton = false
+        isDockDragging = false
         val player = exoPlayer
         if (player != null && isFinishing) {
             val frame = try {
@@ -781,8 +1077,11 @@ class CameraFullscreenActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        floatToggleAnimator?.cancel()
-        floatToggleAnimator = null
+        dockAwakeJob?.cancel()
+        dockPosAnimator?.cancel()
+        dockPosAnimator = null
+        dockToggleAnimator?.cancel()
+        dockToggleAnimator = null
         GateButtonFeedback.cancelAll(binding.bgFloatCh1, binding.bgFloatCh2)
         if (!isHandingOffBack) {
             stopStream(freezeFrame = false)

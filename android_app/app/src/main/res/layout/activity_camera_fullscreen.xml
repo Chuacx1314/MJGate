@@ -234,19 +234,18 @@
             app:tint="@color/mj_white" />
     </LinearLayout>
 
-    <!-- In-App Draggable & Edge-Snapping Floating Gate Capsule (NO system overlay permission) -->
+    <!-- In-App Smart Magnetic Floating Gate Dock (aligned 1:1 with iOS v1.2.0; NO system overlay permission) -->
     <FrameLayout
         android:id="@+id/floatingGateRoot"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="end|center_vertical"
-        android:layout_marginEnd="14dp"
+        android:layout_gravity="top|start"
         android:elevation="12dp">
 
-        <!-- Expanded Capsule -->
+        <!-- Expanded Capsule (64dp wide, vertical centered drag handle + collapse chevron) -->
         <LinearLayout
             android:id="@+id/floatingGateExpanded"
-            android:layout_width="68dp"
+            android:layout_width="64dp"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_cam_capsule"
             android:gravity="center_horizontal"
@@ -258,25 +257,26 @@
 
             <LinearLayout
                 android:id="@+id/floatingDragHeader"
-                android:layout_width="match_parent"
-                android:layout_height="26dp"
+                android:layout_width="52dp"
+                android:layout_height="30dp"
+                android:clickable="true"
+                android:focusable="true"
                 android:gravity="center"
-                android:orientation="horizontal">
+                android:orientation="vertical">
 
                 <View
-                    android:layout_width="20dp"
-                    android:layout_height="3dp"
-                    android:background="@drawable/bg_pill_tonal" />
+                    android:layout_width="24dp"
+                    android:layout_height="3.5dp"
+                    android:background="@drawable/bg_pill_tonal"
+                    android:backgroundTint="#6BFFFFFF" />
 
                 <ImageView
                     android:id="@+id/btnCollapseFloat"
-                    android:layout_width="20dp"
-                    android:layout_height="20dp"
-                    android:layout_marginStart="4dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
-                    android:padding="2dp"
+                    android:layout_width="12dp"
+                    android:layout_height="12dp"
+                    android:layout_marginTop="3dp"
                     android:src="@drawable/ic_chevron_right"
-                    app:tint="@color/mj_text_secondary" />
+                    app:tint="#E6FFFFFF" />
             </LinearLayout>
 
             <!-- CH1 Floating Button -->
@@ -284,7 +284,7 @@
                 android:id="@+id/btnFloatCh1"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
+                android:layout_marginTop="8dp"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center_horizontal"
@@ -292,8 +292,8 @@
 
                 <FrameLayout
                     android:id="@+id/bgFloatCh1"
-                    android:layout_width="46dp"
-                    android:layout_height="46dp"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
                     android:background="@drawable/bg_circle_white"
                     android:clickable="false"
                     android:duplicateParentState="true"
@@ -301,8 +301,8 @@
 
                     <ImageView
                         android:id="@+id/ivFloatCh1Icon"
-                        android:layout_width="22dp"
-                        android:layout_height="22dp"
+                        android:layout_width="21dp"
+                        android:layout_height="21dp"
                         android:layout_gravity="center"
                         android:src="@drawable/ic_gate_double"
                         app:tint="@color/mj_on_white" />
@@ -315,20 +315,18 @@
                     android:layout_marginTop="3dp"
                     android:ellipsize="end"
                     android:maxLines="1"
+                    android:maxWidth="52dp"
                     android:text="大门"
                     android:textColor="@color/mj_text_primary"
                     android:textSize="10sp" />
             </LinearLayout>
-
-            <Space
-                android:layout_width="1dp"
-                android:layout_height="10dp" />
 
             <!-- CH2 Floating Button -->
             <LinearLayout
                 android:id="@+id/btnFloatCh2"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center_horizontal"
@@ -336,8 +334,8 @@
 
                 <FrameLayout
                     android:id="@+id/bgFloatCh2"
-                    android:layout_width="46dp"
-                    android:layout_height="46dp"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
                     android:background="@drawable/bg_circle_white"
                     android:clickable="false"
                     android:duplicateParentState="true"
@@ -345,8 +343,8 @@
 
                     <ImageView
                         android:id="@+id/ivFloatCh2Icon"
-                        android:layout_width="22dp"
-                        android:layout_height="22dp"
+                        android:layout_width="21dp"
+                        android:layout_height="21dp"
                         android:layout_gravity="center"
                         android:src="@drawable/ic_gate_single"
                         app:tint="@color/mj_on_white" />
@@ -359,29 +357,31 @@
                     android:layout_marginTop="3dp"
                     android:ellipsize="end"
                     android:maxLines="1"
+                    android:maxWidth="52dp"
                     android:text="单扇门"
-                    android:textColor="@color/mj_text_secondary"
+                    android:textColor="@color/mj_text_primary"
                     android:textSize="10sp" />
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Collapsed Floating Ball -->
+        <!-- Collapsed Flush Edge-Peek Tab (28x56dp) -->
         <FrameLayout
             android:id="@+id/floatingGateBall"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:background="@drawable/bg_cam_capsule"
+            android:layout_width="28dp"
+            android:layout_height="56dp"
+            android:background="@drawable/bg_cam_tab_right"
             android:clickable="true"
             android:focusable="true"
             android:visibility="gone">
 
             <ImageView
-                android:id="@+id/ivFloatBallIcon"
-                android:layout_width="22dp"
-                android:layout_height="22dp"
+                android:id="@+id/ivFloatTabArrow"
+                android:layout_width="14dp"
+                android:layout_height="14dp"
                 android:layout_gravity="center"
-                android:src="@drawable/ic_gate_double"
-                app:tint="@color/mj_white" />
+                android:rotation="180"
+                android:src="@drawable/ic_chevron_right"
+                app:tint="#F2FFFFFF" />
         </FrameLayout>
     </FrameLayout>
 </FrameLayout>

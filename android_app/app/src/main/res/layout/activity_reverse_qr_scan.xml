@@ -44,8 +44,9 @@
         android:paddingBottom="28dp">
 
         <FrameLayout
-            android:layout_width="272dp"
-            android:layout_height="272dp"
+            android:id="@+id/reverseCamContainer"
+            android:layout_width="284dp"
+            android:layout_height="284dp"
             android:background="@drawable/bg_card_lg"
             android:clipToOutline="true">
 
@@ -63,6 +64,13 @@
                 android:src="@drawable/ic_qr"
                 app:tint="@color/mj_text_muted" />
 
+            <View
+                android:id="@+id/vReverseFocusRing"
+                android:layout_width="56dp"
+                android:layout_height="56dp"
+                android:background="@drawable/bg_focus_ring"
+                android:visibility="gone" />
+
             <ImageView
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
@@ -70,14 +78,56 @@
                 android:src="@drawable/ic_qr_corners" />
         </FrameLayout>
 
+        <LinearLayout
+            android:id="@+id/rowReverseScanTools"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/btnReverseZoom"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:background="@drawable/bg_pill_tonal"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:text="变焦 1.0x"
+                android:textColor="@color/mj_text_primary"
+                android:textSize="12sp" />
+
+            <Space
+                android:layout_width="10dp"
+                android:layout_height="1dp" />
+
+            <TextView
+                android:id="@+id/btnReverseTorch"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:background="@drawable/bg_pill_tonal"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:text="补光灯"
+                android:textColor="@color/mj_text_primary"
+                android:textSize="12sp" />
+        </LinearLayout>
+
         <TextView
             android:id="@+id/tvReverseStatus"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
+            android:layout_marginTop="18dp"
             android:gravity="center"
             android:lineSpacingExtra="4dp"
-            android:text="请对准车机「车机接收」页面上的二维码\n将通过 AES-128-GCM 加密直传（免输码）"
+            android:text="请对准车机「车机接收」页面上的二维码\n点画面可对焦 · 拉远 20–30cm 切换 1.5x/2x"
             android:textColor="@color/mj_text_secondary"
             android:textSize="14sp" />
 

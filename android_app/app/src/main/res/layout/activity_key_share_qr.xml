@@ -88,14 +88,17 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="20dp"
                 android:background="@drawable/bg_card_lg"
-                android:padding="28dp">
+                android:padding="18dp">
 
                 <FrameLayout
-                    android:layout_width="228dp"
-                    android:layout_height="228dp"
+                    android:id="@+id/qrShareFrame"
+                    android:layout_width="276dp"
+                    android:layout_height="276dp"
                     android:layout_gravity="center"
                     android:background="@drawable/bg_qr_white_frame"
-                    android:padding="16dp">
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:padding="12dp">
 
                     <ImageView
                         android:id="@+id/ivShareQr"
@@ -106,9 +109,18 @@
             </FrameLayout>
 
             <TextView
+                android:id="@+id/tvQrTapHint"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
+                android:layout_marginTop="10dp"
+                android:text="点击二维码可全屏高亮放大（便于 20–30cm 对焦）"
+                android:textColor="@color/mj_text_muted"
+                android:textSize="11sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
                 android:text="密钥仅此一次展示，关闭后固件永不再回传"
                 android:textColor="@color/mj_text_secondary"
                 android:textSize="12sp" />

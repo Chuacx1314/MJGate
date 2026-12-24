@@ -80,6 +80,8 @@ class MainActivity : AppCompatActivity() {
     private var camVideoWidth = 0
     private var camVideoHeight = 0
     private var isHandingOffCamera = false
+    private var hasSavedCamState = false
+    private var camResumeConnecting = false
     private var camRefreshAnimator: ObjectAnimator? = null
     private var camOverlayVisible = true
     private var camSnapJob: Job? = null
@@ -99,6 +101,12 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState != null) {
+            hasSavedCamState = true
+            isCamHd = savedInstanceState.getBoolean(STATE_CAM_IS_HD, app.prefs.cameraDefaultHd)
+            isCamMuted = savedInstanceState.getBoolean(STATE_CAM_IS_MUTED, true)
+            camResumeConnecting = savedInstanceState.getBoolean(STATE_CAM_RESUME_CONNECTING, false)
+        }
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
         UiHelpers.applySystemBarInsets(this, binding.root)
@@ -143,6 +151,13 @@ class MainActivity : AppCompatActivity() {
         setupCameraControls()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_CAM_IS_HD, isCamHd)
+        outState.putBoolean(STATE_CAM_IS_MUTED, isCamMuted)
+        outState.putBoolean(STATE_CAM_RESUME_CONNECTING, camResumeConnecting || (camStreamJob?.isActive == true && exoPlayer == null))
+    }
+
     override fun onResume() {
         super.onResume()
         val dev = app.repo.getActiveDevice()
@@ -162,9 +177,12 @@ class MainActivity : AppCompatActivity() {
         updateDisconnectApButton()
         renderTransportModePill()
         val resumedLive = if (isCameraModeActive(dev)) tryClaimReturnedCamera(dev) else false
-        if (!resumedLive) {
+        if (!resumedLive && !hasSavedCamState) {
             isCamHd = app.prefs.cameraDefaultHd
         }
+        val shouldReconnect = camResumeConnecting
+        camResumeConnecting = false
+        hasSavedCamState = false
         renderProfile(dev)
         requestStartupPermissionsOnce()
         ProximityService.refreshIfActive(this)
@@ -173,7 +191,11 @@ class MainActivity : AppCompatActivity() {
         if (isCameraModeActive(dev)) {
             updateCameraControlIcons(dev)
             if (!resumedLive) {
-                loadCameraSnapshot(dev, forceRefresh = false)
+                if (shouldReconnect) {
+                    startCameraStream(dev)
+                } else {
+                    loadCameraSnapshot(dev, forceRefresh = false)
+                }
             }
         }
     }
@@ -200,9 +222,42 @@ class MainActivity : AppCompatActivity() {
         camSnapJob = null
         setSnapshotRefreshing(false)
         camOverlayHideJob?.cancel()
+        if (isChangingConfigurations && !isHandingOffCamera) {
+            val player = exoPlayer
+            if (player != null) {
+                val frame = try {
+                    if (binding.camPreviewView.textureView.isAvailable &&
+                        binding.camPreviewView.textureView.visibility == View.VISIBLE
+                    ) {
+                        binding.camPreviewView.textureView.bitmap
+                    } else {
+                        null
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                activePlayerListener?.let { l -> player.removeListener(l) }
+                activePlayerListener = null
+                player.clearVideoTextureView(binding.camPreviewView.textureView)
+                if (app.cameraSession.beginHandoff(this, frame)) {
+                    exoPlayer = null
+                    isCamPlaying = false
+                    isHandingOffCamera = true
+                    return
+                }
+            } else if (camStreamJob?.isActive == true) {
+                camResumeConnecting = true
+            }
+        }
         if (!isHandingOffCamera) {
             stopCameraStream(freezeLastFrame = true)
         }
+    }
+
+    companion object {
+        private const val STATE_CAM_IS_HD = "cam_is_hd"
+        private const val STATE_CAM_IS_MUTED = "cam_is_muted"
+        private const val STATE_CAM_RESUME_CONNECTING = "cam_resume_connecting"
     }
 
     override fun onDestroy() {

@@ -26,237 +26,253 @@
             app:tint="@color/mj_white" />
     </FrameLayout>
 
-    <!-- 2A. Expanded Style: Side Capsule (compact vertical icon buttons) -->
+    <!-- 2A. Expanded Style: Side Capsule (balanced CH1/CH2 row + centered collapse below) -->
     <LinearLayout
         android:id="@+id/sysFloatExpanded"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:background="@drawable/bg_cam_capsule"
         android:elevation="10dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
         android:paddingStart="10dp"
-        android:paddingTop="8dp"
-        android:paddingEnd="8dp"
-        android:paddingBottom="8dp"
+        android:paddingTop="10dp"
+        android:paddingEnd="10dp"
+        android:paddingBottom="4dp"
         android:visibility="gone">
 
         <LinearLayout
-            android:id="@+id/btnSysFloatCh1"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center_horizontal"
-            android:minWidth="52dp"
-            android:orientation="vertical"
-            android:paddingStart="4dp"
-            android:paddingEnd="4dp">
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-            <FrameLayout
-                android:id="@+id/bgSysFloatCh1"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
-                android:background="@drawable/bg_circle_white"
-                android:clickable="false"
-                android:duplicateParentState="true"
-                android:focusable="false">
-
-                <ImageView
-                    android:id="@+id/ivSysFloatCh1Icon"
-                    android:layout_width="22dp"
-                    android:layout_height="22dp"
-                    android:layout_gravity="center"
-                    android:src="@drawable/ic_gate_double"
-                    app:tint="@color/mj_on_white" />
-            </FrameLayout>
-
-            <TextView
-                android:id="@+id/tvSysFloatCh1"
+            <LinearLayout
+                android:id="@+id/btnSysFloatCh1"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="大门"
-                android:textColor="@color/mj_text_primary"
-                android:textSize="11sp" />
-        </LinearLayout>
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_horizontal"
+                android:minWidth="52dp"
+                android:orientation="vertical"
+                android:paddingStart="4dp"
+                android:paddingEnd="4dp">
 
-        <Space
-            android:layout_width="8dp"
-            android:layout_height="1dp" />
+                <FrameLayout
+                    android:id="@+id/bgSysFloatCh1"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:background="@drawable/bg_circle_white"
+                    android:clickable="false"
+                    android:duplicateParentState="true"
+                    android:focusable="false">
 
-        <LinearLayout
-            android:id="@+id/btnSysFloatCh2"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center_horizontal"
-            android:minWidth="52dp"
-            android:orientation="vertical"
-            android:paddingStart="4dp"
-            android:paddingEnd="4dp">
+                    <ImageView
+                        android:id="@+id/ivSysFloatCh1Icon"
+                        android:layout_width="22dp"
+                        android:layout_height="22dp"
+                        android:layout_gravity="center"
+                        android:src="@drawable/ic_gate_double"
+                        app:tint="@color/mj_on_white" />
+                </FrameLayout>
 
-            <FrameLayout
-                android:id="@+id/bgSysFloatCh2"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
-                android:background="@drawable/bg_circle_white"
-                android:clickable="false"
-                android:duplicateParentState="true"
-                android:focusable="false">
+                <TextView
+                    android:id="@+id/tvSysFloatCh1"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="大门"
+                    android:textColor="@color/mj_text_primary"
+                    android:textSize="11sp" />
+            </LinearLayout>
 
-                <ImageView
-                    android:id="@+id/ivSysFloatCh2Icon"
-                    android:layout_width="22dp"
-                    android:layout_height="22dp"
-                    android:layout_gravity="center"
-                    android:src="@drawable/ic_gate_single"
-                    app:tint="@color/mj_on_white" />
-            </FrameLayout>
+            <Space
+                android:layout_width="10dp"
+                android:layout_height="1dp" />
 
-            <TextView
-                android:id="@+id/tvSysFloatCh2"
+            <LinearLayout
+                android:id="@+id/btnSysFloatCh2"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="单扇门"
-                android:textColor="@color/mj_text_primary"
-                android:textSize="11sp" />
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_horizontal"
+                android:minWidth="52dp"
+                android:orientation="vertical"
+                android:paddingStart="4dp"
+                android:paddingEnd="4dp">
+
+                <FrameLayout
+                    android:id="@+id/bgSysFloatCh2"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:background="@drawable/bg_circle_white"
+                    android:clickable="false"
+                    android:duplicateParentState="true"
+                    android:focusable="false">
+
+                    <ImageView
+                        android:id="@+id/ivSysFloatCh2Icon"
+                        android:layout_width="22dp"
+                        android:layout_height="22dp"
+                        android:layout_gravity="center"
+                        android:src="@drawable/ic_gate_single"
+                        app:tint="@color/mj_on_white" />
+                </FrameLayout>
+
+                <TextView
+                    android:id="@+id/tvSysFloatCh2"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="单扇门"
+                    android:textColor="@color/mj_text_primary"
+                    android:textSize="11sp" />
+            </LinearLayout>
         </LinearLayout>
 
         <ImageButton
             android:id="@+id/btnSysFloatCollapse"
-            android:layout_width="32dp"
-            android:layout_height="42dp"
-            android:layout_marginStart="2dp"
+            android:layout_width="match_parent"
+            android:layout_height="24dp"
+            android:layout_marginTop="2dp"
             android:background="@android:color/transparent"
-            android:padding="6dp"
+            android:padding="2dp"
+            android:scaleType="centerInside"
             android:src="@drawable/ic_chevron_right"
             app:tint="@color/mj_text_secondary" />
     </LinearLayout>
 
-    <!-- 2B. Expanded Style: Top-Center Car Dynamic Island (large blind-tap side-by-side buttons) -->
+    <!-- 2B. Expanded Style: Top-Center Car Dynamic Island (symmetrical CH1/CH2 row + centered collapse below) -->
     <LinearLayout
         android:id="@+id/sysFloatIsland"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:background="@drawable/bg_floating_island"
         android:elevation="12dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
         android:paddingStart="12dp"
         android:paddingTop="10dp"
-        android:paddingEnd="8dp"
-        android:paddingBottom="10dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="4dp"
         android:visibility="gone">
 
         <LinearLayout
-            android:id="@+id/btnIslandCh1"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:background="@drawable/bg_island_btn_slot"
-            android:clickable="true"
-            android:focusable="true"
             android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="10dp"
-            android:paddingTop="8dp"
-            android:paddingEnd="16dp"
-            android:paddingBottom="8dp">
+            android:orientation="horizontal">
 
-            <FrameLayout
-                android:id="@+id/bgIslandCh1"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:background="@drawable/bg_circle_white"
-                android:clickable="false"
-                android:duplicateParentState="true"
-                android:focusable="false">
-
-                <ImageView
-                    android:id="@+id/ivIslandCh1Icon"
-                    android:layout_width="24dp"
-                    android:layout_height="24dp"
-                    android:layout_gravity="center"
-                    android:src="@drawable/ic_gate_double"
-                    app:tint="@color/mj_on_white" />
-            </FrameLayout>
-
-            <TextView
-                android:id="@+id/tvIslandCh1"
+            <LinearLayout
+                android:id="@+id/btnIslandCh1"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="大门"
-                android:textColor="@color/mj_text_primary"
-                android:textSize="16sp"
-                android:textStyle="bold" />
-        </LinearLayout>
+                android:background="@drawable/bg_island_btn_slot"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="10dp"
+                android:paddingTop="8dp"
+                android:paddingEnd="16dp"
+                android:paddingBottom="8dp">
 
-        <Space
-            android:layout_width="10dp"
-            android:layout_height="1dp" />
+                <FrameLayout
+                    android:id="@+id/bgIslandCh1"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="@drawable/bg_circle_white"
+                    android:clickable="false"
+                    android:duplicateParentState="true"
+                    android:focusable="false">
 
-        <LinearLayout
-            android:id="@+id/btnIslandCh2"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_island_btn_slot"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="10dp"
-            android:paddingTop="8dp"
-            android:paddingEnd="16dp"
-            android:paddingBottom="8dp">
+                    <ImageView
+                        android:id="@+id/ivIslandCh1Icon"
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:layout_gravity="center"
+                        android:src="@drawable/ic_gate_double"
+                        app:tint="@color/mj_on_white" />
+                </FrameLayout>
 
-            <FrameLayout
-                android:id="@+id/bgIslandCh2"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:background="@drawable/bg_circle_white"
-                android:clickable="false"
-                android:duplicateParentState="true"
-                android:focusable="false">
+                <TextView
+                    android:id="@+id/tvIslandCh1"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="大门"
+                    android:textColor="@color/mj_text_primary"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
 
-                <ImageView
-                    android:id="@+id/ivIslandCh2Icon"
-                    android:layout_width="24dp"
-                    android:layout_height="24dp"
-                    android:layout_gravity="center"
-                    android:src="@drawable/ic_gate_single"
-                    app:tint="@color/mj_on_white" />
-            </FrameLayout>
+            <Space
+                android:layout_width="10dp"
+                android:layout_height="1dp" />
 
-            <TextView
-                android:id="@+id/tvIslandCh2"
+            <LinearLayout
+                android:id="@+id/btnIslandCh2"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="单扇门"
-                android:textColor="@color/mj_text_primary"
-                android:textSize="16sp"
-                android:textStyle="bold" />
+                android:background="@drawable/bg_island_btn_slot"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="10dp"
+                android:paddingTop="8dp"
+                android:paddingEnd="16dp"
+                android:paddingBottom="8dp">
+
+                <FrameLayout
+                    android:id="@+id/bgIslandCh2"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="@drawable/bg_circle_white"
+                    android:clickable="false"
+                    android:duplicateParentState="true"
+                    android:focusable="false">
+
+                    <ImageView
+                        android:id="@+id/ivIslandCh2Icon"
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:layout_gravity="center"
+                        android:src="@drawable/ic_gate_single"
+                        app:tint="@color/mj_on_white" />
+                </FrameLayout>
+
+                <TextView
+                    android:id="@+id/tvIslandCh2"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="单扇门"
+                    android:textColor="@color/mj_text_primary"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
         </LinearLayout>
 
         <ImageButton
             android:id="@+id/btnIslandCollapse"
-            android:layout_width="36dp"
-            android:layout_height="44dp"
-            android:layout_marginStart="6dp"
+            android:layout_width="match_parent"
+            android:layout_height="26dp"
+            android:layout_marginTop="2dp"
             android:background="@android:color/transparent"
-            android:padding="8dp"
+            android:padding="2dp"
             android:rotation="-90"
+            android:scaleType="centerInside"
             android:src="@drawable/ic_chevron_right"
             app:tint="@color/mj_text_secondary" />
     </LinearLayout>

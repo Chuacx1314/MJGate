@@ -10,6 +10,9 @@ import com.mjgate.model.BleNameValidator
 import com.mjgate.model.BleShareProtocol
 import com.mjgate.model.ButtonCircleStyle
 import com.mjgate.model.ClassicBtShareProtocol
+import com.mjgate.model.DockPlacement
+import com.mjgate.model.DockSafeInsets
+import com.mjgate.model.FloatingDockMath
 import com.mjgate.model.GateApiException
 import com.mjgate.model.GateDeviceProfile
 import com.mjgate.model.GateIconCatalog
@@ -59,6 +62,7 @@ import com.mjgate.ui.CameraHandoffMatcher
 import com.mjgate.transport.WifiProximityMatcher
 import com.mjgate.update.AppUpdateParser
 import com.mjgate.util.GateFeedbackPalette
+import com.mjgate.util.QrUtils
 import java.io.File
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
@@ -1698,5 +1702,71 @@ class ProtocolAndCryptoTest {
         assertTrue(GateFeedbackPalette.contrastRatio(GateFeedbackPalette.SUCCESS.iconColor, GateFeedbackPalette.SUCCESS.bgColor) >= 9.0)
         assertTrue(GateFeedbackPalette.contrastRatio(GateFeedbackPalette.ERROR.iconColor, GateFeedbackPalette.ERROR.bgColor) >= 3.0)
         assertTrue(GateFeedbackPalette.contrastRatio(GateFeedbackPalette.COOLDOWN.iconColor, GateFeedbackPalette.COOLDOWN.bgColor) >= 3.0)
+    }
+
+    @Test
+    fun v236_floatingDockMath_magneticSnapAndSafeInsets() {
+        val safe = DockSafeInsets(leading = 44f, trailing = 34f, top = 0f, bottom = 21f)
+        val cw = 844f
+        val ch = 390f
+
+        // 1. Within 44dp of left/right safe edges snaps to edge with correct dockedRight
+        val snapLeft = FloatingDockMath.resolveDropPlacement(
+            isExpanded = true, predictedX = safe.leading + 10f + 32f + 20f, finalY = 200f,
+            canvasWidth = cw, canvasHeight = ch, safeInsets = safe
+        )
+        assertTrue(snapLeft.isSnappedToEdge)
+        assertFalse(snapLeft.dockedRight)
+        assertEquals(0f, snapLeft.xFraction, 0.001f)
+
+        val snapRight = FloatingDockMath.resolveDropPlacement(
+            isExpanded = true, predictedX = cw - safe.trailing - 10f - 32f - 25f, finalY = 200f,
+            canvasWidth = cw, canvasHeight = ch, safeInsets = safe
+        )
+        assertTrue(snapRight.isSnappedToEdge)
+        assertTrue(snapRight.dockedRight)
+        assertEquals(1f, snapRight.xFraction, 0.001f)
+
+        // 2. Free-floating middle drops stay unsnapped; dockedRight points to nearest edge
+        val freeLeft = FloatingDockMath.resolveDropPlacement(
+            isExpanded = true, predictedX = 320f, finalY = 190f,
+            canvasWidth = cw, canvasHeight = ch, safeInsets = safe
+        )
+        assertFalse(freeLeft.isSnappedToEdge)
+        assertFalse(freeLeft.dockedRight)
+
+        val freeRight = FloatingDockMath.resolveDropPlacement(
+            isExpanded = true, predictedX = 520f, finalY = 190f,
+            canvasWidth = cw, canvasHeight = ch, safeInsets = safe
+        )
+        assertFalse(freeRight.isSnappedToEdge)
+        assertTrue(freeRight.dockedRight)
+
+        // 3. expandedCenter round-trip preserves coords and respects safe insets + clearances
+        val b = FloatingDockMath.expandedBounds(canvasWidth = cw, canvasHeight = ch, safeInsets = safe)
+        val (rx, ry) = FloatingDockMath.expandedCenter(freeRight, canvasWidth = cw, canvasHeight = ch, safeInsets = safe)
+        assertEquals(520f, rx, 0.5f)
+        assertTrue(ry in b.minY..b.maxY)
+
+        // 4. Collapsed tab rests flush against safe edges (edgeMargin = 0)
+        val (txR, _) = FloatingDockMath.collapsedTabCenter(true, 0.5f, canvasWidth = cw, canvasHeight = ch, safeInsets = safe)
+        assertEquals(cw - safe.trailing - FloatingDockMath.TAB_WIDTH_DP / 2f, txR, 0.01f)
+        val (txL, _) = FloatingDockMath.collapsedTabCenter(false, 0.5f, canvasWidth = cw, canvasHeight = ch, safeInsets = safe)
+        assertEquals(safe.leading + FloatingDockMath.TAB_WIDTH_DP / 2f, txL, 0.01f)
+
+        // 5. Tiny canvas never produces minX > maxX or minY > maxY
+        val tiny = FloatingDockMath.expandedBounds(canvasWidth = 80f, canvasHeight = 80f, safeInsets = safe)
+        assertTrue(tiny.minX <= tiny.maxX)
+        assertTrue(tiny.minY <= tiny.maxY)
+    }
+
+    @Test
+    fun v236_qrIntegerScaling_exactModuleMultiple() {
+        assertEquals(1, QrUtils.computeIntegerModuleScale(modules = 1200, quietZoneModules = 2, targetPx = 512))
+        val s1 = QrUtils.computeIntegerModuleScale(modules = 85, quietZoneModules = 2, targetPx = 1024)
+        assertEquals(11, s1) // (85+4)*11 = 979 <= 1024
+        assertTrue((85 + 4) * s1 <= 1024)
+        assertEquals(com.google.zxing.qrcode.decoder.ErrorCorrectionLevel.M, QrUtils.chooseErrorCorrection(200))
+        assertEquals(com.google.zxing.qrcode.decoder.ErrorCorrectionLevel.L, QrUtils.chooseErrorCorrection(900))
     }
 }

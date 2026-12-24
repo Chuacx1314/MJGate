@@ -1,8 +1,10 @@
 package com.mjgate.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
@@ -38,6 +40,7 @@ import com.mjgate.transport.KeyShareLanTransport
 import com.mjgate.util.BackupUiHelper
 import com.mjgate.util.FeedbackKind
 import com.mjgate.util.PermissionHelper
+import com.mjgate.util.QrScannerCameraHelper
 import com.mjgate.util.QrUtils
 import com.mjgate.util.UiHelpers
 import com.mjgate.widget.GateWidgetProvider
@@ -59,8 +62,11 @@ class OnboardingActivity : AppCompatActivity() {
     private var camera: Camera? = null
     private var previewWidth = 0
     private var previewHeight = 0
+    private var scanFrameCounter = 0
     private val decodingFrame = AtomicBoolean(false)
     private var qrFound = false
+    private var carReverseQrBitmap: Bitmap? = null
+    private val scanHelper by lazy { QrScannerCameraHelper(binding.qrCameraContainer, binding.vScanFocusRing) }
     private var boundProfile: GateDeviceProfile? = null
     private var inProvisionStep = false
     private var provisionCompleted = false
@@ -119,6 +125,7 @@ class OnboardingActivity : AppCompatActivity() {
         }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityOnboardingBinding.inflate(layoutInflater)
@@ -152,6 +159,31 @@ class OnboardingActivity : AppCompatActivity() {
         binding.btnCarLanRefresh.setOnClickListener {
             UiHelpers.hapticTap(it)
             startCarLanReceiver()
+        }
+        binding.carReverseQrFrame.setOnClickListener {
+            val bmp = carReverseQrBitmap ?: return@setOnClickListener
+            UiHelpers.hapticTap(it)
+            QrUtils.showFullscreenQr(
+                activity = this,
+                bitmap = bmp,
+                title = "车机接收二维码",
+                subtitle = "请用管理员手机「扫车机码直传」对准扫描"
+            )
+        }
+        binding.qrCameraContainer.setOnTouchListener { _, ev ->
+            scanHelper.handleTapToFocus(ev)
+        }
+        binding.btnScanZoom.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            val label = scanHelper.cycleZoom()
+            binding.btnScanZoom.text = "变焦 $label"
+        }
+        binding.btnScanTorch.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            val on = scanHelper.toggleTorch()
+            binding.btnScanTorch.text = if (on) "关灯" else "补光灯"
+            binding.btnScanTorch.setBackgroundResource(if (on) R.drawable.bg_pill_white else R.drawable.bg_pill_tonal)
+            binding.btnScanTorch.setTextColor(ContextCompat.getColor(this, if (on) R.color.mj_on_white else R.color.mj_text_primary))
         }
         binding.btnCarBleScan.setOnClickListener {
             UiHelpers.hapticTap(it)
@@ -426,9 +458,10 @@ class OnboardingActivity : AppCompatActivity() {
         }
 
         lanReceiverSession = session
-        val qr = QrUtils.encodeQrBitmap(session.payload.encode(), 512)
-        binding.ivCarReverseQr.setImageBitmap(qr)
-        binding.tvCarLanStatus.text = "等待管理员手机扫码推送...\n（已就绪 ${session.payload.ips.size} 个本地通道 · 180s 后过期）"
+        val qr = QrUtils.encodeQrBitmap(session.payload.encode(), 1024)
+        carReverseQrBitmap = qr
+        QrUtils.bindCrispQr(binding.ivCarReverseQr, qr)
+        binding.tvCarLanStatus.text = "等待管理员手机扫码推送（点击二维码可放大高亮）\n（已就绪 ${session.payload.ips.size} 个本地通道 · 180s 后过期）"
 
         lanReceiveJob = lifecycleScope.launch {
             try {
@@ -575,19 +608,19 @@ class OnboardingActivity : AppCompatActivity() {
         if (camera != null || qrFound) return
         try {
             val cam = Camera.open()
-            val params = cam.parameters
-            val best = chooseBestPreviewSize(params.supportedPreviewSizes)
+            val best = scanHelper.attachAndConfigure(cam)
             if (best != null) {
-                params.setPreviewSize(best.width, best.height)
                 previewWidth = best.width
                 previewHeight = best.height
             }
-            val modes = params.supportedFocusModes
-            if (modes != null && modes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE)) {
-                params.focusMode = Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
-            }
-            cam.parameters = params
             camera = cam
+            binding.rowScanTools.visibility = if (scanHelper.isZoomAvailable() || scanHelper.isTorchAvailable()) View.VISIBLE else View.GONE
+            binding.btnScanZoom.visibility = if (scanHelper.isZoomAvailable()) View.VISIBLE else View.GONE
+            binding.btnScanZoom.text = "变焦 ${scanHelper.currentZoomLabel()}"
+            binding.btnScanTorch.visibility = if (scanHelper.isTorchAvailable()) View.VISIBLE else View.GONE
+            binding.btnScanTorch.text = "补光灯"
+            binding.btnScanTorch.setBackgroundResource(R.drawable.bg_pill_tonal)
+            binding.btnScanTorch.setTextColor(ContextCompat.getColor(this, R.color.mj_text_primary))
 
             binding.cameraPreview.visibility = View.VISIBLE
             binding.ivQrPlaceholder.visibility = View.GONE
@@ -597,22 +630,11 @@ class OnboardingActivity : AppCompatActivity() {
                 }
             }
         } catch (_: Exception) {
+            scanHelper.detach()
+            binding.rowScanTools.visibility = View.GONE
             binding.cameraPreview.visibility = View.GONE
             binding.ivQrPlaceholder.visibility = View.VISIBLE
             binding.tvScanHint.text = "无法打开相机，请从相册选取或粘贴口令"
-        }
-    }
-
-    private fun chooseBestPreviewSize(sizes: List<Camera.Size>?): Camera.Size? {
-        if (sizes.isNullOrEmpty()) return null
-        val reasonable = sizes.filter { it.width in 640..1920 && it.height >= 480 }
-        val pool = if (reasonable.isNotEmpty()) reasonable else sizes
-        // Prefer 4:3 or 16:9 closest to 1280px wide for crisp QR decoding & minimal crop
-        return pool.minByOrNull { s ->
-            val ratio = s.width.toFloat() / s.height.toFloat()
-            val ratioPenalty = minOf(abs(ratio - 4f / 3f), abs(ratio - 16f / 9f)) * 1000f
-            val sizePenalty = abs(s.width - 1280).toFloat()
-            ratioPenalty + sizePenalty
         }
     }
 
@@ -629,8 +651,9 @@ class OnboardingActivity : AppCompatActivity() {
                     decodingFrame.set(false)
                     return@setPreviewCallback
                 }
+                val tryFull = (++scanFrameCounter % 3 == 0)
                 lifecycleScope.launch(Dispatchers.Default) {
-                    val result = QrUtils.decodeYuv(data, size.width, size.height)
+                    val result = QrUtils.decodeYuv(data, size.width, size.height, tryFullFrameFallback = tryFull)
                     decodingFrame.set(false)
                     if (result != null && result.trim().startsWith(ShareToken.PREFIX)) {
                         qrFound = true
@@ -665,6 +688,8 @@ class OnboardingActivity : AppCompatActivity() {
     }
 
     private fun releaseCamera() {
+        scanHelper.detach()
+        binding.rowScanTools.visibility = View.GONE
         val cam = camera ?: return
         camera = null
         try {

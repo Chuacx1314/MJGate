@@ -613,19 +613,30 @@ class FloatingGateOverlayController(
             v.findViewById<TextView>(tvId).setTextSize(TypedValue.COMPLEX_UNIT_SP, islTextSp)
         }
 
-        // Dynamic Island container padding
+        // Dynamic Island container padding (symmetrical left/right, compact bottom collapse row)
         val islandPadH = UiHelpers.dp(context, (12 * scale).toInt().coerceIn(8, 22))
-        val islandPadV = UiHelpers.dp(context, (10 * scale).toInt().coerceIn(7, 18))
+        val islandPadTop = UiHelpers.dp(context, (10 * scale).toInt().coerceIn(7, 18))
+        val islandPadBot = UiHelpers.dp(context, (4 * scale).toInt().coerceIn(3, 8))
         v.findViewById<View>(R.id.sysFloatIsland).setPadding(
             islandPadH,
-            islandPadV,
-            (islandPadH * 0.7f).toInt().coerceAtLeast(UiHelpers.dp(context, 6)),
-            islandPadV
+            islandPadTop,
+            islandPadH,
+            islandPadBot
         )
 
-        val collapsePx = UiHelpers.dp(context, (34 * scale).toInt().coerceIn(30, 52))
+        val islandCollapseH = UiHelpers.dp(context, (26 * scale).toInt().coerceIn(24, 36))
         v.findViewById<View>(R.id.btnIslandCollapse).apply {
-            layoutParams = layoutParams.apply { width = collapsePx; height = collapsePx + UiHelpers.dp(context, 8) }
+            layoutParams = layoutParams.apply {
+                width = android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                height = islandCollapseH
+            }
+        }
+        val capCollapseH = UiHelpers.dp(context, (24 * scale).toInt().coerceIn(22, 32))
+        v.findViewById<View>(R.id.btnSysFloatCollapse).apply {
+            layoutParams = layoutParams.apply {
+                width = android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                height = capCollapseH
+            }
         }
         v.requestLayout()
     }

@@ -1,6 +1,7 @@
 package com.mjgate.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
@@ -17,6 +18,7 @@ import com.mjgate.databinding.ActivityReverseQrScanBinding
 import com.mjgate.model.ReverseSharePayload
 import com.mjgate.transport.KeyShareLanTransport
 import com.mjgate.util.FeedbackKind
+import com.mjgate.util.QrScannerCameraHelper
 import com.mjgate.util.QrUtils
 import com.mjgate.util.UiHelpers
 import kotlinx.coroutines.CancellationException
@@ -34,8 +36,10 @@ class ReverseQrScanActivity : AppCompatActivity() {
     private var camera: Camera? = null
     private var previewWidth = 0
     private var previewHeight = 0
+    private var scanFrameCounter = 0
     private val decodingFrame = AtomicBoolean(false)
     private var qrFound = false
+    private val scanHelper by lazy { QrScannerCameraHelper(binding.reverseCamContainer, binding.vReverseFocusRing) }
 
     private val camPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -44,6 +48,7 @@ class ReverseQrScanActivity : AppCompatActivity() {
         else binding.tvReverseStatus.text = "未授予相机权限，无法扫描车机二维码"
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityReverseQrScanBinding.inflate(layoutInflater)
@@ -57,6 +62,20 @@ class ReverseQrScanActivity : AppCompatActivity() {
         }
 
         binding.btnBack.setOnClickListener { finish() }
+        binding.reverseCamContainer.setOnTouchListener { _, ev ->
+            scanHelper.handleTapToFocus(ev)
+        }
+        binding.btnReverseZoom.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            binding.btnReverseZoom.text = "变焦 ${scanHelper.cycleZoom()}"
+        }
+        binding.btnReverseTorch.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            val on = scanHelper.toggleTorch()
+            binding.btnReverseTorch.text = if (on) "关灯" else "补光灯"
+            binding.btnReverseTorch.setBackgroundResource(if (on) R.drawable.bg_pill_white else R.drawable.bg_pill_tonal)
+            binding.btnReverseTorch.setTextColor(ContextCompat.getColor(this, if (on) R.color.mj_on_white else R.color.mj_text_primary))
+        }
         binding.btnReverseRetry.setOnClickListener {
             UiHelpers.hapticTap(it)
             qrFound = false
@@ -107,18 +126,20 @@ class ReverseQrScanActivity : AppCompatActivity() {
         if (camera != null || qrFound) return
         try {
             val cam = Camera.open()
-            val params = cam.parameters
-            val best = chooseBestPreviewSize(params.supportedPreviewSizes)
+            val best = scanHelper.attachAndConfigure(cam)
             if (best != null) {
-                params.setPreviewSize(best.width, best.height)
                 previewWidth = best.width
                 previewHeight = best.height
             }
-            if (params.supportedFocusModes?.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true) {
-                params.focusMode = Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
-            }
-            cam.parameters = params
             camera = cam
+            binding.rowReverseScanTools.visibility = if (scanHelper.isZoomAvailable() || scanHelper.isTorchAvailable()) View.VISIBLE else View.GONE
+            binding.btnReverseZoom.visibility = if (scanHelper.isZoomAvailable()) View.VISIBLE else View.GONE
+            binding.btnReverseZoom.text = "变焦 ${scanHelper.currentZoomLabel()}"
+            binding.btnReverseTorch.visibility = if (scanHelper.isTorchAvailable()) View.VISIBLE else View.GONE
+            binding.btnReverseTorch.text = "补光灯"
+            binding.btnReverseTorch.setBackgroundResource(R.drawable.bg_pill_tonal)
+            binding.btnReverseTorch.setTextColor(ContextCompat.getColor(this, R.color.mj_text_primary))
+
             binding.reverseCamPreview.visibility = View.VISIBLE
             binding.ivReverseCamPlaceholder.visibility = View.GONE
             if (binding.reverseCamPreview.isAvailable) {
@@ -127,19 +148,11 @@ class ReverseQrScanActivity : AppCompatActivity() {
                 }
             }
         } catch (_: Exception) {
+            scanHelper.detach()
+            binding.rowReverseScanTools.visibility = View.GONE
             binding.reverseCamPreview.visibility = View.GONE
             binding.ivReverseCamPlaceholder.visibility = View.VISIBLE
             binding.tvReverseStatus.text = "无法打开相机，请检查权限或改用蓝牙发送"
-        }
-    }
-
-    private fun chooseBestPreviewSize(sizes: List<Camera.Size>?): Camera.Size? {
-        if (sizes.isNullOrEmpty()) return null
-        val reasonable = sizes.filter { it.width in 640..1920 && it.height >= 480 }
-        val pool = if (reasonable.isNotEmpty()) reasonable else sizes
-        return pool.minByOrNull { s ->
-            val ratio = s.width.toFloat() / s.height.toFloat()
-            minOf(abs(ratio - 4f / 3f), abs(ratio - 16f / 9f)) * 1000f + abs(s.width - 1280).toFloat()
         }
     }
 
@@ -156,8 +169,9 @@ class ReverseQrScanActivity : AppCompatActivity() {
                     decodingFrame.set(false)
                     return@setPreviewCallback
                 }
+                val tryFull = (++scanFrameCounter % 3 == 0)
                 lifecycleScope.launch(Dispatchers.Default) {
-                    val result = QrUtils.decodeYuv(data, size.width, size.height)
+                    val result = QrUtils.decodeYuv(data, size.width, size.height, tryFullFrameFallback = tryFull)
                     decodingFrame.set(false)
                     val clean = result?.trim().orEmpty()
                     if (clean.startsWith(ReverseSharePayload.PREFIX)) {
@@ -220,6 +234,8 @@ class ReverseQrScanActivity : AppCompatActivity() {
     }
 
     private fun releaseCamera() {
+        scanHelper.detach()
+        binding.rowReverseScanTools.visibility = View.GONE
         val cam = camera ?: return
         camera = null
         try {
