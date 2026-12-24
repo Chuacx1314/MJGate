@@ -24,8 +24,8 @@ public enum CameraErrorFormatter {
                 withTemplate: "$1://***@"
             )
         }
-        // Redact sensitive key/header assignments if ever surfaced in an error string.
-        if let rx = try? NSRegularExpression(pattern: #"(?i)(x-gate-key|cf-access-client-secret|cf-access-client-id|authorization)\s*[:=]\s*[^\s,;]+"#) {
+        // Redact sensitive key/header assignments if ever surfaced in an error string (incl. Basic/Bearer schemes).
+        if let rx = try? NSRegularExpression(pattern: #"(?i)(x-gate-key|cf-access-client-secret|cf-access-client-id|authorization)\s*[:=]\s*((?:basic|bearer)\s+)?[^\s,;]+"#) {
             text = rx.stringByReplacingMatches(
                 in: text,
                 range: NSRange(text.startIndex..., in: text),
