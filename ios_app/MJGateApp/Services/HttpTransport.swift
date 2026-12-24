@@ -48,9 +48,10 @@ private final class OtaUploadDelegate: NSObject, URLSessionTaskDelegate {
 /// and Cloudflare edge error mapping.
 final class HttpTransport: @unchecked Sendable {
     private let redirectDelegate = NoRedirectDelegate()
-    private lazy var lanProbeSession = makeSession(timeout: 1.2)
+    private lazy var softApFastProbeSession = makeSession(timeout: 0.6)
+    private lazy var lanProbeSession = makeSession(timeout: 2.5)
     private lazy var lanCmdSession = makeSession(timeout: 5.0)
-    private lazy var remoteProbeSession = makeSession(timeout: 4.0)
+    private lazy var remoteProbeSession = makeSession(timeout: 6.0)
     private lazy var remoteCmdSession = makeSession(timeout: 8.0)
 
     private func makeSession(timeout: TimeInterval) -> URLSession {
@@ -66,11 +67,12 @@ final class HttpTransport: @unchecked Sendable {
 
     // MARK: - LAN / SoftAP
 
-    func getLanInfo(host: String, probe: Bool = false) async throws -> DeviceInfo {
+    func getLanInfo(host: String, probe: Bool = false, fastSoftApCheck: Bool = false) async throws -> DeviceInfo {
         let url = try makeLanURL(host: host, path: "/api/info")
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
-        let (data, http) = try await perform(req, session: probe ? lanProbeSession : lanCmdSession)
+        let session = fastSoftApCheck ? softApFastProbeSession : (probe ? lanProbeSession : lanCmdSession)
+        let (data, http) = try await perform(req, session: session)
         guard (200...299).contains(http.statusCode) else {
             throw GateApiError(code: "ERR_HTTP", detail: "HTTP \(http.statusCode)")
         }

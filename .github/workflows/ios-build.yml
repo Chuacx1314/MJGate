@@ -47,7 +47,8 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/ios-v* ]]; then
             VER="${GITHUB_REF#refs/tags/ios-v}"
           else
-            VER="1.0.0"
+            VER="$(grep -m1 'MARKETING_VERSION:' ios_app/project.yml | sed 's/.*"\(.*\)".*/\1/')"
+            VER="${VER:-1.0.1}"
           fi
           BUILD="${GITHUB_RUN_NUMBER}"
           echo "version=${VER}" >> "$GITHUB_OUTPUT"

@@ -37,7 +37,9 @@ final class TransportRouter: @unchecked Sendable {
     private let cacheLock = NSLock()
     private var probeCache: [String: [TransportLink: ProbedLink]] = [:]
     private var networkFingerprint: String = "init"
+    private(set) var hasReceivedPathUpdate = false
     private(set) var hasWifiOrEthernet = false
+    private(set) var hasCellular = false
     private(set) var hasInternet = false
 
     init(store: DeviceStore) {
@@ -51,7 +53,9 @@ final class TransportRouter: @unchecked Sendable {
             self.cacheLock.lock()
             let changed = (fp != self.networkFingerprint)
             self.networkFingerprint = fp
+            self.hasReceivedPathUpdate = true
             self.hasWifiOrEthernet = wifi
+            self.hasCellular = cell
             self.hasInternet = satisfied
             if changed {
                 self.probeCache.removeAll()
@@ -60,6 +64,17 @@ final class TransportRouter: @unchecked Sendable {
             self.cacheLock.unlock()
         }
         pathMonitor.start(queue: monitorQueue)
+    }
+
+    var networkSummary: String {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        guard hasReceivedPathUpdate else { return "检测中..." }
+        var parts: [String] = []
+        if hasWifiOrEthernet { parts.append("Wi-Fi/以太网") }
+        if hasCellular { parts.append("蜂窝") }
+        if parts.isEmpty { parts.append(hasInternet ? "其他网络" : "无外网") }
+        return parts.joined(separator: " + ")
     }
 
     func invalidateProbes(profileId: String? = nil) {
@@ -256,9 +271,9 @@ final class TransportRouter: @unchecked Sendable {
             if let r = try await tryRemote(strict: true) { return r }
             throw GateApiError(code: "ERR_UNREACHABLE", detail: errors.joined(separator: "；"))
         case .auto:
-            // 0. If user is manually connected to SoftAP gateway 192.168.4.1, reuse immediately.
-            if allowSoftAp,
-               let apInfo = try? await http.getLanInfo(host: "192.168.4.1", probe: true),
+            // 0. Fast check for active SoftAP gateway only when Wi-Fi is active and no internet (or path unknown).
+            if allowSoftAp && (!hasReceivedPathUpdate || (hasWifiOrEthernet && !hasInternet)),
+               let apInfo = try? await http.getLanInfo(host: "192.168.4.1", probe: true, fastSoftApCheck: true),
                apInfo.deviceId.caseInsensitiveCompare(profile.deviceId) == .orderedSame {
                 if let r = try await tryLanHost("192.168.4.1", link: .ap) { return r }
             }
@@ -618,39 +633,58 @@ final class TransportRouter: @unchecked Sendable {
         if !profile.staticIp.isEmpty { candidates.append(profile.staticIp) }
         if let cached = bonjour.cachedIp(for: profile.deviceId), !candidates.contains(cached) { candidates.append(cached) }
 
+        var lastErrDetail = ""
         for ip in candidates {
             let t0 = Self.nowMs()
-            if let info = try? await http.getLanInfo(host: ip, probe: true),
-               profile.deviceId.isEmpty || info.deviceId.isEmpty || info.deviceId.caseInsensitiveCompare(profile.deviceId) == .orderedSame {
-                let dt = Self.nowMs() - t0
-                store.updateCachedFwVersion(profileId: profile.id, fw: info.fw)
-                return ProbedLink(link: .lan, state: .ready, latencyMs: dt, timestampMs: Self.nowMs(), endpoint: ip, detail: "\(ip) (\(dt)ms)")
+            do {
+                let info = try await http.getLanInfo(host: ip, probe: true)
+                if profile.deviceId.isEmpty || info.deviceId.isEmpty || info.deviceId.caseInsensitiveCompare(profile.deviceId) == .orderedSame {
+                    let dt = Self.nowMs() - t0
+                    store.updateCachedFwVersion(profileId: profile.id, fw: info.fw)
+                    return ProbedLink(link: .lan, state: .ready, latencyMs: dt, timestampMs: Self.nowMs(), endpoint: ip, detail: "\(ip) (\(dt)ms)")
+                } else {
+                    lastErrDetail = "\(ip) 设备ID不匹配(\(info.deviceId))"
+                }
+            } catch {
+                let ns = error as NSError
+                lastErrDetail = "\(ip) [\(ns.code)] \(ns.localizedDescription)"
             }
         }
-        if hasWifiOrEthernet,
-           let discovered = await bonjour.discoverIPv4(targetDeviceId: profile.deviceId, timeoutMs: 1200) {
-            let t0 = Self.nowMs()
-            if let info = try? await http.getLanInfo(host: discovered, probe: true),
-               profile.deviceId.isEmpty || info.deviceId.isEmpty || info.deviceId.caseInsensitiveCompare(profile.deviceId) == .orderedSame {
-                let dt = Self.nowMs() - t0
-                store.updateCachedFwVersion(profileId: profile.id, fw: info.fw)
-                return ProbedLink(link: .lan, state: .ready, latencyMs: dt, timestampMs: Self.nowMs(), endpoint: discovered, detail: "\(discovered) (\(dt)ms)")
+        // Always allow Bonjour discovery when path hasn't settled yet or Wi-Fi/Ethernet is active.
+        if !hasReceivedPathUpdate || hasWifiOrEthernet {
+            if let discovered = await bonjour.discoverIPv4(targetDeviceId: profile.deviceId, timeoutMs: 1600) {
+                let t0 = Self.nowMs()
+                do {
+                    let info = try await http.getLanInfo(host: discovered, probe: true)
+                    if profile.deviceId.isEmpty || info.deviceId.isEmpty || info.deviceId.caseInsensitiveCompare(profile.deviceId) == .orderedSame {
+                        let dt = Self.nowMs() - t0
+                        store.updateCachedFwVersion(profileId: profile.id, fw: info.fw)
+                        return ProbedLink(link: .lan, state: .ready, latencyMs: dt, timestampMs: Self.nowMs(), endpoint: discovered, detail: "\(discovered) (\(dt)ms)")
+                    }
+                } catch {
+                    let ns = error as NSError
+                    lastErrDetail = "mDNS \(discovered) [\(ns.code)] \(ns.localizedDescription)"
+                }
             }
         }
-        return ProbedLink(link: .lan, state: .failed, latencyMs: .max, timestampMs: now, detail: "局域网未响应")
+        let reason = lastErrDetail.isEmpty
+            ? (candidates.isEmpty ? "未设静态 IP 且 Bonjour 未发现（请检查「系统设置 → MJGate → 本地网络」权限）" : "局域网未响应")
+            : lastErrDetail
+        return ProbedLink(link: .lan, state: .failed, latencyMs: .max, timestampMs: now, detail: reason)
     }
 
     private func probeRemoteFast(profile: GateDeviceProfile) async -> ProbedLink {
         let now = Self.nowMs()
         guard profile.hasRemoteConfig else {
-            return ProbedLink(link: .remote, state: .skipped, latencyMs: .max, timestampMs: now, detail: "未配置")
+            return ProbedLink(link: .remote, state: .skipped, latencyMs: .max, timestampMs: now, detail: "未配置远程地址")
         }
         let r = await http.probeRemote(profile: profile)
         if r.ok, let info = r.info {
             store.updateCachedFwVersion(profileId: profile.id, fw: info.fw)
             return ProbedLink(link: .remote, state: .ready, latencyMs: r.latencyMs, timestampMs: Self.nowMs(), endpoint: profile.remoteUrl, detail: r.detail)
         }
-        return ProbedLink(link: .remote, state: .failed, latencyMs: .max, timestampMs: Self.nowMs(), detail: r.detail)
+        let host = HttpTransport.extractHostDisplay(profile.remoteUrl)
+        return ProbedLink(link: .remote, state: .failed, latencyMs: .max, timestampMs: Self.nowMs(), detail: "\(host) · \(r.detail)")
     }
 
     private func probeBlePassive(profile: GateDeviceProfile) async -> ProbedLink {

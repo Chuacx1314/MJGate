@@ -8,15 +8,26 @@ struct DiagnosticsView: View {
     @State private var isProbing = false
     @State private var blePingResult: BlePingResult?
     @State private var isPingingBle = false
+    @State private var isPingingLan = false
+    @State private var lanPingMsg: String?
+    @State private var lanPingOk = false
+    @State private var isPingingRemote = false
+    @State private var remotePingMsg: String?
+    @State private var remotePingOk = false
 
     var body: some View {
         Form {
             if let dev = appModel.store.activeDevice {
-                Section("当前设备与固件") {
+                Section("当前设备与配置摘要") {
                     LabeledContent("设备名称", value: dev.displayName)
                     LabeledContent("Device ID", value: dev.deviceId)
                     LabeledContent("角色 / 槽位", value: "\(dev.role.displayName) · Slot \(dev.slotId)")
                     LabeledContent("缓存固件版本", value: appModel.deviceStatus?.fw ?? (dev.lastFwVersion.isEmpty ? "未同步" : dev.lastFwVersion))
+                    LabeledContent("当前网络", value: appModel.router.networkSummary)
+                    LabeledContent("静态 IP", value: dev.staticIp.isEmpty ? "未设置" : dev.staticIp)
+                    LabeledContent("mDNS 主机", value: dev.mdnsHost.isEmpty ? "mjgate.local" : dev.mdnsHost)
+                    LabeledContent("远程通道", value: dev.hasRemoteConfig ? HttpTransport.extractHostDisplay(dev.remoteUrl) : "未配置")
+                    LabeledContent("远程鉴权密钥", value: dev.remoteHeaderValue.isEmpty ? "未配置" : "已配置")
                     if let txDbm = appModel.deviceStatus?.bleTxDbm {
                         LabeledContent("BLE 发射功率", value: "+\(txDbm) dBm")
                     }
@@ -57,7 +68,41 @@ struct DiagnosticsView: View {
                     Text("BLE 延迟已叠加约 \(LinkDispatchPlanner.bleHandshakeEstimateMs)ms 冷建连估算，避免与被动广播扫描耗时混淆。免费签名受限，无法读取 Wi-Fi SSID/BSSID。")
                 }
 
-                Section("BLE 加密 Ping 实测") {
+                Section("单链路加密 Ping 实测") {
+                    Button {
+                        Task { await runSinglePing(dev, mode: .lan) }
+                    } label: {
+                        HStack {
+                            Label("执行 LAN 加密 Ping", systemImage: "wifi")
+                            Spacer()
+                            if isPingingLan { ProgressView().controlSize(.small) }
+                        }
+                    }
+                    .disabled(isPingingLan)
+                    if let msg = lanPingMsg {
+                        Text(msg)
+                            .font(.footnote)
+                            .foregroundStyle(lanPingOk ? Color.mjSage : Color.mjCoral)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Button {
+                        Task { await runSinglePing(dev, mode: .remote) }
+                    } label: {
+                        HStack {
+                            Label("执行远程 HTTPS 加密 Ping", systemImage: "globe")
+                            Spacer()
+                            if isPingingRemote { ProgressView().controlSize(.small) }
+                        }
+                    }
+                    .disabled(isPingingRemote)
+                    if let msg = remotePingMsg {
+                        Text(msg)
+                            .font(.footnote)
+                            .foregroundStyle(remotePingOk ? Color.mjSage : Color.mjCoral)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
                     Button {
                         Task { await runBlePing(dev) }
                     } label: {
@@ -111,5 +156,25 @@ struct DiagnosticsView: View {
         isPingingBle = true
         defer { isPingingBle = false }
         blePingResult = await appModel.router.testBlePing(profile: dev)
+    }
+
+    private func runSinglePing(_ dev: GateDeviceProfile, mode: TransportMode) async {
+        if mode == .lan { isPingingLan = true } else { isPingingRemote = true }
+        defer {
+            if mode == .lan { isPingingLan = false } else { isPingingRemote = false }
+        }
+        do {
+            let res = try await appModel.router.executeCommand(profile: dev, cmd: "ping", allowSoftAp: false, modeOverride: mode)
+            let up = (res.json["uptime_s"] as? NSNumber)?.int64Value ?? 0
+            let msg = "✓ 成功 · \(res.endpoint) · \(res.latencyMs)ms · uptime \(up)s"
+            if mode == .lan { lanPingOk = true; lanPingMsg = msg } else { remotePingOk = true; remotePingMsg = msg }
+        } catch let apiErr as GateApiError {
+            let msg = "失败 [\(apiErr.code)] \(apiErr.detail)"
+            if mode == .lan { lanPingOk = false; lanPingMsg = msg } else { remotePingOk = false; remotePingMsg = msg }
+        } catch {
+            let ns = error as NSError
+            let msg = "失败 [\(ns.code)] \(error.localizedDescription)"
+            if mode == .lan { lanPingOk = false; lanPingMsg = msg } else { remotePingOk = false; remotePingMsg = msg }
+        }
     }
 }
