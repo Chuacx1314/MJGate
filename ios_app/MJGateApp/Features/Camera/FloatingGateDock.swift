@@ -246,7 +246,7 @@ struct FloatingGateDock: View {
 
     // Non-interactive Liquid Glass (iOS 26+) / Material (iOS 17–18) shell so drag & collapse gestures never fight system bounce.
     @ViewBuilder
-    private func dockBackground<S: Shape>(shape: S) -> some View {
+    private func dockBackground<S: InsettableShape>(shape: S) -> some View {
         if #available(iOS 26.0, *) {
             Color.clear
                 .glassEffect(Glass.regular.tint(Color.black.opacity(0.22)), in: shape)
