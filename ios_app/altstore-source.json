@@ -1,0 +1,31 @@
+{
+  "name": "MJGate iOS",
+  "subtitle": "MJGate 门控客户端官方侧载源",
+  "description": "面向免费个人 Apple ID 侧载（AltStore / SideStore）的 MJGate iOS / iPadOS 源。",
+  "identifier": "com.mjgate.altstore-source",
+  "website": "https://github.com/Chuacx1314/MJGate",
+  "sourceURL": "https://raw.githubusercontent.com/Chuacx1314/MJGate/main/ios_app/altstore-source.json",
+  "apps": [
+    {
+      "name": "MJGate",
+      "bundleIdentifier": "com.mjgate",
+      "developerName": "MJGate",
+      "subtitle": "四链路端到端加密智能门控",
+      "localizedDescription": "支持 LAN / 远程 HTTPS / BLE / SoftAP 四层加密通信，完整兼容 MJG1:、MJGR1:、BLE 近场传钥匙与 .mjgbak 加密备份，适配 iPhone 与 iPad。",
+      "iconURL": "https://raw.githubusercontent.com/Chuacx1314/MJGate/main/ios_app/MJGateApp/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+      "tintColor": "131314",
+      "category": "utilities",
+      "versions": [],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSBluetoothAlwaysUsageDescription": "用于蓝牙直连门控及近场传钥匙。",
+          "NSCameraUsageDescription": "用于扫描 MJG1: 与 MJGR1: 二维码。",
+          "NSLocalNetworkUsageDescription": "用于局域网连接门控设备与反向传钥匙。",
+          "NSLocationWhenInUseUsageDescription": "用于 GPS 围栏自动选择远程通道。",
+          "NSFaceIDUsageDescription": "用于可选应用锁与敏感操作保护。"
+        }
+      }
+    }
+  ]
+}

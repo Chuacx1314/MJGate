@@ -1,0 +1,301 @@
+import Foundation
+import MJGateCore
+import Observation
+
+enum AppearancePreference: String, CaseIterable, Identifiable, Sendable {
+    case system
+    case dark
+    case light
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .dark: return "深色"
+        case .light: return "浅色"
+        }
+    }
+}
+
+/// Thread-safe Keychain-backed repository for devices, strict monotonic counters,
+/// and non-sensitive local preferences. Mirrors Android DeviceRepository.kt.
+@Observable
+final class DeviceStore: @unchecked Sendable {
+    private let keychain = KeychainStore.shared
+    private let defaults = UserDefaults.standard
+    private let lock = NSLock()
+
+    private static let devicesAccount = "devices_json_v1"
+    private static let shortcutTokenAccount = "shortcut_token_v1"
+    private static let activeIdKey = "mjgate.active_device_id"
+    private static let lastEventKey = "mjgate.last_event_text"
+    private static let lastLinkKey = "mjgate.last_link_label"
+    private static let transportModeKey = "mjgate.transport_mode"
+    private static let appearanceKey = "mjgate.appearance"
+    private static let appLockKey = "mjgate.app_lock_enabled"
+    private static let confirmTriggerKey = "mjgate.confirm_trigger"
+
+    var devices: [GateDeviceProfile] = []
+    var activeDeviceId: String?
+    var transportMode: TransportMode = .auto {
+        didSet { defaults.set(transportMode.wireName, forKey: Self.transportModeKey) }
+    }
+    var appearance: AppearancePreference = .system {
+        didSet { defaults.set(appearance.rawValue, forKey: Self.appearanceKey) }
+    }
+    var appLockEnabled: Bool = false {
+        didSet { defaults.set(appLockEnabled, forKey: Self.appLockKey) }
+    }
+    var confirmBeforeTrigger: Bool = false {
+        didSet { defaults.set(confirmBeforeTrigger, forKey: Self.confirmTriggerKey) }
+    }
+    var lastEventText: String = "" {
+        didSet { defaults.set(lastEventText, forKey: Self.lastEventKey) }
+    }
+    var lastLinkLabel: String = "" {
+        didSet { defaults.set(lastLinkLabel, forKey: Self.lastLinkKey) }
+    }
+
+    init() {
+        self.transportMode = TransportMode.parse(defaults.string(forKey: Self.transportModeKey))
+        self.appearance = AppearancePreference(rawValue: defaults.string(forKey: Self.appearanceKey) ?? "") ?? .system
+        self.appLockEnabled = defaults.bool(forKey: Self.appLockKey)
+        self.confirmBeforeTrigger = defaults.bool(forKey: Self.confirmTriggerKey)
+        self.lastEventText = defaults.string(forKey: Self.lastEventKey) ?? ""
+        self.lastLinkLabel = defaults.string(forKey: Self.lastLinkKey) ?? ""
+        self.activeDeviceId = defaults.string(forKey: Self.activeIdKey)
+        self.devices = loadDevicesLocked()
+        if activeDeviceId == nil || !devices.contains(where: { $0.id == activeDeviceId }) {
+            activeDeviceId = devices.first?.id
+        }
+    }
+
+    var activeDevice: GateDeviceProfile? {
+        guard !devices.isEmpty else { return nil }
+        if let id = activeDeviceId, let found = devices.first(where: { $0.id == id }) {
+            return found
+        }
+        return devices.first
+    }
+
+    func device(matching idOrMac: String?) -> GateDeviceProfile? {
+        guard let raw = idOrMac, !raw.isEmpty else { return activeDevice }
+        return devices.first(where: { $0.id == raw || $0.deviceId.caseInsensitiveCompare(raw) == .orderedSame }) ?? devices.first
+    }
+
+    func setActiveDevice(id: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        activeDeviceId = id
+        defaults.set(id, forKey: Self.activeIdKey)
+    }
+
+    func upsertDevice(_ profile: GateDeviceProfile, setActive: Bool = false) {
+        lock.lock()
+        var list = devices
+        if let idx = list.firstIndex(where: { $0.id == profile.id }) {
+            let existing = list[idx]
+            if existing.keyB64 == profile.keyB64 {
+                var merged = profile
+                merged.lastSentCounter = max(existing.lastSentCounter, profile.lastSentCounter)
+                if merged.lastFwVersion.isEmpty {
+                    merged.lastFwVersion = existing.lastFwVersion
+                }
+                list[idx] = merged
+            } else {
+                list[idx] = profile
+            }
+        } else {
+            list.append(profile)
+        }
+        saveDevicesLocked(list)
+        let shouldActivate = setActive || (activeDeviceId?.isEmpty ?? true)
+        if shouldActivate {
+            defaults.set(profile.id, forKey: Self.activeIdKey)
+        }
+        lock.unlock()
+
+        DispatchQueue.main.async {
+            self.devices = list
+            if shouldActivate {
+                self.activeDeviceId = profile.id
+            }
+        }
+    }
+
+    func deleteDevice(id: String) {
+        lock.lock()
+        let list = devices.filter { $0.id != id }
+        saveDevicesLocked(list)
+        let nextActive = (activeDeviceId == id) ? list.first?.id : activeDeviceId
+        if let nextActive {
+            defaults.set(nextActive, forKey: Self.activeIdKey)
+        } else {
+            defaults.removeObject(forKey: Self.activeIdKey)
+        }
+        lock.unlock()
+
+        DispatchQueue.main.async {
+            self.devices = list
+            self.activeDeviceId = nextActive
+        }
+    }
+
+    func renameDevice(id: String, newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        lock.lock()
+        var list = devices
+        guard let idx = list.firstIndex(where: { $0.id == id }) else {
+            lock.unlock()
+            return
+        }
+        list[idx].displayName = trimmed
+        saveDevicesLocked(list)
+        lock.unlock()
+        DispatchQueue.main.async { self.devices = list }
+    }
+
+    /// Synchronously allocates and persists the next strictly monotonic counter BEFORE transmission.
+    func allocateNextCounter(profileId: String) -> UInt32 {
+        lock.lock()
+        defer { lock.unlock() }
+        var list = loadDevicesLocked()
+        let nowSec = Int64(Date().timeIntervalSince1970)
+        guard let idx = list.firstIndex(where: { $0.id == profileId }) else {
+            return GateCrypto.computeNextCounter(lastSentCounter: 0, nowEpochSec: nowSec)
+        }
+        let next = GateCrypto.computeNextCounter(lastSentCounter: list[idx].lastSentCounter, nowEpochSec: nowSec)
+        list[idx].lastSentCounter = UInt64(next)
+        saveDevicesLocked(list)
+        let snapshot = list
+        DispatchQueue.main.async { self.devices = snapshot }
+        return next
+    }
+
+    func syncCounterAtLeast(profileId: String, nextCounterToSend: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        let minLastSent = nextCounterToSend > 0 ? nextCounterToSend - 1 : 0
+        var list = loadDevicesLocked()
+        guard let idx = list.firstIndex(where: { $0.id == profileId }),
+              list[idx].lastSentCounter < minLastSent else { return }
+        list[idx].lastSentCounter = minLastSent
+        saveDevicesLocked(list)
+        let snapshot = list
+        DispatchQueue.main.async { self.devices = snapshot }
+    }
+
+    func updateCachedFwVersion(profileId: String, fw: String) {
+        let clean = fw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, clean != "?" else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        var list = loadDevicesLocked()
+        guard let idx = list.firstIndex(where: { $0.id == profileId }),
+              list[idx].lastFwVersion != clean else { return }
+        list[idx].lastFwVersion = clean
+        saveDevicesLocked(list)
+        let snapshot = list
+        DispatchQueue.main.async { self.devices = snapshot }
+    }
+
+    // MARK: - Backup (.mjgbak)
+
+    func exportBackupPlaintext() throws -> String {
+        lock.lock()
+        let list = loadDevicesLocked()
+        let active = defaults.string(forKey: Self.activeIdKey)
+        lock.unlock()
+        guard !list.isEmpty else {
+            throw MJGateCoreError.invalidFormat("当前没有可导出的门控设备")
+        }
+        return try BackupPayload(activeDeviceId: active, devices: list).encodePlaintextJson()
+    }
+
+    func restoreBackup(_ payload: BackupPayload, replaceAll: Bool) {
+        lock.lock()
+        let finalList: [GateDeviceProfile]
+        if replaceAll {
+            finalList = payload.devices
+        } else {
+            var merged = loadDevicesLocked()
+            for incoming in payload.devices {
+                if let idx = merged.firstIndex(where: { $0.id == incoming.id }) {
+                    let existing = merged[idx]
+                    if existing.keyB64 == incoming.keyB64 {
+                        var m = incoming
+                        m.lastSentCounter = max(existing.lastSentCounter, incoming.lastSentCounter)
+                        if m.lastFwVersion.isEmpty { m.lastFwVersion = existing.lastFwVersion }
+                        merged[idx] = m
+                    } else {
+                        merged[idx] = incoming
+                    }
+                } else {
+                    merged.append(incoming)
+                }
+            }
+            finalList = merged
+        }
+        saveDevicesLocked(finalList)
+        let chosenActive: String?
+        if replaceAll {
+            chosenActive = payload.activeDeviceId.flatMap { id in finalList.contains(where: { $0.id == id }) ? id : nil }
+                ?? finalList.first?.id
+        } else {
+            let current = defaults.string(forKey: Self.activeIdKey)
+            if let current, finalList.contains(where: { $0.id == current }) {
+                chosenActive = current
+            } else {
+                chosenActive = payload.activeDeviceId.flatMap { id in finalList.contains(where: { $0.id == id }) ? id : nil }
+                    ?? finalList.first?.id
+            }
+        }
+        if let chosenActive {
+            defaults.set(chosenActive, forKey: Self.activeIdKey)
+        }
+        lock.unlock()
+
+        DispatchQueue.main.async {
+            self.devices = finalList
+            self.activeDeviceId = chosenActive
+        }
+    }
+
+    // MARK: - Shortcut Token (Fail-Closed)
+
+    var shortcutToken: String {
+        keychain.getString(account: Self.shortcutTokenAccount) ?? ""
+    }
+
+    @discardableResult
+    func regenerateShortcutToken() -> String {
+        let token = ShortcutAuth.generateToken()
+        keychain.setString(token, account: Self.shortcutTokenAccount)
+        return token
+    }
+
+    func clearShortcutToken() {
+        keychain.remove(account: Self.shortcutTokenAccount)
+    }
+
+    // MARK: - Keychain Serialization
+
+    private func loadDevicesLocked() -> [GateDeviceProfile] {
+        guard let raw = keychain.getString(account: Self.devicesAccount),
+              let data = raw.data(using: .utf8),
+              let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else {
+            return []
+        }
+        return arr.compactMap { try? GateDeviceProfile.fromJsonObject($0) }
+    }
+
+    private func saveDevicesLocked(_ list: [GateDeviceProfile]) {
+        let arr = list.map { $0.toJsonObject() }
+        guard let data = try? JSONSerialization.data(withJSONObject: arr),
+              let str = String(data: data, encoding: .utf8) else {
+            return
+        }
+        _ = keychain.setString(str, account: Self.devicesAccount)
+    }
+}

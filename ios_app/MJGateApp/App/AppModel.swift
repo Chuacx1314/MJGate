@@ -1,0 +1,363 @@
+import Foundation
+import LocalAuthentication
+import MJGateCore
+import Observation
+import SwiftUI
+
+enum StatusBannerTone: Equatable {
+    case idle
+    case sending
+    case success
+    case error
+}
+
+@MainActor
+@Observable
+final class AppModel {
+    let store = DeviceStore()
+    let router: TransportRouter
+
+    // Live device status & link state
+    var deviceStatus: DeviceStatus?
+    var activeLink: TransportLink = .offline
+    var isRefreshingStatus = false
+    var lastStatusError: String?
+
+    // Per-channel button feedback state (zero-jump v2.3.5)
+    var ch1Visual: GateButtonVisualState = .idle
+    var ch2Visual: GateButtonVisualState = .idle
+    var ch1Badge: String?
+    var ch2Badge: String?
+
+    // Fixed bottom single-line status bar
+    var bannerText: String = ""
+    var bannerTone: StatusBannerTone = .idle
+
+    // Sheets & security
+    var showAddDevice = false
+    var showSettings = false
+    var showManualApPrompt = false
+    var manualApSsidHint = ""
+    var pendingConfirmChannel: Int?
+    var isUnlocked = true
+
+    // Share / Diagnostic state
+    var lastDiagnosticError = ""
+    var holdTask: Task<Void, Never>?
+    private var bannerResetTask: Task<Void, Never>?
+    private var ch1ResetTask: Task<Void, Never>?
+    private var ch2ResetTask: Task<Void, Never>?
+    private var cooldownTasks: [Int: Task<Void, Never>] = [:]
+
+    init() {
+        self.router = TransportRouter(store: store)
+        if store.appLockEnabled {
+            self.isUnlocked = false
+        }
+        self.bannerText = store.lastEventText
+    }
+
+    var preferredColorScheme: ColorScheme? {
+        switch store.appearance {
+        case .system: return nil
+        case .dark: return .dark
+        case .light: return .light
+        }
+    }
+
+    func handleScenePhase(_ phase: ScenePhase) {
+        switch phase {
+        case .active:
+            if store.appLockEnabled && !isUnlocked {
+                Task { await authenticateFaceId() }
+            }
+            Task { await refreshStatus(silent: true) }
+        case .background:
+            holdTask?.cancel()
+            holdTask = nil
+            // Immediately release ESP32's single BLE connection slot on background!
+            router.ble.disconnectImmediately()
+            if store.appLockEnabled {
+                isUnlocked = false
+            }
+        case .inactive:
+            break
+        @unknown default:
+            break
+        }
+    }
+
+    func authenticateFaceId(reason: String = "验证身份以解锁 MJGate") async {
+        let context = LAContext()
+        var err: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else {
+            isUnlocked = true
+            return
+        }
+        do {
+            let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+            isUnlocked = ok
+        } catch {
+            isUnlocked = false
+        }
+    }
+
+    func handleIncomingURL(_ url: URL) {
+        guard let req = ShortcutAuth.parseTriggerURL(url) else { return }
+        // Fail-Closed: reject unless configured shortcutToken matches in constant time.
+        guard ShortcutAuth.isAuthorized(configuredToken: store.shortcutToken, providedToken: req.token) else {
+            showBanner("外部快捷触发被拒绝（Token 未配置或不匹配）", tone: .error, restoreAfterSec: 3.0)
+            HapticsManager.shared.errorThud()
+            return
+        }
+        guard let target = store.device(matching: req.deviceHint) else {
+            showBanner("未找到目标门控设备", tone: .error, restoreAfterSec: 3.0)
+            return
+        }
+        store.setActiveDevice(id: target.id)
+        Task { await triggerChannel(req.channel, bypassConfirm: true) }
+    }
+
+    func refreshStatus(silent: Bool = false) async {
+        guard let profile = store.activeDevice else {
+            deviceStatus = nil
+            activeLink = .offline
+            return
+        }
+        isRefreshingStatus = true
+        defer { isRefreshingStatus = false }
+        do {
+            let res = try await router.executeCommand(profile: profile, cmd: "status")
+            let st = GateCommandCodec.parseStatus(res.json)
+            deviceStatus = st
+            activeLink = res.link
+            lastStatusError = nil
+            updatePersistentBadges(from: st)
+        } catch is CancellationError {
+            // Never surface normal cancellation errors to the user.
+        } catch {
+            lastStatusError = error.localizedDescription
+            lastDiagnosticError = error.localizedDescription
+            if !silent {
+                activeLink = .offline
+                showBanner(error.localizedDescription, tone: .error, restoreAfterSec: 3.0)
+            }
+        }
+    }
+
+    func requestTrigger(_ ch: Int) {
+        if store.confirmBeforeTrigger {
+            pendingConfirmChannel = ch
+        } else {
+            Task { await triggerChannel(ch, bypassConfirm: true) }
+        }
+    }
+
+    func triggerChannel(_ ch: Int, bypassConfirm: Bool = false) async {
+        guard let profile = store.activeDevice else {
+            showAddDevice = true
+            return
+        }
+        if !bypassConfirm && store.confirmBeforeTrigger {
+            pendingConfirmChannel = ch
+            return
+        }
+        let label = profile.channelLabel(ch)
+        setVisual(.sending, for: ch)
+        showBanner("\(label) · 发送中...", tone: .sending, restoreAfterSec: nil)
+        HapticsManager.shared.tapSending()
+
+        do {
+            let res = try await router.executeCommand(profile: profile, cmd: "relay_trigger", args: ["ch": ch])
+            activeLink = res.link
+            lastStatusError = nil
+            setVisual(.success, for: ch, restoreAfterSec: 1.2)
+            HapticsManager.shared.successDoublePulse()
+            let summary = "✓ \(label) · \(res.link.shortCode) \(res.latencyMs)ms"
+            store.lastEventText = "最近：\(label) · \(res.link.shortCode) \(res.latencyMs)ms"
+            showBanner(summary, tone: .success, restoreAfterSec: 1.5)
+
+            if let isOn = res.json["on"] as? Bool, profile.channelMode(ch) == .latch {
+                setBadge(isOn ? "当前吸合" : nil, for: ch)
+            }
+            if profile.channelCooldownMs(ch) > 0 && profile.channelMode(ch) == .inching {
+                startCooldown(ch: ch, durationMs: profile.channelCooldownMs(ch))
+            }
+        } catch is CancellationError {
+            setVisual(.idle, for: ch)
+        } catch let apiErr as GateApiError {
+            lastDiagnosticError = apiErr.detail
+            setVisual(.error, for: ch, restoreAfterSec: 1.2)
+            HapticsManager.shared.errorThud()
+            showBanner("\(label) · \(apiErr.detail)", tone: .error, restoreAfterSec: 3.0)
+            if apiErr.code == "ERR_UNREACHABLE" || apiErr.code == "ERR_AP_NEED_MANUAL" {
+                manualApSsidHint = profile.apSsid.isEmpty ? "MJGate-\(profile.shortSuffix)" : profile.apSsid
+                if apiErr.code == "ERR_AP_NEED_MANUAL" {
+                    showManualApPrompt = true
+                }
+            }
+        } catch {
+            lastDiagnosticError = error.localizedDescription
+            setVisual(.error, for: ch, restoreAfterSec: 1.2)
+            HapticsManager.shared.errorThud()
+            showBanner("\(label) · \(error.localizedDescription)", tone: .error, restoreAfterSec: 3.0)
+        }
+    }
+
+    func holdStart(_ ch: Int) {
+        guard let profile = store.activeDevice else { return }
+        holdTask?.cancel()
+        setVisual(.sending, for: ch)
+        setBadge("长按吸合中", for: ch)
+        showBanner("\(profile.channelLabel(ch)) · 长按吸合中", tone: .sending, restoreAfterSec: nil)
+        HapticsManager.shared.tapSending()
+        holdTask = Task {
+            do {
+                _ = try await router.executeCommand(profile: profile, cmd: "relay_hold_start", args: ["ch": ch])
+                setVisual(.success, for: ch)
+                while !Task.isCancelled {
+                    try await Task.sleep(for: .milliseconds(300))
+                    guard !Task.isCancelled else { break }
+                    _ = try? await router.executeCommand(profile: profile, cmd: "relay_hold_ping", args: ["ch": ch])
+                }
+            } catch is CancellationError {
+            } catch {
+                setVisual(.error, for: ch, restoreAfterSec: 1.2)
+                setBadge(nil, for: ch)
+                showBanner(error.localizedDescription, tone: .error, restoreAfterSec: 3.0)
+            }
+        }
+    }
+
+    func holdStop(_ ch: Int) {
+        holdTask?.cancel()
+        holdTask = nil
+        setBadge(nil, for: ch)
+        setVisual(.idle, for: ch)
+        guard let profile = store.activeDevice else { return }
+        Task {
+            _ = try? await router.executeCommand(profile: profile, cmd: "relay_hold_stop", args: ["ch": ch])
+            showBanner("✓ \(profile.channelLabel(ch)) · 已松开", tone: .success, restoreAfterSec: 1.2)
+        }
+    }
+
+    func switchDevice(to profile: GateDeviceProfile) {
+        guard store.activeDeviceId != profile.id else { return }
+        store.setActiveDevice(id: profile.id)
+        deviceStatus = nil
+        activeLink = .offline
+        ch1Badge = nil
+        ch2Badge = nil
+        HapticsManager.shared.selection()
+        Task { await refreshStatus(silent: true) }
+    }
+
+    func switchTransportMode(_ mode: TransportMode) {
+        store.transportMode = mode
+        router.invalidateProbes()
+        HapticsManager.shared.selection()
+        Task { await refreshStatus(silent: true) }
+    }
+
+    func importShareTokenString(_ raw: String) throws -> GateDeviceProfile {
+        let token = try ShareToken.decode(raw)
+        let profile = token.toDeviceProfile()
+        store.upsertDevice(profile, setActive: true)
+        deviceStatus = nil
+        activeLink = .offline
+        HapticsManager.shared.successDoublePulse()
+        Task { await refreshStatus(silent: true) }
+        return profile
+    }
+
+    func buildShareToken(for profile: GateDeviceProfile) throws -> String {
+        let tok = ShareToken.fromDeviceProfile(
+            profile,
+            slotId: profile.slotId,
+            role: profile.role,
+            keyName: profile.keyLabel,
+            keyB64: profile.keyB64
+        )
+        return try tok.encode()
+    }
+
+    // MARK: - Internal Helpers
+
+    private func setVisual(_ state: GateButtonVisualState, for ch: Int, restoreAfterSec: Double? = nil) {
+        if ch == 1 {
+            ch1ResetTask?.cancel()
+            ch1Visual = state
+            if let delay = restoreAfterSec {
+                ch1ResetTask = Task {
+                    try? await Task.sleep(for: .milliseconds(Int(delay * 1000)))
+                    guard !Task.isCancelled else { return }
+                    if self.ch1Visual == state { self.ch1Visual = .idle }
+                }
+            }
+        } else {
+            ch2ResetTask?.cancel()
+            ch2Visual = state
+            if let delay = restoreAfterSec {
+                ch2ResetTask = Task {
+                    try? await Task.sleep(for: .milliseconds(Int(delay * 1000)))
+                    guard !Task.isCancelled else { return }
+                    if self.ch2Visual == state { self.ch2Visual = .idle }
+                }
+            }
+        }
+    }
+
+    private func setBadge(_ text: String?, for ch: Int) {
+        if ch == 1 { ch1Badge = text } else { ch2Badge = text }
+    }
+
+    private func updatePersistentBadges(from status: DeviceStatus) {
+        func formatBadge(on: Bool, remMs: Int64) -> String? {
+            if remMs >= 1000 {
+                let sec = Int(remMs / 1000)
+                return String(format: "倒计时 %02d:%02d", sec / 60, sec % 60)
+            }
+            return on ? "当前吸合" : nil
+        }
+        if ch1Visual != .cooldown { ch1Badge = formatBadge(on: status.ch1, remMs: status.ch1RemMs) }
+        if ch2Visual != .cooldown { ch2Badge = formatBadge(on: status.ch2, remMs: status.ch2RemMs) }
+    }
+
+    private func startCooldown(ch: Int, durationMs: Int) {
+        cooldownTasks[ch]?.cancel()
+        cooldownTasks[ch] = Task {
+            let endMs = Int64(Date().timeIntervalSince1970 * 1000) + Int64(durationMs)
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard !Task.isCancelled else { return }
+            while !Task.isCancelled {
+                let rem = endMs - Int64(Date().timeIntervalSince1970 * 1000)
+                if rem <= 0 {
+                    setVisual(.idle, for: ch)
+                    setBadge(nil, for: ch)
+                    break
+                }
+                setVisual(.cooldown, for: ch)
+                setBadge(String(format: "冷却中 · %.1fs", Double(rem) / 1000.0), for: ch)
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+        }
+    }
+
+    private func showBanner(_ text: String, tone: StatusBannerTone, restoreAfterSec: Double?) {
+        bannerResetTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.18)) {
+            bannerText = text
+            bannerTone = tone
+        }
+        if let delay = restoreAfterSec {
+            bannerResetTask = Task {
+                try? await Task.sleep(for: .milliseconds(Int(delay * 1000)))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 0.28)) {
+                    self.bannerTone = .idle
+                    self.bannerText = self.store.lastEventText
+                }
+            }
+        }
+    }
+}
