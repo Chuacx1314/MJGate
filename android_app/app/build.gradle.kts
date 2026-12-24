@@ -25,8 +25,8 @@ android {
         applicationId = "com.mjgate"
         minSdk = 23
         targetSdk = 35
-        versionCode = 21
-        versionName = "2.3.3"
+        versionCode = 22
+        versionName = "2.3.4"
         vectorDrawables.useSupportLibrary = true
     }
 

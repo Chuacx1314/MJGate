@@ -713,7 +713,8 @@ class TransportRouter(context: Context) {
         setupPin: String,
         deviceName: String,
         apSsidHint: String = "",
-        apPassHint: String = ""
+        apPassHint: String = "",
+        deviceCardName: String = ""
     ): GateDeviceProfile = withContext(Dispatchers.IO) {
         val payload = JSONObject()
             .put("cmd", "pair_bind")
@@ -840,7 +841,7 @@ class TransportRouter(context: Context) {
         val nextCounter = j.optLong("next_counter", 2L)
         val profile = GateDeviceProfile(
             id = "${devId}_0",
-            displayName = "前院大门",
+            displayName = deviceCardName.trim().ifBlank { "MJGate" },
             deviceId = devId,
             slotId = j.optInt("slot_id", 0),
             role = KeyRole.parse(j.optString("role", "ADMIN")),

@@ -56,11 +56,15 @@
             android:paddingEnd="20dp"
             android:paddingBottom="32dp">
 
-            <!-- Compact Borderless Device Header Card -->
+            <!-- Compact Borderless Device Header Card (tap to rename) -->
             <LinearLayout
+                android:id="@+id/cardHubDeviceHeader"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:background="@drawable/bg_card_md"
+                android:clickable="true"
+                android:focusable="true"
+                android:foreground="?attr/selectableItemBackground"
                 android:orientation="vertical"
                 android:padding="20dp">
 
@@ -75,7 +79,7 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="前院大门"
+                        android:text="MJGate"
                         android:textColor="@color/mj_text_primary"
                         android:textSize="18sp"
                         android:textStyle="bold" />

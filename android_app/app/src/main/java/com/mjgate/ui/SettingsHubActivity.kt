@@ -84,6 +84,20 @@ class SettingsHubActivity : AppCompatActivity() {
             syncLiveStatus(fromPull = true)
         }
 
+        binding.cardHubDeviceHeader.setOnClickListener {
+            val dev = app.repo.getActiveDevice() ?: return@setOnClickListener
+            UiHelpers.showTextInputDialog(this, "重命名设备卡片", dev.displayName) { newName ->
+                if (newName.isNotBlank()) {
+                    val latest = app.repo.getActiveDevice() ?: dev
+                    app.repo.upsertDevice(latest.copy(displayName = newName))
+                    GateWidgetProvider.refreshAll(this)
+                    ProximityService.refreshIfActive(this)
+                    binding.tvHubDeviceName.text = newName
+                    UiHelpers.hapticConfirm(binding.cardHubDeviceHeader)
+                    UiHelpers.showFeedback(this, "已重命名：$newName", FeedbackKind.SUCCESS)
+                }
+            }
+        }
         binding.rowRelay.setOnClickListener { startActivity(Intent(this, RelayConfigActivity::class.java)) }
         binding.rowKeys.setOnClickListener { startActivity(Intent(this, KeyManagementActivity::class.java)) }
         binding.rowNetwork.setOnClickListener { startActivity(Intent(this, NetworkHaConfigActivity::class.java)) }

@@ -34,7 +34,7 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="前院大门"
+                android:text="MJGate"
                 android:textColor="@color/mj_text_primary"
                 android:textSize="19sp"
                 android:textStyle="bold" />
@@ -652,9 +652,10 @@
                         android:ellipsize="end"
                         android:gravity="center"
                         android:maxLines="1"
-                        android:text="点击门控按钮立即触发"
+                        android:text=""
                         android:textColor="@color/mj_text_muted"
-                        android:textSize="12sp" />
+                        android:textSize="12sp"
+                        android:visibility="gone" />
                 </LinearLayout>
             </LinearLayout>
         </ScrollView>

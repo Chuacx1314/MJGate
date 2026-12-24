@@ -183,11 +183,12 @@ class Go2RtcClient(
 
     @OptIn(UnstableApi::class)
     fun createExoPlayer(context: Context): ExoPlayer {
-        val renderersFactory = DefaultRenderersFactory(context).setEnableDecoderFallback(true)
+        val appCtx = context.applicationContext
+        val renderersFactory = DefaultRenderersFactory(appCtx).setEnableDecoderFallback(true)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(250, 1500, 150, 250)
             .build()
-        return ExoPlayer.Builder(context, renderersFactory)
+        return ExoPlayer.Builder(appCtx, renderersFactory)
             .setLoadControl(loadControl)
             .build()
     }

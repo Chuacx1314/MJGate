@@ -37,7 +37,7 @@
                     android:id="@+id/tvDeviceName"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="前院大门"
+                    android:text="MJGate"
                     android:textColor="@color/mj_text_primary"
                     android:textSize="22sp"
                     android:textStyle="bold" />

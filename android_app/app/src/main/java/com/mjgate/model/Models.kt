@@ -326,7 +326,7 @@ data class GateDeviceProfile(
 
             return GateDeviceProfile(
                 id = j.getString("id"),
-                displayName = j.optString("displayName", "前院大门"),
+                displayName = j.optString("displayName", "MJGate").ifBlank { "MJGate" },
                 deviceId = j.getString("deviceId").uppercase(),
                 slotId = j.getInt("slotId"),
                 role = KeyRole.parse(j.optString("role", "USER")),

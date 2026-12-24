@@ -522,6 +522,24 @@
 
             <TextView
                 style="@style/MJGate.SectionTitle"
+                android:text="设备名称（可选）" />
+
+            <EditText
+                android:id="@+id/etPairDeviceCardName"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:background="@drawable/bg_pill_tonal"
+                android:hint="例如：大门（留空默认 MJGate）"
+                android:inputType="text"
+                android:paddingStart="20dp"
+                android:paddingEnd="20dp"
+                android:singleLine="true"
+                android:textColor="@color/mj_text_primary"
+                android:textColorHint="@color/mj_text_muted"
+                android:textSize="15sp" />
+
+            <TextView
+                style="@style/MJGate.SectionTitle"
                 android:text="本机钥匙名称" />
 
             <EditText

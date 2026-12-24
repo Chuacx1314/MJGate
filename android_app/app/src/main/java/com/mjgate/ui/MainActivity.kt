@@ -1,11 +1,13 @@
 package com.mjgate.ui
 
+import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.os.Bundle
 import android.view.MotionEvent
 import android.view.View
+import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
@@ -68,9 +70,15 @@ class MainActivity : AppCompatActivity() {
 
     // Camera preview state (lazy, opt-in OFF by default, manual-play only)
     private var exoPlayer: ExoPlayer? = null
+    private var activePlayerListener: Player.Listener? = null
     private var isCamPlaying = false
     private var isCamMuted = true
     private var isCamHd = false
+    private var isCamRemote = false
+    private var camVideoWidth = 0
+    private var camVideoHeight = 0
+    private var isHandingOffCamera = false
+    private var camRefreshAnimator: ObjectAnimator? = null
     private var camOverlayVisible = true
     private var camSnapJob: Job? = null
     private var camStreamJob: Job? = null
@@ -147,10 +155,14 @@ class MainActivity : AppCompatActivity() {
             return
         }
         activeProfile = dev
-        isCamHd = app.prefs.cameraDefaultHd
+        isHandingOffCamera = false
         app.router.softAp.addSessionListener(softApListener)
         updateDisconnectApButton()
         renderTransportModePill()
+        val resumedLive = if (isCameraModeActive(dev)) tryClaimReturnedCamera(dev) else false
+        if (!resumedLive) {
+            isCamHd = app.prefs.cameraDefaultHd
+        }
         renderProfile(dev)
         requestStartupPermissionsOnce()
         ProximityService.refreshIfActive(this)
@@ -158,7 +170,9 @@ class MainActivity : AppCompatActivity() {
         refreshStatus()
         if (isCameraModeActive(dev)) {
             updateCameraControlIcons(dev)
-            loadCameraSnapshot(dev, forceRefresh = false)
+            if (!resumedLive) {
+                loadCameraSnapshot(dev, forceRefresh = false)
+            }
         }
     }
 
@@ -175,12 +189,18 @@ class MainActivity : AppCompatActivity() {
         countdownJob2?.cancel()
         camSnapJob?.cancel()
         camSnapJob = null
+        setSnapshotRefreshing(false)
         camOverlayHideJob?.cancel()
-        stopCameraStream(freezeLastFrame = true)
+        if (!isHandingOffCamera) {
+            stopCameraStream(freezeLastFrame = true)
+        }
     }
 
     override fun onDestroy() {
-        stopCameraStream(freezeLastFrame = false)
+        setSnapshotRefreshing(false)
+        if (!isHandingOffCamera) {
+            stopCameraStream(freezeLastFrame = false)
+        }
         super.onDestroy()
     }
 
@@ -259,7 +279,10 @@ class MainActivity : AppCompatActivity() {
             val dev = activeProfile ?: return@setOnClickListener
             UiHelpers.hapticTap(it)
             isCamMuted = !isCamMuted
-            exoPlayer?.volume = if (isCamMuted) 0f else 1f
+            exoPlayer?.let { p ->
+                p.volume = if (isCamMuted) 0f else 1f
+                app.cameraSession.updateMeta(this, p, isMuted = isCamMuted)
+            }
             updateCameraControlIcons(dev)
             scheduleCamOverlayHide()
         }
@@ -281,9 +304,40 @@ class MainActivity : AppCompatActivity() {
             val dev = activeProfile ?: return@setOnClickListener
             if (!dev.hasCameraConfig()) return@setOnClickListener
             UiHelpers.hapticTap(it)
-            stopCameraStream(freezeLastFrame = true)
+            val player = exoPlayer
+            var reuseSession = false
+            if (player != null) {
+                val frame = try {
+                    if (binding.camPreviewView.textureView.isAvailable &&
+                        binding.camPreviewView.textureView.visibility == View.VISIBLE
+                    ) {
+                        binding.camPreviewView.textureView.bitmap
+                    } else {
+                        null
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                if (frame != null) {
+                    binding.camPreviewView.showSnapshot(frame)
+                }
+                activePlayerListener?.let { l -> player.removeListener(l) }
+                activePlayerListener = null
+                player.clearVideoTextureView(binding.camPreviewView.textureView)
+                reuseSession = app.cameraSession.beginHandoff(this, frame)
+                if (reuseSession) {
+                    exoPlayer = null
+                    isCamPlaying = false
+                    isHandingOffCamera = true
+                    camOverlayHideJob?.cancel()
+                }
+            }
+            if (!reuseSession) {
+                stopCameraStream(freezeLastFrame = true)
+            }
             val intent = Intent(this, CameraFullscreenActivity::class.java).apply {
                 putExtra("auto_play", true)
+                putExtra("reuse_session", reuseSession)
                 putExtra("prefer_hd", isCamHd)
                 putExtra("muted", isCamMuted)
             }
@@ -317,6 +371,143 @@ class MainActivity : AppCompatActivity() {
     private fun formatSnapTime(tsMs: Long): String =
         SimpleDateFormat("HH:mm", Locale.US).format(Date(tsMs))
 
+    private fun setSnapshotRefreshing(refreshing: Boolean) {
+        if (refreshing) {
+            binding.btnCamRefreshSnap.isEnabled = false
+            binding.btnCamRefreshSnap.alpha = 0.72f
+            if (camRefreshAnimator?.isRunning != true) {
+                camRefreshAnimator?.cancel()
+                camRefreshAnimator = ObjectAnimator.ofFloat(binding.btnCamRefreshSnap, View.ROTATION, 0f, 360f).apply {
+                    duration = 850L
+                    repeatCount = ObjectAnimator.INFINITE
+                    interpolator = LinearInterpolator()
+                    start()
+                }
+            }
+        } else {
+            camRefreshAnimator?.cancel()
+            camRefreshAnimator = null
+            binding.btnCamRefreshSnap.rotation = 0f
+            binding.btnCamRefreshSnap.isEnabled = true
+            binding.btnCamRefreshSnap.alpha = 1f
+        }
+    }
+
+    private fun tryClaimReturnedCamera(dev: GateDeviceProfile): Boolean {
+        val claimed = app.cameraSession.claim(
+            newOwner = this,
+            expectedDeviceId = dev.id,
+            expectedStreamName = null
+        ) ?: return false
+        isCamHd = claimed.isHd
+        isCamMuted = claimed.isMuted
+        isCamRemote = claimed.isRemote
+        camVideoWidth = claimed.videoWidth
+        camVideoHeight = claimed.videoHeight
+        if (claimed.transitionFrame != null) {
+            binding.camPreviewView.showSnapshot(claimed.transitionFrame)
+        }
+        if (claimed.videoWidth > 0 && claimed.videoHeight > 0) {
+            binding.camPreviewView.setVideoDimensions(claimed.videoWidth, claimed.videoHeight)
+        }
+        attachExoPlayer(dev, claimed.player, claimed.streamName, claimed.isRemote)
+        if (claimed.player.playbackState == Player.STATE_READY || claimed.isPlaying) {
+            isCamPlaying = true
+            binding.pbCamLoading.visibility = View.GONE
+            binding.btnCamCenterPlay.visibility = View.GONE
+            binding.tvCamCenterMsg.visibility = View.GONE
+            binding.camPreviewView.showLiveVideo()
+            val linkLabel = if (claimed.isRemote) "远程" else "LAN"
+            val qLabel = if (isCamHd) "高清" else "流畅"
+            binding.tvCamStatus.text = "LIVE · $linkLabel · $qLabel"
+            setCamDotColor(if (claimed.isRemote) R.color.mj_ha_blue else R.color.mj_dot_online)
+            scheduleCamOverlayHide()
+        } else {
+            binding.pbCamLoading.visibility = View.VISIBLE
+            binding.btnCamCenterPlay.visibility = View.GONE
+            binding.tvCamStatus.text = "缓冲中 · ${if (claimed.isRemote) "远程" else "LAN"}"
+            setCamDotColor(R.color.mj_warn_amber)
+        }
+        return true
+    }
+
+    private fun attachExoPlayer(
+        dev: GateDeviceProfile,
+        player: ExoPlayer,
+        stream: String,
+        isRemote: Boolean
+    ) {
+        exoPlayer = player
+        isCamRemote = isRemote
+        val linkLabel = if (isRemote) "远程" else "LAN"
+        val qLabel = if (isCamHd) "高清" else "流畅"
+        player.volume = if (isCamMuted) 0f else 1f
+        player.setVideoTextureView(binding.camPreviewView.textureView)
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                camVideoWidth = videoSize.width
+                camVideoHeight = videoSize.height
+                binding.camPreviewView.setVideoDimensions(videoSize.width, videoSize.height)
+                app.cameraSession.updateMeta(
+                    this@MainActivity, player,
+                    videoWidth = videoSize.width, videoHeight = videoSize.height
+                )
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (exoPlayer !== player) return
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> {
+                        binding.pbCamLoading.visibility = View.VISIBLE
+                        binding.tvCamStatus.text = "缓冲中 · $linkLabel"
+                    }
+                    Player.STATE_READY -> {
+                        isCamPlaying = true
+                        binding.pbCamLoading.visibility = View.GONE
+                        binding.btnCamCenterPlay.visibility = View.GONE
+                        binding.tvCamCenterMsg.visibility = View.GONE
+                        binding.camPreviewView.showLiveVideo()
+                        binding.tvCamStatus.text = "LIVE · $linkLabel · $qLabel"
+                        setCamDotColor(if (isRemote) R.color.mj_ha_blue else R.color.mj_dot_online)
+                        app.cameraSession.updateMeta(this@MainActivity, player, isPlaying = true)
+                        updateCameraControlIcons(dev)
+                        scheduleCamOverlayHide()
+                    }
+                    Player.STATE_ENDED -> {
+                        stopCameraStream(freezeLastFrame = true)
+                        binding.tvCamStatus.text = "已结束"
+                    }
+                    else -> Unit
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (exoPlayer !== player) return
+                val msg = app.router.go2rtc.mapPlaybackError(error)
+                stopCameraStream(freezeLastFrame = true)
+                binding.tvCamCenterMsg.visibility = View.VISIBLE
+                binding.tvCamCenterMsg.text = msg
+                binding.tvCamStatus.text = "播放失败"
+                setCamDotColor(R.color.mj_danger_coral)
+                UiHelpers.hapticReject(binding.camPreviewView)
+            }
+        }
+        activePlayerListener = listener
+        player.addListener(listener)
+        app.cameraSession.attachActive(
+            owner = this,
+            player = player,
+            deviceId = dev.id,
+            streamName = stream,
+            isHd = isCamHd,
+            isMuted = isCamMuted,
+            isRemote = isRemote,
+            videoWidth = camVideoWidth,
+            videoHeight = camVideoHeight,
+            isPlaying = isCamPlaying
+        )
+    }
+
     private fun loadCameraSnapshot(dev: GateDeviceProfile, forceRefresh: Boolean) {
         if (!isCameraModeActive(dev) || isCamPlaying || exoPlayer != null) return
         val stream = dev.resolveCameraStream(isCamHd)
@@ -329,15 +520,19 @@ class MainActivity : AppCompatActivity() {
                 binding.pbCamLoading.visibility = View.GONE
                 binding.btnCamCenterPlay.visibility = View.VISIBLE
                 binding.tvCamCenterMsg.visibility = View.GONE
+                setSnapshotRefreshing(false)
                 return
             }
         }
         camSnapJob?.cancel()
         binding.tvCamStatus.text = "快照中"
         setCamDotColor(R.color.mj_text_muted)
-        binding.pbCamLoading.visibility = View.VISIBLE
-        binding.btnCamCenterPlay.visibility = View.GONE
+        // Keep the center Play button ALWAYS visible & clickable during snapshot refresh;
+        // spin the top-right refresh button instead.
+        binding.pbCamLoading.visibility = View.GONE
+        binding.btnCamCenterPlay.visibility = View.VISIBLE
         binding.tvCamCenterMsg.visibility = View.GONE
+        setSnapshotRefreshing(true)
 
         camSnapJob = lifecycleScope.launch {
             var placeholderTs: Long? = null
@@ -371,6 +566,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             } finally {
+                setSnapshotRefreshing(false)
                 if (!isCamPlaying && exoPlayer == null) {
                     binding.pbCamLoading.visibility = View.GONE
                     binding.btnCamCenterPlay.visibility = View.VISIBLE
@@ -384,6 +580,7 @@ class MainActivity : AppCompatActivity() {
         if (!isCameraModeActive(dev)) return
         stopCameraStream(freezeLastFrame = true)
         camSnapJob?.cancel()
+        setSnapshotRefreshing(false)
         val stream = dev.resolveCameraStream(isCamHd)
         val qLabel = if (isCamHd) "高清" else "流畅"
 
@@ -399,53 +596,8 @@ class MainActivity : AppCompatActivity() {
         camStreamJob = lifecycleScope.launch {
             try {
                 val ep = app.router.go2rtc.resolveEndpoint(dev)
-                val linkLabel = if (ep.isRemote) "远程" else "LAN"
                 val player = app.router.go2rtc.createExoPlayer(this@MainActivity)
-                exoPlayer = player
-                player.volume = if (isCamMuted) 0f else 1f
-                player.setVideoTextureView(binding.camPreviewView.textureView)
-                player.addListener(object : Player.Listener {
-                    override fun onVideoSizeChanged(videoSize: VideoSize) {
-                        binding.camPreviewView.setVideoDimensions(videoSize.width, videoSize.height)
-                    }
-
-                    override fun onPlaybackStateChanged(playbackState: Int) {
-                        if (exoPlayer !== player) return
-                        when (playbackState) {
-                            Player.STATE_BUFFERING -> {
-                                binding.pbCamLoading.visibility = View.VISIBLE
-                                binding.tvCamStatus.text = "缓冲中 · $linkLabel"
-                            }
-                            Player.STATE_READY -> {
-                                isCamPlaying = true
-                                binding.pbCamLoading.visibility = View.GONE
-                                binding.btnCamCenterPlay.visibility = View.GONE
-                                binding.tvCamCenterMsg.visibility = View.GONE
-                                binding.camPreviewView.showLiveVideo()
-                                binding.tvCamStatus.text = "LIVE · $linkLabel · $qLabel"
-                                setCamDotColor(if (ep.isRemote) R.color.mj_ha_blue else R.color.mj_dot_online)
-                                updateCameraControlIcons(dev)
-                                scheduleCamOverlayHide()
-                            }
-                            Player.STATE_ENDED -> {
-                                stopCameraStream(freezeLastFrame = true)
-                                binding.tvCamStatus.text = "已结束"
-                            }
-                            else -> Unit
-                        }
-                    }
-
-                    override fun onPlayerError(error: PlaybackException) {
-                        if (exoPlayer !== player) return
-                        val msg = app.router.go2rtc.mapPlaybackError(error)
-                        stopCameraStream(freezeLastFrame = true)
-                        binding.tvCamCenterMsg.visibility = View.VISIBLE
-                        binding.tvCamCenterMsg.text = msg
-                        binding.tvCamStatus.text = "播放失败"
-                        setCamDotColor(R.color.mj_danger_coral)
-                        UiHelpers.hapticReject(binding.camPreviewView)
-                    }
-                })
+                attachExoPlayer(dev, player, stream, ep.isRemote)
                 player.setMediaSource(app.router.go2rtc.createMediaSource(ep, stream))
                 player.prepare()
                 player.playWhenReady = true
@@ -466,15 +618,19 @@ class MainActivity : AppCompatActivity() {
         camStreamJob = null
         camOverlayHideJob?.cancel()
         val old = exoPlayer
+        val oldListener = activePlayerListener
         exoPlayer = null
+        activePlayerListener = null
         isCamPlaying = false
         if (freezeLastFrame) {
             binding.camPreviewView.captureLastFrameAndFreeze()
         }
         if (old != null) {
             try {
-                old.stop()
+                oldListener?.let { old.removeListener(it) }
                 old.clearVideoTextureView(binding.camPreviewView.textureView)
+                app.cameraSession.releaseIfOwner(this, old)
+                old.stop()
                 old.release()
             } catch (_: Exception) {
             }
@@ -827,6 +983,7 @@ class MainActivity : AppCompatActivity() {
                 val summary = "最近：${dev.keyLabel} · $label · ${res.link.shortCode} · ${res.latencyMs}ms"
                 app.repo.setLastEventText(summary)
                 binding.tvFooterWhisper.text = summary
+                binding.tvFooterWhisper.visibility = View.VISIBLE
 
                 val mode = if (ch == 1) dev.ch1Mode else dev.ch2Mode
                 val cooldownMs = (if (ch == 1) dev.ch1CooldownMs else dev.ch2CooldownMs).toLong()

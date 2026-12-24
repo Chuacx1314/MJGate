@@ -1,12 +1,18 @@
 package com.mjgate.ui
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.res.ColorStateList
 import android.os.Bundle
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -41,9 +47,14 @@ class CameraFullscreenActivity : AppCompatActivity() {
 
     private var activeProfile: GateDeviceProfile? = null
     private var exoPlayer: ExoPlayer? = null
+    private var activePlayerListener: Player.Listener? = null
     private var isPlaying = false
     private var isHd = false
     private var isMuted = true
+    private var isCurrentRemote = false
+    private var curVideoWidth = 0
+    private var curVideoHeight = 0
+    private var isHandingOffBack = false
     private var overlayVisible = true
     private var controlsHideJob: Job? = null
     private var toastHideJob: Job? = null
@@ -53,6 +64,8 @@ class CameraFullscreenActivity : AppCompatActivity() {
     private val inFlightChannels = HashSet<Int>()
 
     private var isFloatExpanded = true
+    private var isFloatRightEdge = true
+    private var floatToggleAnimator: ValueAnimator? = null
     private var safeInsetLeft = 0
     private var safeInsetTop = 0
     private var safeInsetRight = 0
@@ -90,15 +103,19 @@ class CameraFullscreenActivity : AppCompatActivity() {
         isHd = intent.getBooleanExtra("prefer_hd", app.prefs.cameraDefaultHd)
         isMuted = intent.getBooleanExtra("muted", true)
         val autoPlay = intent.getBooleanExtra("auto_play", false)
+        val reuseSession = intent.getBooleanExtra("reuse_session", false)
 
         setupVideoUi(dev)
         setupFloatingCapsule(dev)
         updateControlIcons(dev)
 
-        if (autoPlay) {
-            startStream(dev)
-        } else {
-            loadSnapshot(dev)
+        val reused = if (reuseSession) tryClaimPreviewPlayer(dev) else false
+        if (!reused) {
+            if (autoPlay) {
+                startStream(dev)
+            } else {
+                loadSnapshot(dev)
+            }
         }
         scheduleOverlayAutoHide()
     }
@@ -141,7 +158,10 @@ class CameraFullscreenActivity : AppCompatActivity() {
         binding.btnFsMute.setOnClickListener {
             UiHelpers.hapticTap(it)
             isMuted = !isMuted
-            exoPlayer?.volume = if (isMuted) 0f else 1f
+            exoPlayer?.let { p ->
+                p.volume = if (isMuted) 0f else 1f
+                app.cameraSession.updateMeta(this, p, isMuted = isMuted)
+            }
             updateControlIcons(dev)
             scheduleOverlayAutoHide()
         }
@@ -195,8 +215,8 @@ class CameraFullscreenActivity : AppCompatActivity() {
     private fun loadSnapshot(dev: GateDeviceProfile) {
         snapJob?.cancel()
         val stream = dev.resolveCameraStream(isHd)
-        binding.pbFsLoading.visibility = View.VISIBLE
-        binding.btnFsCenterPlay.visibility = View.GONE
+        binding.pbFsLoading.visibility = View.GONE
+        binding.btnFsCenterPlay.visibility = View.VISIBLE
         binding.tvFsCenterMsg.visibility = View.VISIBLE
         binding.tvFsCenterMsg.text = "正在加载快照..."
         binding.tvFsStatus.text = "待机"
@@ -214,12 +234,128 @@ class CameraFullscreenActivity : AppCompatActivity() {
                 binding.tvFsCenterMsg.visibility = View.VISIBLE
                 binding.tvFsCenterMsg.text = e.message ?: "快照暂不可用，可直接点播放"
             } finally {
-                binding.pbFsLoading.visibility = View.GONE
                 if (!isPlaying && exoPlayer == null) {
+                    binding.pbFsLoading.visibility = View.GONE
                     binding.btnFsCenterPlay.visibility = View.VISIBLE
                 }
             }
         }
+    }
+
+    private fun tryClaimPreviewPlayer(dev: GateDeviceProfile): Boolean {
+        val stream = dev.resolveCameraStream(isHd)
+        val claimed = app.cameraSession.claim(
+            newOwner = this,
+            expectedDeviceId = dev.id,
+            expectedStreamName = stream
+        ) ?: return false
+        isHd = claimed.isHd
+        isMuted = claimed.isMuted
+        isCurrentRemote = claimed.isRemote
+        curVideoWidth = claimed.videoWidth
+        curVideoHeight = claimed.videoHeight
+        if (claimed.transitionFrame != null) {
+            binding.fsVideoView.showSnapshot(claimed.transitionFrame)
+        }
+        if (claimed.videoWidth > 0 && claimed.videoHeight > 0) {
+            binding.fsVideoView.setVideoDimensions(claimed.videoWidth, claimed.videoHeight)
+        }
+        attachExoPlayer(dev, claimed.player, claimed.streamName, claimed.isRemote)
+        val linkLabel = if (claimed.isRemote) "远程" else "LAN"
+        val qLabel = if (isHd) "高清" else "流畅"
+        if (claimed.player.playbackState == Player.STATE_READY || claimed.isPlaying) {
+            isPlaying = true
+            binding.pbFsLoading.visibility = View.GONE
+            binding.btnFsCenterPlay.visibility = View.GONE
+            binding.tvFsCenterMsg.visibility = View.GONE
+            binding.fsVideoView.showLiveVideo()
+            binding.tvFsStatus.text = "LIVE · $linkLabel · $qLabel"
+            setFsDotColor(if (claimed.isRemote) R.color.mj_ha_blue else R.color.mj_dot_online)
+        } else {
+            binding.pbFsLoading.visibility = View.VISIBLE
+            binding.btnFsCenterPlay.visibility = View.GONE
+            binding.tvFsStatus.text = "缓冲中 · $linkLabel"
+            setFsDotColor(R.color.mj_warn_amber)
+        }
+        updateControlIcons(dev)
+        return true
+    }
+
+    private fun attachExoPlayer(
+        dev: GateDeviceProfile,
+        player: ExoPlayer,
+        stream: String,
+        isRemote: Boolean
+    ) {
+        exoPlayer = player
+        isCurrentRemote = isRemote
+        val linkLabel = if (isRemote) "远程" else "LAN"
+        val qLabel = if (isHd) "高清" else "流畅"
+        player.volume = if (isMuted) 0f else 1f
+        player.setVideoTextureView(binding.fsVideoView.textureView)
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                curVideoWidth = videoSize.width
+                curVideoHeight = videoSize.height
+                binding.fsVideoView.setVideoDimensions(videoSize.width, videoSize.height)
+                app.cameraSession.updateMeta(
+                    this@CameraFullscreenActivity, player,
+                    videoWidth = videoSize.width, videoHeight = videoSize.height
+                )
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (exoPlayer !== player) return
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> {
+                        binding.pbFsLoading.visibility = View.VISIBLE
+                        binding.tvFsStatus.text = "缓冲中 · $linkLabel"
+                    }
+                    Player.STATE_READY -> {
+                        isPlaying = true
+                        binding.pbFsLoading.visibility = View.GONE
+                        binding.btnFsCenterPlay.visibility = View.GONE
+                        binding.tvFsCenterMsg.visibility = View.GONE
+                        binding.fsVideoView.showLiveVideo()
+                        binding.tvFsStatus.text = "LIVE · $linkLabel · $qLabel"
+                        setFsDotColor(if (isRemote) R.color.mj_ha_blue else R.color.mj_dot_online)
+                        app.cameraSession.updateMeta(this@CameraFullscreenActivity, player, isPlaying = true)
+                        updateControlIcons(dev)
+                        scheduleOverlayAutoHide()
+                    }
+                    Player.STATE_ENDED -> {
+                        stopStream(freezeFrame = true)
+                        binding.tvFsStatus.text = "流已结束"
+                    }
+                    else -> Unit
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (exoPlayer !== player) return
+                val msg = app.router.go2rtc.mapPlaybackError(error)
+                stopStream(freezeFrame = true)
+                binding.tvFsCenterMsg.visibility = View.VISIBLE
+                binding.tvFsCenterMsg.text = msg
+                binding.tvFsStatus.text = "播放失败"
+                setFsDotColor(R.color.mj_danger_coral)
+                UiHelpers.hapticReject(binding.fsVideoView)
+            }
+        }
+        activePlayerListener = listener
+        player.addListener(listener)
+        app.cameraSession.attachActive(
+            owner = this,
+            player = player,
+            deviceId = dev.id,
+            streamName = stream,
+            isHd = isHd,
+            isMuted = isMuted,
+            isRemote = isRemote,
+            videoWidth = curVideoWidth,
+            videoHeight = curVideoHeight,
+            isPlaying = isPlaying
+        )
     }
 
     @OptIn(UnstableApi::class)
@@ -239,53 +375,8 @@ class CameraFullscreenActivity : AppCompatActivity() {
         streamInitJob = lifecycleScope.launch {
             try {
                 val ep = app.router.go2rtc.resolveEndpoint(dev)
-                val linkLabel = if (ep.isRemote) "远程" else "LAN"
                 val player = app.router.go2rtc.createExoPlayer(this@CameraFullscreenActivity)
-                exoPlayer = player
-                player.volume = if (isMuted) 0f else 1f
-                player.setVideoTextureView(binding.fsVideoView.textureView)
-                player.addListener(object : Player.Listener {
-                    override fun onVideoSizeChanged(videoSize: VideoSize) {
-                        binding.fsVideoView.setVideoDimensions(videoSize.width, videoSize.height)
-                    }
-
-                    override fun onPlaybackStateChanged(playbackState: Int) {
-                        if (exoPlayer !== player) return
-                        when (playbackState) {
-                            Player.STATE_BUFFERING -> {
-                                binding.pbFsLoading.visibility = View.VISIBLE
-                                binding.tvFsStatus.text = "缓冲中 · $linkLabel"
-                            }
-                            Player.STATE_READY -> {
-                                isPlaying = true
-                                binding.pbFsLoading.visibility = View.GONE
-                                binding.btnFsCenterPlay.visibility = View.GONE
-                                binding.tvFsCenterMsg.visibility = View.GONE
-                                binding.fsVideoView.showLiveVideo()
-                                binding.tvFsStatus.text = "LIVE · $linkLabel · $qLabel"
-                                setFsDotColor(if (ep.isRemote) R.color.mj_ha_blue else R.color.mj_dot_online)
-                                updateControlIcons(dev)
-                                scheduleOverlayAutoHide()
-                            }
-                            Player.STATE_ENDED -> {
-                                stopStream(freezeFrame = true)
-                                binding.tvFsStatus.text = "流已结束"
-                            }
-                            else -> Unit
-                        }
-                    }
-
-                    override fun onPlayerError(error: PlaybackException) {
-                        if (exoPlayer !== player) return
-                        val msg = app.router.go2rtc.mapPlaybackError(error)
-                        stopStream(freezeFrame = true)
-                        binding.tvFsCenterMsg.visibility = View.VISIBLE
-                        binding.tvFsCenterMsg.text = msg
-                        binding.tvFsStatus.text = "播放失败"
-                        setFsDotColor(R.color.mj_danger_coral)
-                        UiHelpers.hapticReject(binding.fsVideoView)
-                    }
-                })
+                attachExoPlayer(dev, player, stream, ep.isRemote)
                 player.setMediaSource(app.router.go2rtc.createMediaSource(ep, stream))
                 player.prepare()
                 player.playWhenReady = true
@@ -305,15 +396,19 @@ class CameraFullscreenActivity : AppCompatActivity() {
         streamInitJob?.cancel()
         streamInitJob = null
         val old = exoPlayer
+        val oldListener = activePlayerListener
         exoPlayer = null
+        activePlayerListener = null
         isPlaying = false
         if (freezeFrame) {
             binding.fsVideoView.captureLastFrameAndFreeze()
         }
         if (old != null) {
             try {
-                old.stop()
+                oldListener?.let { old.removeListener(it) }
                 old.clearVideoTextureView(binding.fsVideoView.textureView)
+                app.cameraSession.releaseIfOwner(this, old)
+                old.stop()
                 old.release()
             } catch (_: Exception) {
             }
@@ -351,11 +446,103 @@ class CameraFullscreenActivity : AppCompatActivity() {
         bindFloatingGateButton(dev, 2, binding.btnFloatCh2)
     }
 
+    private fun alignFloatingChildrenToEdge(rightEdge: Boolean) {
+        val g = (if (rightEdge) Gravity.END else Gravity.START) or Gravity.CENTER_VERTICAL
+        val expLp = binding.floatingGateExpanded.layoutParams as? FrameLayout.LayoutParams
+        if (expLp != null && expLp.gravity != g) {
+            expLp.gravity = g
+            binding.floatingGateExpanded.layoutParams = expLp
+        }
+        val ballLp = binding.floatingGateBall.layoutParams as? FrameLayout.LayoutParams
+        if (ballLp != null && ballLp.gravity != g) {
+            ballLp.gravity = g
+            binding.floatingGateBall.layoutParams = ballLp
+        }
+        binding.btnCollapseFloat.rotation = if (rightEdge) 0f else 180f
+    }
+
     private fun setFloatExpanded(expanded: Boolean) {
+        if (expanded == isFloatExpanded && floatToggleAnimator == null) return
+        floatToggleAnimator?.cancel()
+        floatToggleAnimator = null
+        binding.floatingGateRoot.animate().cancel()
         isFloatExpanded = expanded
-        binding.floatingGateExpanded.visibility = if (expanded) View.VISIBLE else View.GONE
-        binding.floatingGateBall.visibility = if (expanded) View.GONE else View.VISIBLE
-        binding.floatingGateRoot.post { snapFloatingToEdge(animate = false) }
+
+        val exp = binding.floatingGateExpanded
+        val ball = binding.floatingGateBall
+        alignFloatingChildrenToEdge(isFloatRightEdge)
+
+        // Anchor scale pivot directly at the docked edge so capsule shrinks/expands smoothly into the ball
+        exp.pivotX = if (isFloatRightEdge) {
+            exp.width.takeIf { it > 0 }?.toFloat() ?: UiHelpers.dp(this, 68).toFloat()
+        } else {
+            0f
+        }
+        exp.pivotY = (exp.height.takeIf { it > 0 }?.toFloat() ?: UiHelpers.dp(this, 160).toFloat()) / 2f
+        ball.pivotX = if (isFloatRightEdge) {
+            ball.width.takeIf { it > 0 }?.toFloat() ?: UiHelpers.dp(this, 48).toFloat()
+        } else {
+            0f
+        }
+        ball.pivotY = (ball.height.takeIf { it > 0 }?.toFloat() ?: UiHelpers.dp(this, 48).toFloat()) / 2f
+
+        exp.visibility = View.VISIBLE
+        ball.visibility = View.VISIBLE
+
+        val expStartScale = if (expanded) 0.56f else 1f
+        val expEndScale = if (expanded) 1f else 0.56f
+        val expStartAlpha = if (expanded) 0f else 1f
+        val expEndAlpha = if (expanded) 1f else 0f
+
+        val ballStartScale = if (expanded) 1f else 0.62f
+        val ballEndScale = if (expanded) 0.62f else 1f
+        val ballStartAlpha = if (expanded) 1f else 0f
+        val ballEndAlpha = if (expanded) 0f else 1f
+
+        exp.scaleX = expStartScale
+        exp.scaleY = expStartScale
+        exp.alpha = expStartAlpha
+        ball.scaleX = ballStartScale
+        ball.scaleY = ballStartScale
+        ball.alpha = ballStartAlpha
+
+        var cancelled = false
+        floatToggleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = if (expanded) 220L else 180L
+            interpolator = if (expanded) DecelerateInterpolator(1.5f) else AccelerateDecelerateInterpolator()
+            addUpdateListener { anim ->
+                val t = anim.animatedValue as Float
+                val es = expStartScale + (expEndScale - expStartScale) * t
+                exp.scaleX = es
+                exp.scaleY = es
+                exp.alpha = expStartAlpha + (expEndAlpha - expStartAlpha) * t
+
+                val bs = ballStartScale + (ballEndScale - ballStartScale) * t
+                ball.scaleX = bs
+                ball.scaleY = bs
+                ball.alpha = ballStartAlpha + (ballEndAlpha - ballStartAlpha) * t
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (cancelled) return
+                    floatToggleAnimator = null
+                    exp.visibility = if (isFloatExpanded) View.VISIBLE else View.GONE
+                    ball.visibility = if (isFloatExpanded) View.GONE else View.VISIBLE
+                    exp.scaleX = 1f
+                    exp.scaleY = 1f
+                    exp.alpha = 1f
+                    ball.scaleX = 1f
+                    ball.scaleY = 1f
+                    ball.alpha = 1f
+                    binding.floatingGateRoot.post { snapFloatingToEdge(animate = false) }
+                }
+            })
+            start()
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -383,6 +570,8 @@ class CameraFullscreenActivity : AppCompatActivity() {
                     val dy = ev.rawY - downRawY
                     if (!dragging && hypot(dx.toDouble(), dy.toDouble()) > touchSlop) {
                         dragging = true
+                        floatToggleAnimator?.cancel()
+                        floatToggleAnimator = null
                     }
                     if (dragging) {
                         val pad = UiHelpers.dp(this, 8).toFloat()
@@ -417,7 +606,9 @@ class CameraFullscreenActivity : AppCompatActivity() {
         val minY = margin + safeInsetTop + UiHelpers.dp(this, 44).toFloat()
         val maxX = (parent.width - root.width - margin - safeInsetRight).coerceAtLeast(minX)
         val maxY = (parent.height - root.height - margin - safeInsetBottom - UiHelpers.dp(this, 48).toFloat()).coerceAtLeast(minY)
-        val targetX = if (root.x + root.width / 2f < parent.width / 2f) minX else maxX
+        val targetX = if (root.width <= 0) maxX else if (root.x + root.width / 2f < parent.width / 2f) minX else maxX
+        isFloatRightEdge = (targetX == maxX)
+        alignFloatingChildrenToEdge(isFloatRightEdge)
         val targetY = root.y.coerceIn(minY, maxY)
         if (animate) {
             root.animate().x(targetX).y(targetY).setDuration(180L).setInterpolator(DecelerateInterpolator()).start()
@@ -544,11 +735,40 @@ class CameraFullscreenActivity : AppCompatActivity() {
         super.onPause()
         holdJob?.cancel()
         controlsHideJob?.cancel()
+        floatToggleAnimator?.cancel()
+        floatToggleAnimator = null
+        val player = exoPlayer
+        if (player != null && isFinishing) {
+            val frame = try {
+                if (binding.fsVideoView.textureView.isAvailable &&
+                    binding.fsVideoView.textureView.visibility == View.VISIBLE
+                ) {
+                    binding.fsVideoView.textureView.bitmap
+                } else {
+                    null
+                }
+            } catch (_: Exception) {
+                null
+            }
+            activePlayerListener?.let { l -> player.removeListener(l) }
+            activePlayerListener = null
+            player.clearVideoTextureView(binding.fsVideoView.textureView)
+            if (app.cameraSession.beginHandoff(this, frame)) {
+                exoPlayer = null
+                isPlaying = false
+                isHandingOffBack = true
+                return
+            }
+        }
         stopStream(freezeFrame = true)
     }
 
     override fun onDestroy() {
-        stopStream(freezeFrame = false)
+        floatToggleAnimator?.cancel()
+        floatToggleAnimator = null
+        if (!isHandingOffBack) {
+            stopStream(freezeFrame = false)
+        }
         super.onDestroy()
     }
 }

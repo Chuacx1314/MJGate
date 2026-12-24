@@ -204,6 +204,8 @@ class MJGateApp : Application() {
         private set
     lateinit var snapshotCache: CameraSnapshotCache
         private set
+    lateinit var cameraSession: com.mjgate.ui.SharedCameraSession
+        private set
 
     private var aliveActivities = 0
 
@@ -213,6 +215,7 @@ class MJGateApp : Application() {
         prefs = AppPreferences.get(this)
         router = TransportRouter(this)
         snapshotCache = CameraSnapshotCache(this)
+        cameraSession = com.mjgate.ui.SharedCameraSession()
 
         FytKeepAliveController.sync(this, prefs)
         router.ble.setWarmReuseEnabled(prefs.carModeEnabled && prefs.carBleWarmReuse)
@@ -256,6 +259,9 @@ class MJGateApp : Application() {
         ) {
             if (::snapshotCache.isInitialized) {
                 snapshotCache.clearMemory()
+            }
+            if (::cameraSession.isInitialized) {
+                cameraSession.clearTransitionFrame()
             }
         }
     }

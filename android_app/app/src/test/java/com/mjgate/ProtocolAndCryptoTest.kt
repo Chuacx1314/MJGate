@@ -55,6 +55,7 @@ import com.mjgate.transport.ProbedLink
 import com.mjgate.transport.TransitionalRacePolicy
 import com.mjgate.transport.WifiObservation
 import com.mjgate.transport.WifiSsidStatusHelper
+import com.mjgate.ui.CameraHandoffMatcher
 import com.mjgate.transport.WifiProximityMatcher
 import com.mjgate.update.AppUpdateParser
 import java.io.File
@@ -1646,5 +1647,27 @@ class ProtocolAndCryptoTest {
             WifiSsidStatusHelper.MSG_HIDDEN_OR_BLOCKED,
             WifiSsidStatusHelper.resolveDisplayText(true, "", hasFineLocationPerm = true, isLocationEnabled = true)
         )
+    }
+
+    @Test
+    fun v234_cameraHandoffMatcher_andDefaultDisplayName() {
+        val now = 100_000L
+        // Exact match inside 4s window
+        assertTrue(CameraHandoffMatcher.matches("DEV_0", "cam_sd", "DEV_0", "cam_sd", now - 500L, now))
+        // Return-to-preview accepts any stream of same deviceId (syncs HD/SD change)
+        assertTrue(CameraHandoffMatcher.matches("DEV_0", "cam_hd", "DEV_0", null, now - 500L, now))
+        // Reject mismatched deviceId or streamName
+        assertFalse(CameraHandoffMatcher.matches("DEV_0", "cam_sd", "DEV_1", "cam_sd", now - 500L, now))
+        assertFalse(CameraHandoffMatcher.matches("DEV_0", "cam_sd", "DEV_0", "cam_hd", now - 500L, now))
+        // Reject expired handoff (> 4s watchdog)
+        assertFalse(CameraHandoffMatcher.matches("DEV_0", "cam_sd", "DEV_0", "cam_sd", now - 4_001L, now))
+
+        // Legacy profile JSON without displayName falls back to neutral "MJGate"
+        val keyB64 = Base64Codec.encode(GateCrypto.hexToBytes("00112233445566778899aabbccddeeff"))
+        val json = GateDeviceProfile(
+            id = "844693E6F7E0_0", displayName = "Custom", deviceId = "844693E6F7E0",
+            slotId = 0, role = KeyRole.ADMIN, keyB64 = keyB64
+        ).toJson().apply { remove("displayName") }
+        assertEquals("MJGate", GateDeviceProfile.fromJson(json).displayName)
     }
 }

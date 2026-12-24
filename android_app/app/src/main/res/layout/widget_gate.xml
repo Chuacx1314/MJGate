@@ -22,7 +22,7 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="前院大门"
+            android:text="MJGate"
             android:textColor="@color/mj_text_primary"
             android:textSize="15sp"
             android:textStyle="bold" />

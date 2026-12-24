@@ -12,7 +12,7 @@
         android:id="@+id/tvOverlayTitle"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="前院大门就在附近"
+        android:text="MJGate 就在附近"
         android:textColor="@color/mj_text_primary"
         android:textSize="13sp" />
 

@@ -680,7 +680,7 @@ class OnboardingActivity : AppCompatActivity() {
             val token = ShareToken.decode(raw)
             val profile = GateDeviceProfile(
                 id = "${token.deviceId}_${token.slotId}",
-                displayName = token.displayName?.takeIf { it.isNotBlank() } ?: "前院大门",
+                displayName = token.displayName?.takeIf { it.isNotBlank() } ?: "MJGate",
                 deviceId = token.deviceId,
                 slotId = token.slotId,
                 role = token.role,
@@ -737,6 +737,7 @@ class OnboardingActivity : AppCompatActivity() {
 
     private fun performOwnerBind() {
         val pin = binding.etSetupPin.text.toString().trim()
+        val cardName = binding.etPairDeviceCardName.text.toString().trim()
         val name = binding.etOwnerName.text.toString().trim().ifBlank { defaultOwnerName() }
         val host = binding.etPairHost.text.toString().trim()
         if (pin.length !in 6..11) {
@@ -747,7 +748,7 @@ class OnboardingActivity : AppCompatActivity() {
         binding.tvPairStatus.text = "正在发起加密绑定..."
         lifecycleScope.launch {
             try {
-                val profile = app.router.pairBindOwner(host, pin, name)
+                val profile = app.router.pairBindOwner(host, pin, name, deviceCardName = cardName)
                 boundProfile = profile
                 GateWidgetProvider.refreshAll(this@OnboardingActivity)
                 UiHelpers.toast(this@OnboardingActivity, "绑定成功：${profile.deviceId} (Slot 0)")
