@@ -1828,4 +1828,12 @@ class ProtocolAndCryptoTest {
         assertFalse(edge.isReverseActive)
         assertTrue(edge.update(true))
     }
+
+    @Test
+    fun v238_periphConfig_ledEnabled_defaultAndExplicit() {
+        val defaultOn = com.mjgate.model.PeriphConfigModel(buttonLock = false, ttlLocked = false, rf433Enabled = false)
+        assertTrue(defaultOn.ledEnabled)
+        val explicitOff = defaultOn.copy(ledEnabled = false)
+        assertFalse(explicitOff.ledEnabled)
+    }
 }

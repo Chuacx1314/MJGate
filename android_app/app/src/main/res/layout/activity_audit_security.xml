@@ -141,6 +141,13 @@
                 </LinearLayout>
                 <View style="@style/MJGate.RowDivider" />
 
+                <LinearLayout android:layout_width="match_parent" android:layout_height="@dimen/mj_row_height" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_light" app:tint="@color/mj_text_secondary" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="板载指示灯 (LED)" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <androidx.appcompat.widget.SwitchCompat android:id="@+id/swLedEnabled" android:layout_width="wrap_content" android:layout_height="wrap_content" android:checked="true" android:thumb="@drawable/switch_thumb" app:track="@drawable/switch_track" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
                 <LinearLayout android:id="@+id/rowChangePin" android:layout_width="match_parent" android:layout_height="@dimen/mj_row_height" android:background="?attr/selectableItemBackground" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="14dp">
                     <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_key" app:tint="@color/mj_text_secondary" />
                     <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="修改 8 位安装配对码" android:textColor="@color/mj_text_primary" android:textSize="15sp" />

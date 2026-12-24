@@ -525,7 +525,8 @@ data class MqttConfigModel(
 data class PeriphConfigModel(
     val buttonLock: Boolean,
     val ttlLocked: Boolean,
-    val rf433Enabled: Boolean
+    val rf433Enabled: Boolean,
+    val ledEnabled: Boolean = true
 )
 
 data class AuditLogEntry(

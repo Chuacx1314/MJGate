@@ -76,6 +76,15 @@ class AuditSecurityActivity : AppCompatActivity() {
                 }
             }
         }
+        binding.swLedEnabled.setOnCheckedChangeListener { _, checked ->
+            if (!suppressSwitch) {
+                pushPeriph(JSONObject().put("led_enabled", checked)) {
+                    suppressSwitch = true
+                    binding.swLedEnabled.isChecked = !checked
+                    suppressSwitch = false
+                }
+            }
+        }
         binding.rowChangePin.setOnClickListener {
             UiHelpers.showTextInputDialog(
                 this,
@@ -204,6 +213,7 @@ class AuditSecurityActivity : AppCompatActivity() {
                 suppressSwitch = true
                 binding.swBtnLock.isChecked = p.buttonLock
                 binding.swTtlLock.isChecked = p.ttlLocked
+                binding.swLedEnabled.isChecked = p.ledEnabled
                 suppressSwitch = false
 
                 syncBanner.showSynced(lastLink.ifBlank { pRes.link.shortCode }, lastMs.takeIf { it > 0 } ?: pRes.latencyMs)
@@ -320,6 +330,7 @@ class AuditSecurityActivity : AppCompatActivity() {
         val dev = app.repo.getActiveDevice() ?: return
         binding.swBtnLock.isEnabled = false
         binding.swTtlLock.isEnabled = false
+        binding.swLedEnabled.isEnabled = false
         lifecycleScope.launch {
             try {
                 val res = app.router.executeCommand(dev, "periph_set", args, allowSoftAp = false)
@@ -335,6 +346,7 @@ class AuditSecurityActivity : AppCompatActivity() {
             } finally {
                 binding.swBtnLock.isEnabled = true
                 binding.swTtlLock.isEnabled = true
+                binding.swLedEnabled.isEnabled = true
             }
         }
     }

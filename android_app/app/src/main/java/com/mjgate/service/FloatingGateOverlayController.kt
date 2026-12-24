@@ -166,11 +166,11 @@ class FloatingGateOverlayController(
         view.findViewById<View>(R.id.sysFloatBall).setOnTouchListener(createDragTouchListener(expandOnTap = true))
         view.findViewById<View>(R.id.sysFloatExpanded).setOnTouchListener(createDragTouchListener(expandOnTap = false))
 
-        view.findViewById<ImageButton>(R.id.btnSysFloatCollapse).setOnClickListener {
+        view.findViewById<View>(R.id.btnSysFloatCollapse).setOnClickListener {
             UiHelpers.hapticTap(it)
             setExpanded(false)
         }
-        view.findViewById<ImageButton>(R.id.btnIslandCollapse).setOnClickListener {
+        view.findViewById<View>(R.id.btnIslandCollapse).setOnClickListener {
             UiHelpers.hapticTap(it)
             setExpanded(false)
         }
@@ -543,8 +543,8 @@ class FloatingGateOverlayController(
             imageTintList = ColorStateList.valueOf(ContextCompat.getColor(context, R.color.mj_white))
         }
         val secondaryTint = ColorStateList.valueOf(ContextCompat.getColor(context, R.color.mj_text_secondary))
-        v.findViewById<ImageButton>(R.id.btnSysFloatCollapse).imageTintList = secondaryTint
-        v.findViewById<ImageButton>(R.id.btnIslandCollapse).imageTintList = secondaryTint
+        v.findViewById<ImageView>(R.id.ivSysFloatCollapseIcon).imageTintList = secondaryTint
+        v.findViewById<ImageView>(R.id.ivIslandCollapseIcon).imageTintList = secondaryTint
 
         // Side capsule
         v.findViewById<TextView>(R.id.tvSysFloatCh1).text = ch1Label
@@ -659,17 +659,26 @@ class FloatingGateOverlayController(
         )
 
         // Configurable capsule-framed collapse pill (unified across Dynamic Island & Side Capsule)
+        // Only the inner chevron icon rotates; the capsule container stays horizontal.
         val collapseH = UiHelpers.dp(context, prefs.floatingCollapseHeightDp)
         val collapseGap = UiHelpers.dp(context, prefs.floatingCollapseGapDp)
-        val collapsePad = (collapseH * 0.18f).toInt().coerceIn(UiHelpers.dp(context, 4), UiHelpers.dp(context, 12))
-        listOf(R.id.btnIslandCollapse, R.id.btnSysFloatCollapse).forEach { id ->
-            v.findViewById<View>(id).apply {
+        val chevronSz = (collapseH * 0.54f).toInt().coerceIn(UiHelpers.dp(context, 16), UiHelpers.dp(context, 28))
+        listOf(
+            R.id.btnIslandCollapse to R.id.ivIslandCollapseIcon,
+            R.id.btnSysFloatCollapse to R.id.ivSysFloatCollapseIcon
+        ).forEach { (containerId, iconId) ->
+            v.findViewById<View>(containerId).apply {
                 layoutParams = (layoutParams as android.view.ViewGroup.MarginLayoutParams).apply {
                     width = android.view.ViewGroup.LayoutParams.MATCH_PARENT
                     height = collapseH
                     topMargin = collapseGap
                 }
-                setPadding(collapsePad, collapsePad, collapsePad, collapsePad)
+            }
+            v.findViewById<ImageView>(iconId).apply {
+                layoutParams = layoutParams.apply {
+                    width = chevronSz
+                    height = chevronSz
+                }
             }
         }
         v.requestLayout()
@@ -748,7 +757,7 @@ class FloatingGateOverlayController(
         } else {
             val edgePad = UiHelpers.dp(context, EDGE_MARGIN_DP)
             val sideRight = prefs.floatingSideRight
-            val collapseIcon = v.findViewById<ImageButton>(R.id.btnSysFloatCollapse)
+            val collapseIcon = v.findViewById<ImageView>(R.id.ivSysFloatCollapseIcon)
             collapseIcon.rotation = if (sideRight) 0f else 180f
             lp.gravity = Gravity.TOP or if (sideRight) Gravity.END else Gravity.START
             lp.x = edgePad

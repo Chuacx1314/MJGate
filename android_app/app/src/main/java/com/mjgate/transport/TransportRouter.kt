@@ -1120,7 +1120,8 @@ class TransportRouter(context: Context) {
     fun parsePeriphConfig(j: JSONObject): PeriphConfigModel = PeriphConfigModel(
         buttonLock = j.optBoolean("button_lock", false),
         ttlLocked = j.optBoolean("ttl_locked", false),
-        rf433Enabled = j.optBoolean("rf433_enabled", false)
+        rf433Enabled = j.optBoolean("rf433_enabled", false),
+        ledEnabled = j.optBoolean("led_enabled", true)
     )
 
     fun parseAuditLogs(j: JSONObject): List<AuditLogEntry> {
