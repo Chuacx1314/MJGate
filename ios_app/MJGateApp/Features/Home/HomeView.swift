@@ -21,12 +21,14 @@ struct HomeView: View {
                 if let device = appModel.store.activeDevice {
                     let showCamera = appModel.store.cameraPreviewEnabled && device.hasCameraConfig
                     GeometryReader { geo in
-                        let useSideBySide = (geo.size.width > geo.size.height) || (horizontalSizeClass == .regular && geo.size.width >= 680)
+                        let useSideBySide = geo.size.width > geo.size.height
+                        let landscapeCardHeight = min(max(geo.size.height - 32, 260), 560)
+                        let portraitCardHeight = min(max((geo.size.height - 52) * 0.44, 210), 320)
                         ScrollView(.vertical, showsIndicators: false) {
                             Group {
                                 if showCamera {
                                     if useSideBySide {
-                                        // Landscape / iPad wide: 62% camera + 38% stacked gate cards
+                                        // Landscape: 62% camera + 38% stacked gate cards
                                         HStack(spacing: 16) {
                                             CameraPreviewCard(
                                                 device: device,
@@ -38,16 +40,17 @@ struct HomeView: View {
                                                 onZoomActiveChanged: { active in cameraZoomActive = active }
                                             )
                                             .frame(width: max(280, (geo.size.width - 48) * 0.62))
-                                            .frame(minHeight: max(260, geo.size.height - 24))
+                                            .frame(height: max(260, geo.size.height - 28))
 
                                             VStack(spacing: 14) {
                                                 channelCard(device: device, ch: 1)
                                                 channelCard(device: device, ch: 2)
                                             }
-                                            .frame(maxWidth: .infinity, minHeight: max(260, geo.size.height - 24))
+                                            .frame(maxWidth: .infinity)
+                                            .frame(height: max(260, geo.size.height - 28))
                                         }
                                     } else {
-                                        // Portrait / Compact: 16:9 preview + side-by-side compact gate cards
+                                        // Portrait / narrow window: 16:9 preview + side-by-side compact gate cards (capped <= 680pt)
                                         VStack(spacing: 14) {
                                             CameraPreviewCard(
                                                 device: device,
@@ -62,31 +65,34 @@ struct HomeView: View {
 
                                             HStack(spacing: 14) {
                                                 channelCard(device: device, ch: 1)
-                                                    .frame(minHeight: 196)
+                                                    .frame(minHeight: 196, maxHeight: 248)
                                                 channelCard(device: device, ch: 2)
-                                                    .frame(minHeight: 196)
+                                                    .frame(minHeight: 196, maxHeight: 248)
                                             }
                                         }
-                                        .padding(.vertical, 6)
+                                        .frame(maxWidth: 680)
+                                        .padding(.vertical, 12)
                                     }
                                 } else if useSideBySide {
                                     HStack(spacing: 18) {
                                         channelCard(device: device, ch: 1)
                                         channelCard(device: device, ch: 2)
                                     }
-                                    .frame(minHeight: max(280, geo.size.height - 24))
+                                    .frame(height: landscapeCardHeight)
                                 } else {
+                                    // Portrait / narrow window: vertically stacked cards (capped <= 680pt)
                                     VStack(spacing: 16) {
                                         channelCard(device: device, ch: 1)
-                                            .frame(minHeight: max(220, (geo.size.height - 40) * 0.48))
+                                            .frame(height: portraitCardHeight)
                                         channelCard(device: device, ch: 2)
-                                            .frame(minHeight: max(220, (geo.size.height - 40) * 0.48))
+                                            .frame(height: portraitCardHeight)
                                     }
-                                    .padding(.vertical, 6)
+                                    .frame(maxWidth: 680)
+                                    .padding(.vertical, 12)
                                 }
                             }
                             .padding(.horizontal, 16)
-                            .frame(maxWidth: .infinity)
+                            .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .center)
                         }
                         .scrollDisabled(cameraZoomActive)
                         .refreshable {

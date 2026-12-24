@@ -7,6 +7,13 @@ import WidgetKit
 struct MJGateLiveActivityBundle: WidgetBundle {
     var body: some Widget {
         GateLiveActivityWidget()
+        GateQuickCh1Widget()
+        GateQuickCh2Widget()
+        GateQuickDualWidget()
+        if #available(iOS 18.0, *) {
+            GateCh1ControlWidget()
+            GateCh2ControlWidget()
+        }
     }
 }
 
