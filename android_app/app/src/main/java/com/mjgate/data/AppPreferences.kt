@@ -121,12 +121,30 @@ class AppPreferences(context: Context) {
         get() = prefs.getInt("floating_island_top_margin_dp", DEFAULT_ISLAND_TOP_MARGIN_DP).coerceIn(MIN_ISLAND_TOP_MARGIN_DP, MAX_ISLAND_TOP_MARGIN_DP)
         set(value) = prefs.edit().putInt("floating_island_top_margin_dp", value.coerceIn(MIN_ISLAND_TOP_MARGIN_DP, MAX_ISLAND_TOP_MARGIN_DP)).apply()
 
+    var floatingCollapseHeightDp: Int
+        get() = prefs.getInt("floating_collapse_height_dp", DEFAULT_COLLAPSE_HEIGHT_DP).coerceIn(MIN_COLLAPSE_HEIGHT_DP, MAX_COLLAPSE_HEIGHT_DP)
+        set(value) = prefs.edit().putInt("floating_collapse_height_dp", value.coerceIn(MIN_COLLAPSE_HEIGHT_DP, MAX_COLLAPSE_HEIGHT_DP)).apply()
+
+    var floatingCollapseGapDp: Int
+        get() = prefs.getInt("floating_collapse_gap_dp", DEFAULT_COLLAPSE_GAP_DP).coerceIn(MIN_COLLAPSE_GAP_DP, MAX_COLLAPSE_GAP_DP)
+        set(value) = prefs.edit().putInt("floating_collapse_gap_dp", value.coerceIn(MIN_COLLAPSE_GAP_DP, MAX_COLLAPSE_GAP_DP)).apply()
+
+    /**
+     * Topway-only: when true, entering reverse gear re-pins the 2038 overlay above CameraView
+     * AND collapses the expanded Dynamic Island / capsule down to the floating ball.
+     */
+    var floatingCollapseOnReverse: Boolean
+        get() = prefs.getBoolean("floating_collapse_on_reverse", false)
+        set(value) { prefs.edit().putBoolean("floating_collapse_on_reverse", value).commit() }
+
     fun resetFloatingSizingDefaults() {
         prefs.edit()
             .putInt("floating_ball_size_dp", DEFAULT_BALL_SIZE_DP)
             .putInt("floating_expanded_scale_pct", DEFAULT_EXPANDED_SCALE_PCT)
             .putInt("floating_button_size_dp", DEFAULT_BUTTON_SIZE_DP)
             .putInt("floating_island_top_margin_dp", DEFAULT_ISLAND_TOP_MARGIN_DP)
+            .putInt("floating_collapse_height_dp", DEFAULT_COLLAPSE_HEIGHT_DP)
+            .putInt("floating_collapse_gap_dp", DEFAULT_COLLAPSE_GAP_DP)
             .apply()
     }
 
@@ -221,6 +239,14 @@ class AppPreferences(context: Context) {
         const val DEFAULT_ISLAND_TOP_MARGIN_DP = 14
         const val MIN_ISLAND_TOP_MARGIN_DP = 0
         const val MAX_ISLAND_TOP_MARGIN_DP = 120
+
+        const val DEFAULT_COLLAPSE_HEIGHT_DP = 36
+        const val MIN_COLLAPSE_HEIGHT_DP = 28
+        const val MAX_COLLAPSE_HEIGHT_DP = 56
+
+        const val DEFAULT_COLLAPSE_GAP_DP = 10
+        const val MIN_COLLAPSE_GAP_DP = 4
+        const val MAX_COLLAPSE_GAP_DP = 28
 
         const val DEFAULT_UPDATE_URL = "https://github.com/Chuacx1314/MJGate"
 

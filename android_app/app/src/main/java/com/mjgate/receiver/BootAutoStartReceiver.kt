@@ -8,6 +8,7 @@ import com.mjgate.service.CarKeepAliveJobService
 import com.mjgate.service.FytKeepAliveController
 import com.mjgate.service.ProximityService
 import com.mjgate.service.SyuCarPowerBridge
+import com.mjgate.service.TopwayCarPowerHelper
 
 enum class BootActionDecision {
     IGNORE,
@@ -33,13 +34,18 @@ object BootAutoStartPolicy {
         SyuCarPowerBridge.ACTION_FYT_ACCON,
         SyuCarPowerBridge.ACTION_GLSX_ACCON,
         SyuCarPowerBridge.ACTION_SLEEP_OUT,
-        "com.unisound.intent.action.ACC_ON"
+        TopwayCarPowerHelper.ACTION_ACC_ON,
+        TopwayCarPowerHelper.ACTION_DO_WAKEUP
     )
 
     val SLEEP_ACTIONS = setOf(
         SyuCarPowerBridge.ACTION_FYT_ACCOFF,
         SyuCarPowerBridge.ACTION_GLSX_ACCOFF,
-        SyuCarPowerBridge.ACTION_SLEEP_IN
+        SyuCarPowerBridge.ACTION_SLEEP_IN,
+        TopwayCarPowerHelper.ACTION_ACC_OFF,
+        TopwayCarPowerHelper.ACTION_DO_SLEEP,
+        TopwayCarPowerHelper.ACTION_DO_SHUTDOWN,
+        TopwayCarPowerHelper.ACTION_ZLINK_POWER_OFF
     )
 
     fun decide(

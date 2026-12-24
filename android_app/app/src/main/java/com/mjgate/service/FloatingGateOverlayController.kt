@@ -75,6 +75,33 @@ class FloatingGateOverlayController(
 
     @SuppressLint("ClickableViewAccessibility")
     fun show(profile: GateDeviceProfile?, animated: Boolean = false) {
+        showInternal(profile, animated = animated, overrideInitialExpanded = null)
+    }
+
+    /**
+     * Topway com.tw.reverse compatibility: removes and immediately re-adds the TYPE_APPLICATION_OVERLAY
+     * (2038) window without transition animation so it sits above CameraView (also 2038).
+     */
+    fun repinToTop(collapseToBall: Boolean) {
+        val old = rootView ?: return
+        if (isHiding) return
+        val profile = activeProfile
+        val targetExpanded = if (collapseToBall) false else expanded
+        windowTransitionAnimator?.cancel()
+        windowTransitionAnimator = null
+        snapAnimator?.cancel()
+        snapAnimator = null
+        mainHandler.removeCallbacks(autoCollapseRunnable)
+        removeViewNow(old)
+        showInternal(profile, animated = false, overrideInitialExpanded = targetExpanded)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun showInternal(
+        profile: GateDeviceProfile?,
+        animated: Boolean,
+        overrideInitialExpanded: Boolean?
+    ) {
         activeProfile = profile
         if (!canDrawOverlays()) return
         val existing = rootView
@@ -96,7 +123,7 @@ class FloatingGateOverlayController(
         } catch (_: Exception) {
             return
         }
-        val initialExpanded = prefs.floatingKeepExpanded
+        val initialExpanded = overrideInitialExpanded ?: prefs.floatingKeepExpanded
         val useIsland = prefs.floatingExpandStyle == AppPreferences.EXPAND_ISLAND
         val lp = createLayoutParamsForState(initialExpanded)
 
@@ -510,9 +537,9 @@ class FloatingGateOverlayController(
         val ch1Style = dev?.ch1Style ?: ButtonCircleStyle.WHITE
         val ch2Style = dev?.ch2Style ?: ButtonCircleStyle.WHITE
 
-        // Ball icon
+        // Ball icon: crisp transparent MJGate twin-gate app logo (never the iron gate icon)
         v.findViewById<ImageView>(R.id.ivSysFloatBallIcon).apply {
-            setImageResource(ch1Icon)
+            setImageResource(R.drawable.ic_mjgate_logo)
             imageTintList = ColorStateList.valueOf(ContextCompat.getColor(context, R.color.mj_white))
         }
         val secondaryTint = ColorStateList.valueOf(ContextCompat.getColor(context, R.color.mj_text_secondary))
@@ -556,7 +583,7 @@ class FloatingGateOverlayController(
 
         // 1. Collapsed ball
         val ballPx = UiHelpers.dp(context, ballDp)
-        val ballIconPx = (ballPx * 0.48f).toInt().coerceAtLeast(UiHelpers.dp(context, 16))
+        val ballIconPx = (ballPx * 0.54f).toInt().coerceAtLeast(UiHelpers.dp(context, 18))
         v.findViewById<FrameLayout>(R.id.sysFloatBall).apply {
             layoutParams = layoutParams.apply {
                 width = ballPx
@@ -588,21 +615,28 @@ class FloatingGateOverlayController(
             v.findViewById<TextView>(tvId).setTextSize(TypedValue.COMPLEX_UNIT_SP, capTextSp)
         }
 
-        val islCirclePx = UiHelpers.dp(context, (btnDp * (0.78f + 0.22f * scale)).toInt().coerceIn(38, 96))
-        val islIconPx = (islCirclePx * 0.50f).toInt().coerceAtLeast(UiHelpers.dp(context, 18))
-        val islTextSp = (15f * scale).coerceIn(13f, 24f)
-        val islPadH = UiHelpers.dp(context, (12 * scale).toInt().coerceIn(8, 24))
-        val islPadV = UiHelpers.dp(context, (8 * scale).toInt().coerceIn(6, 18))
-        val islBtnMinW = UiHelpers.dp(context, (118 * scale).toInt().coerceIn(96, 220))
-        val screenMaxBtnW = ((screenWidth() * 0.40f).toInt()).coerceAtLeast(islBtnMinW)
+        // Vertical centered Island slots: large icon circle on top, smaller label below, equal symmetrical widths
+        val islCirclePx = UiHelpers.dp(context, (btnDp * (0.82f + 0.22f * scale)).toInt().coerceIn(42, 100))
+        val islIconPx = (islCirclePx * 0.52f).toInt().coerceAtLeast(UiHelpers.dp(context, 20))
+        val islTextSp = (13f * (0.80f + 0.20f * scale)).coerceIn(11f, 18f)
+        val islPadH = UiHelpers.dp(context, (14 * scale).toInt().coerceIn(10, 26))
+        val islPadTop = UiHelpers.dp(context, (12 * scale).toInt().coerceIn(8, 22))
+        val islPadBot = UiHelpers.dp(context, (10 * scale).toInt().coerceIn(7, 18))
+        val targetBtnW = minOf(
+            maxOf(
+                islCirclePx + islPadH * 2,
+                UiHelpers.dp(context, (104 * scale).toInt().coerceIn(88, 200))
+            ),
+            (screenWidth() * 0.42f).toInt().coerceAtLeast(UiHelpers.dp(context, 88))
+        )
 
         listOf(
             Triple(R.id.btnIslandCh1, R.id.bgIslandCh1, R.id.ivIslandCh1Icon) to R.id.tvIslandCh1,
             Triple(R.id.btnIslandCh2, R.id.bgIslandCh2, R.id.ivIslandCh2Icon) to R.id.tvIslandCh2
         ).forEach { (ids, tvId) ->
             v.findViewById<View>(ids.first).apply {
-                minimumWidth = minOf(islBtnMinW, screenMaxBtnW)
-                setPadding(islPadH, islPadV, islPadH + UiHelpers.dp(context, 4), islPadV)
+                layoutParams = layoutParams.apply { width = targetBtnW }
+                setPadding(islPadH, islPadTop, islPadH, islPadBot)
             }
             v.findViewById<FrameLayout>(ids.second).apply {
                 layoutParams = layoutParams.apply { width = islCirclePx; height = islCirclePx }
@@ -613,10 +647,10 @@ class FloatingGateOverlayController(
             v.findViewById<TextView>(tvId).setTextSize(TypedValue.COMPLEX_UNIT_SP, islTextSp)
         }
 
-        // Dynamic Island container padding (symmetrical left/right, compact bottom collapse row)
+        // Dynamic Island container padding (symmetrical left/right, balanced top/bottom)
         val islandPadH = UiHelpers.dp(context, (12 * scale).toInt().coerceIn(8, 22))
-        val islandPadTop = UiHelpers.dp(context, (10 * scale).toInt().coerceIn(7, 18))
-        val islandPadBot = UiHelpers.dp(context, (4 * scale).toInt().coerceIn(3, 8))
+        val islandPadTop = UiHelpers.dp(context, (12 * scale).toInt().coerceIn(8, 20))
+        val islandPadBot = UiHelpers.dp(context, (10 * scale).toInt().coerceIn(7, 16))
         v.findViewById<View>(R.id.sysFloatIsland).setPadding(
             islandPadH,
             islandPadTop,
@@ -624,18 +658,18 @@ class FloatingGateOverlayController(
             islandPadBot
         )
 
-        val islandCollapseH = UiHelpers.dp(context, (26 * scale).toInt().coerceIn(24, 36))
-        v.findViewById<View>(R.id.btnIslandCollapse).apply {
-            layoutParams = layoutParams.apply {
-                width = android.view.ViewGroup.LayoutParams.MATCH_PARENT
-                height = islandCollapseH
-            }
-        }
-        val capCollapseH = UiHelpers.dp(context, (24 * scale).toInt().coerceIn(22, 32))
-        v.findViewById<View>(R.id.btnSysFloatCollapse).apply {
-            layoutParams = layoutParams.apply {
-                width = android.view.ViewGroup.LayoutParams.MATCH_PARENT
-                height = capCollapseH
+        // Configurable capsule-framed collapse pill (unified across Dynamic Island & Side Capsule)
+        val collapseH = UiHelpers.dp(context, prefs.floatingCollapseHeightDp)
+        val collapseGap = UiHelpers.dp(context, prefs.floatingCollapseGapDp)
+        val collapsePad = (collapseH * 0.18f).toInt().coerceIn(UiHelpers.dp(context, 4), UiHelpers.dp(context, 12))
+        listOf(R.id.btnIslandCollapse, R.id.btnSysFloatCollapse).forEach { id ->
+            v.findViewById<View>(id).apply {
+                layoutParams = (layoutParams as android.view.ViewGroup.MarginLayoutParams).apply {
+                    width = android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                    height = collapseH
+                    topMargin = collapseGap
+                }
+                setPadding(collapsePad, collapsePad, collapsePad, collapsePad)
             }
         }
         v.requestLayout()

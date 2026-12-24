@@ -1769,4 +1769,63 @@ class ProtocolAndCryptoTest {
         assertEquals(com.google.zxing.qrcode.decoder.ErrorCorrectionLevel.M, QrUtils.chooseErrorCorrection(200))
         assertEquals(com.google.zxing.qrcode.decoder.ErrorCorrectionLevel.L, QrUtils.chooseErrorCorrection(900))
     }
+
+    @Test
+    fun v237_topwayPowerPolicy_andReverseEdgeTracker() {
+        val tw = com.mjgate.service.TopwayCarPowerHelper
+
+        // BootAutoStartPolicy: Topway wake/sleep broadcasts strictly gated by car mode & overlay
+        assertEquals(
+            BootActionDecision.RESTORE_BOOT_OR_WAKE,
+            BootAutoStartPolicy.decide(tw.ACTION_DO_WAKEUP, carModeEnabled = true, autoStartOnBoot = true, overlayMode = "ALWAYS")
+        )
+        assertEquals(
+            BootActionDecision.IGNORE,
+            BootAutoStartPolicy.decide(tw.ACTION_DO_WAKEUP, carModeEnabled = true, autoStartOnBoot = false, overlayMode = "ALWAYS")
+        )
+        assertEquals(
+            BootActionDecision.IGNORE,
+            BootAutoStartPolicy.decide(tw.ACTION_DO_WAKEUP, carModeEnabled = true, autoStartOnBoot = true, overlayMode = "OFF")
+        )
+        for (sleepAction in listOf(tw.ACTION_ACC_OFF, tw.ACTION_DO_SLEEP, tw.ACTION_DO_SHUTDOWN, tw.ACTION_ZLINK_POWER_OFF)) {
+            assertEquals(
+                BootActionDecision.NOTIFY_SLEEP,
+                BootAutoStartPolicy.decide(sleepAction, carModeEnabled = true, autoStartOnBoot = false, overlayMode = "PROXIMITY")
+            )
+            assertEquals(
+                BootActionDecision.IGNORE,
+                BootAutoStartPolicy.decide(sleepAction, carModeEnabled = false, autoStartOnBoot = true, overlayMode = "PROXIMITY")
+            )
+        }
+
+        // CarPowerStateMachine: Topway mode mirrors hardware sleep & paired wake readiness wait
+        val sm = com.mjgate.service.CarPowerStateMachine(isFytMode = false, isTopwayMode = true, readinessFallbackMs = 4000L)
+        assertTrue(sm.isCarHardwarePowerMode)
+        assertFalse(sm.isSleeping)
+        assertTrue(sm.onAccChanged(false, nowMs = 1000L))
+        assertTrue(sm.isSleeping)
+        assertFalse(sm.onArmWakeChanged(false, nowMs = 1100L))
+        assertTrue(sm.isSleeping)
+        assertFalse(sm.shouldScanNow(2000L))
+        // Paired GET_POWER / wake response: DO_WAKEUP alone waits for ACC_ON
+        assertFalse(sm.onArmWakeChanged(true, nowMs = 5000L))
+        assertTrue(sm.isSleeping)
+        assertTrue(sm.onAccChanged(true, nowMs = 5050L))
+        assertFalse(sm.isSleeping)
+        assertTrue(sm.waitingReadiness)
+        assertFalse(sm.shouldScanNow(5500L))
+        assertTrue(sm.onPeripheralReady())
+        assertTrue(sm.shouldScanNow(5600L))
+
+        // ReverseStateEdgeTracker: triggers strictly on 0 -> non-zero rising edge
+        val edge = com.mjgate.service.ReverseStateEdgeTracker()
+        assertFalse(edge.update(false))
+        assertTrue(edge.update(true))
+        assertFalse(edge.update(true))
+        assertFalse(edge.update(false))
+        assertTrue(edge.update(true))
+        edge.reset()
+        assertFalse(edge.isReverseActive)
+        assertTrue(edge.update(true))
+    }
 }

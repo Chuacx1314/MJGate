@@ -20,8 +20,12 @@ import android.os.Parcel
  */
 class CarPowerStateMachine(
     val isFytMode: Boolean,
+    val isTopwayMode: Boolean = false,
     private val readinessFallbackMs: Long = READINESS_FALLBACK_MS
 ) {
+    val isCarHardwarePowerMode: Boolean
+        get() = isFytMode || isTopwayMode
+
     var accOn: Boolean? = null
         private set
     var armAwake: Boolean? = null
@@ -77,7 +81,7 @@ class CarPowerStateMachine(
 
     fun shouldScanNow(nowMs: Long): Boolean {
         if (isSleeping) return false
-        if (isFytMode && waitingReadiness) {
+        if (isCarHardwarePowerMode && waitingReadiness) {
             if (nowMs >= readinessDeadlineMs) {
                 waitingReadiness = false
                 readinessDeadlineMs = 0L
@@ -89,7 +93,7 @@ class CarPowerStateMachine(
     }
 
     private fun recompute(nowMs: Long, isInitial: Boolean): Boolean {
-        val nextSleep = if (isFytMode) {
+        val nextSleep = if (isCarHardwarePowerMode) {
             when {
                 accOn == false || armAwake == false -> true
                 accOn == true || armAwake == true -> false
@@ -104,7 +108,7 @@ class CarPowerStateMachine(
         if (nextSleep) {
             waitingReadiness = false
             readinessDeadlineMs = 0L
-        } else if (prevSleep && !isInitial && isFytMode) {
+        } else if (prevSleep && !isInitial && isCarHardwarePowerMode) {
             waitingReadiness = true
             readinessDeadlineMs = nowMs + readinessFallbackMs
         }

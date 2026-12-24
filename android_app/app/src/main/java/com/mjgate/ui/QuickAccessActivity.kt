@@ -45,6 +45,7 @@ import com.mjgate.receiver.GateInternalTriggerReceiver
 import com.mjgate.service.CarKeepAliveJobService
 import com.mjgate.service.FytKeepAliveController
 import com.mjgate.service.ProximityService
+import com.mjgate.service.TopwayCarPowerHelper
 import com.mjgate.util.FeedbackKind
 import com.mjgate.util.UiHelpers
 import com.mjgate.widget.GateWidgetProvider
@@ -56,6 +57,7 @@ class QuickAccessActivity : AppCompatActivity() {
     private var suppressAutoStartSwitch = false
     private var suppressKeepExpandedSwitch = false
     private var suppressFytKeepAliveSwitch = false
+    private var suppressCollapseOnReverseSwitch = false
     private var suppressCarBleWarmSwitch = false
 
     private val permLauncher = registerForActivityResult(
@@ -166,6 +168,17 @@ class QuickAccessActivity : AppCompatActivity() {
                 FeedbackKind.INFO
             )
             refreshCarKeepAliveCard()
+        }
+
+        binding.swCollapseOnReverse.setOnCheckedChangeListener { _, checked ->
+            if (suppressCollapseOnReverseSwitch) return@setOnCheckedChangeListener
+            app.prefs.floatingCollapseOnReverse = checked
+            UiHelpers.hapticConfirm(binding.swCollapseOnReverse)
+            UiHelpers.showFeedback(
+                this,
+                if (checked) "倒车置顶时将自动收起为小球" else "倒车置顶时保持当前展开或小球状态",
+                FeedbackKind.INFO
+            )
         }
 
         binding.rowBatteryOpt.setOnClickListener {
@@ -412,9 +425,29 @@ class QuickAccessActivity : AppCompatActivity() {
             " dp"
         ) { app.prefs.floatingIslandTopMarginDp = it }
 
+        addSlider(
+            "收起按钮高度",
+            AppPreferences.MIN_COLLAPSE_HEIGHT_DP,
+            AppPreferences.MAX_COLLAPSE_HEIGHT_DP,
+            app.prefs.floatingCollapseHeightDp,
+            " dp"
+        ) { app.prefs.floatingCollapseHeightDp = it }
+
+        addSlider(
+            "与上方按钮间距",
+            AppPreferences.MIN_COLLAPSE_GAP_DP,
+            AppPreferences.MAX_COLLAPSE_GAP_DP,
+            app.prefs.floatingCollapseGapDp,
+            " dp"
+        ) { app.prefs.floatingCollapseGapDp = it }
+
+        val scroll = android.widget.ScrollView(this).apply {
+            addView(root)
+        }
+
         MaterialAlertDialogBuilder(this)
             .setTitle("悬浮尺寸与顶栏避让")
-            .setView(root)
+            .setView(scroll)
             .setNeutralButton("恢复默认") { _, _ ->
                 app.prefs.resetFloatingSizingDefaults()
                 ProximityService.refreshIfActive(this)
@@ -802,7 +835,7 @@ class QuickAccessActivity : AppCompatActivity() {
         }
         binding.rowExpandStyle.alpha = if (mode == AppPreferences.OVERLAY_OFF) 0.45f else 1f
         binding.tvFloatingSizing.text =
-            "球${app.prefs.floatingBallSizeDp} · 面板${app.prefs.floatingExpandedScalePct}% · 钮${app.prefs.floatingButtonSizeDp}"
+            "球${app.prefs.floatingBallSizeDp} · 面板${app.prefs.floatingExpandedScalePct}% · 钮${app.prefs.floatingButtonSizeDp} · 收${app.prefs.floatingCollapseHeightDp}/${app.prefs.floatingCollapseGapDp}"
         binding.rowFloatingSizing.alpha = if (mode == AppPreferences.OVERLAY_OFF) 0.45f else 1f
 
         val overlayOk = canDrawOverlays()
@@ -854,6 +887,7 @@ class QuickAccessActivity : AppCompatActivity() {
         if (!showCar) return
 
         val hasSyuMs = FytKeepAliveController.isSyuMsInstalled(this)
+        val hasTopway = !hasSyuMs && TopwayCarPowerHelper.isTopwayServiceInstalled(this)
         binding.rowFytKeepAlive.visibility = if (hasSyuMs) View.VISIBLE else View.GONE
         binding.dividerFytKeepAlive.visibility = if (hasSyuMs) View.VISIBLE else View.GONE
         if (hasSyuMs) {
@@ -871,6 +905,14 @@ class QuickAccessActivity : AppCompatActivity() {
                     if (app.prefs.carFytWallpaperKeepAlive) R.color.mj_dot_online else R.color.mj_warn_amber
                 )
             )
+        }
+
+        binding.rowCollapseOnReverse.visibility = if (hasTopway) View.VISIBLE else View.GONE
+        binding.dividerCollapseOnReverse.visibility = if (hasTopway) View.VISIBLE else View.GONE
+        if (hasTopway) {
+            suppressCollapseOnReverseSwitch = true
+            binding.swCollapseOnReverse.isChecked = app.prefs.floatingCollapseOnReverse
+            suppressCollapseOnReverseSwitch = false
         }
 
         val batteryOk = isIgnoringBatteryOptimizations()
@@ -896,6 +938,7 @@ class QuickAccessActivity : AppCompatActivity() {
         val vendor = detectVendorSettingsPackage()
         binding.tvVendorWhitelistSub.text = when {
             hasSyuMs -> "FYT 静态白名单内置于系统，请优先保持上方免杀豁免开启"
+            hasTopway -> "检测到 Topway 车机，请将 $packageName 加入 /sdcard/.Tcfg/sleepKillPackage.cfg"
             vendor != null -> "已检测到车机设置 (${vendor.first}) · 点击跳转"
             else -> "点击打开应用详情设置 · 可复制包名 $packageName"
         }

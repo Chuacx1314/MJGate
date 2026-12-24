@@ -19,10 +19,10 @@
 
         <ImageView
             android:id="@+id/ivSysFloatBallIcon"
-            android:layout_width="24dp"
-            android:layout_height="24dp"
+            android:layout_width="27dp"
+            android:layout_height="27dp"
             android:layout_gravity="center"
-            android:src="@drawable/ic_gate_double"
+            android:src="@drawable/ic_mjgate_logo"
             app:tint="@color/mj_white" />
     </FrameLayout>
 
@@ -139,16 +139,16 @@
         <ImageButton
             android:id="@+id/btnSysFloatCollapse"
             android:layout_width="match_parent"
-            android:layout_height="24dp"
-            android:layout_marginTop="2dp"
-            android:background="@android:color/transparent"
-            android:padding="2dp"
+            android:layout_height="36dp"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/bg_float_collapse_pill"
+            android:padding="6dp"
             android:scaleType="centerInside"
             android:src="@drawable/ic_chevron_right"
             app:tint="@color/mj_text_secondary" />
     </LinearLayout>
 
-    <!-- 2B. Expanded Style: Top-Center Car Dynamic Island (symmetrical CH1/CH2 row + centered collapse below) -->
+    <!-- 2B. Expanded Style: Top-Center Car Dynamic Island (vertical centered CH1/CH2 + capsule collapse below) -->
     <LinearLayout
         android:id="@+id/sysFloatIsland"
         android:layout_width="wrap_content"
@@ -158,9 +158,9 @@
         android:gravity="center_horizontal"
         android:orientation="vertical"
         android:paddingStart="12dp"
-        android:paddingTop="10dp"
+        android:paddingTop="12dp"
         android:paddingEnd="12dp"
-        android:paddingBottom="4dp"
+        android:paddingBottom="10dp"
         android:visibility="gone">
 
         <LinearLayout
@@ -176,17 +176,17 @@
                 android:background="@drawable/bg_island_btn_slot"
                 android:clickable="true"
                 android:focusable="true"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingStart="10dp"
-                android:paddingTop="8dp"
-                android:paddingEnd="16dp"
-                android:paddingBottom="8dp">
+                android:gravity="center"
+                android:orientation="vertical"
+                android:paddingStart="14dp"
+                android:paddingTop="12dp"
+                android:paddingEnd="14dp"
+                android:paddingBottom="10dp">
 
                 <FrameLayout
                     android:id="@+id/bgIslandCh1"
-                    android:layout_width="48dp"
-                    android:layout_height="48dp"
+                    android:layout_width="52dp"
+                    android:layout_height="52dp"
                     android:background="@drawable/bg_circle_white"
                     android:clickable="false"
                     android:duplicateParentState="true"
@@ -194,8 +194,8 @@
 
                     <ImageView
                         android:id="@+id/ivIslandCh1Icon"
-                        android:layout_width="24dp"
-                        android:layout_height="24dp"
+                        android:layout_width="26dp"
+                        android:layout_height="26dp"
                         android:layout_gravity="center"
                         android:src="@drawable/ic_gate_double"
                         app:tint="@color/mj_on_white" />
@@ -205,12 +205,13 @@
                     android:id="@+id/tvIslandCh1"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="10dp"
+                    android:layout_marginTop="6dp"
                     android:ellipsize="end"
+                    android:gravity="center"
                     android:maxLines="1"
                     android:text="大门"
                     android:textColor="@color/mj_text_primary"
-                    android:textSize="16sp"
+                    android:textSize="13sp"
                     android:textStyle="bold" />
             </LinearLayout>
 
@@ -225,17 +226,17 @@
                 android:background="@drawable/bg_island_btn_slot"
                 android:clickable="true"
                 android:focusable="true"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingStart="10dp"
-                android:paddingTop="8dp"
-                android:paddingEnd="16dp"
-                android:paddingBottom="8dp">
+                android:gravity="center"
+                android:orientation="vertical"
+                android:paddingStart="14dp"
+                android:paddingTop="12dp"
+                android:paddingEnd="14dp"
+                android:paddingBottom="10dp">
 
                 <FrameLayout
                     android:id="@+id/bgIslandCh2"
-                    android:layout_width="48dp"
-                    android:layout_height="48dp"
+                    android:layout_width="52dp"
+                    android:layout_height="52dp"
                     android:background="@drawable/bg_circle_white"
                     android:clickable="false"
                     android:duplicateParentState="true"
@@ -243,8 +244,8 @@
 
                     <ImageView
                         android:id="@+id/ivIslandCh2Icon"
-                        android:layout_width="24dp"
-                        android:layout_height="24dp"
+                        android:layout_width="26dp"
+                        android:layout_height="26dp"
                         android:layout_gravity="center"
                         android:src="@drawable/ic_gate_single"
                         app:tint="@color/mj_on_white" />
@@ -254,12 +255,13 @@
                     android:id="@+id/tvIslandCh2"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="10dp"
+                    android:layout_marginTop="6dp"
                     android:ellipsize="end"
+                    android:gravity="center"
                     android:maxLines="1"
                     android:text="单扇门"
                     android:textColor="@color/mj_text_primary"
-                    android:textSize="16sp"
+                    android:textSize="13sp"
                     android:textStyle="bold" />
             </LinearLayout>
         </LinearLayout>
@@ -267,10 +269,10 @@
         <ImageButton
             android:id="@+id/btnIslandCollapse"
             android:layout_width="match_parent"
-            android:layout_height="26dp"
-            android:layout_marginTop="2dp"
-            android:background="@android:color/transparent"
-            android:padding="2dp"
+            android:layout_height="36dp"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/bg_float_collapse_pill"
+            android:padding="6dp"
             android:rotation="-90"
             android:scaleType="centerInside"
             android:src="@drawable/ic_chevron_right"

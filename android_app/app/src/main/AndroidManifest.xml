@@ -47,6 +47,7 @@
         <package android:name="com.syu.ms" />
         <package android:name="com.syu.settings" />
         <package android:name="com.syu.carsettings" />
+        <package android:name="com.tw.service" />
         <package android:name="com.tw.carsettings" />
         <package android:name="com.ts.settings" />
         <package android:name="com.ts.MainUI" />
@@ -208,6 +209,11 @@
                 <action android:name="android.intent.action.ACTION_MT_COMMAND_SLEEP_IN" />
                 <action android:name="android.intent.action.ACTION_MT_COMMAND_SLEEP_OUT" />
                 <action android:name="com.unisound.intent.action.ACC_ON" />
+                <action android:name="com.unisound.intent.action.ACC_OFF" />
+                <action android:name="com.unisound.intent.action.DO_SLEEP" />
+                <action android:name="com.unisound.intent.action.DO_WAKEUP" />
+                <action android:name="com.unisound.intent.action.DO_SHUTDOWN" />
+                <action android:name="com.zjinnova.zlink.action.POWER_OFF" />
             </intent-filter>
         </receiver>
 

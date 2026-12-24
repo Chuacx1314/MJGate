@@ -75,10 +75,12 @@ class ProximityService : Service() {
     private var powerState = CarPowerStateMachine(isFytMode = false)
     private var syuBridge: SyuCarPowerBridge? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val reverseEdgeTracker = ReverseStateEdgeTracker()
 
     private var monitorJob: Job? = null
     private var systemReceiverRegistered = false
     private var fytReceiverRegistered = false
+    private var topwayReceiverRegistered = false
     private var activeLocationListener: LocationListener? = null
     private var latestFix: Location? = null
     private var lastStartedMode: String = AppPreferences.OVERLAY_OFF
@@ -92,9 +94,31 @@ class ProximityService : Service() {
         }
     }
 
+    private val bleWakeRunnable = Runnable {
+        if (!powerState.isSleeping) {
+            handlePeripheralReady(forceBurst = false)
+        }
+    }
+
+    private val reverseRepinRunnable = Runnable {
+        if (app.prefs.floatingOverlayMode != AppPreferences.OVERLAY_OFF && overlay.isShowing()) {
+            overlay.repinToTop(collapseToBall = app.prefs.floatingCollapseOnReverse)
+        }
+    }
+
     private val systemReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
+                Intent.ACTION_SHUTDOWN -> {
+                    if (app.prefs.carModeEnabled) {
+                        val changed = if (powerState.isCarHardwarePowerMode) {
+                            powerState.onAccChanged(false, SystemClock.elapsedRealtime())
+                        } else {
+                            powerState.onScreenChanged(false, SystemClock.elapsedRealtime())
+                        }
+                        if (changed) applyPowerTransition(sleeping = true)
+                    }
+                }
                 Intent.ACTION_SCREEN_OFF -> {
                     if (app.prefs.carModeEnabled) {
                         val changed = powerState.onScreenChanged(false, SystemClock.elapsedRealtime())
@@ -112,7 +136,14 @@ class ProximityService : Service() {
                 BluetoothAdapter.ACTION_STATE_CHANGED -> {
                     val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
                     if (state == BluetoothAdapter.STATE_ON) {
-                        handlePeripheralReady(forceBurst = false)
+                        mainHandler.removeCallbacks(bleWakeRunnable)
+                        if (powerState.isTopwayMode) {
+                            // Topway v85 disables BT on sleep and does not re-enable it itself;
+                            // wait briefly after STATE_ON so the BT stack stabilizes before scanning.
+                            mainHandler.postDelayed(bleWakeRunnable, TopwayCarPowerHelper.BLE_STATE_ON_DELAY_MS)
+                        } else {
+                            handlePeripheralReady(forceBurst = false)
+                        }
                     }
                 }
                 LocationManager.PROVIDERS_CHANGED_ACTION -> {
@@ -155,6 +186,41 @@ class ProximityService : Service() {
                         if (powerState.onAccChanged(accVal == 1, now)) {
                             applyPowerTransition(sleeping = accVal == 0)
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    private val topwayBroadcastReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val now = SystemClock.elapsedRealtime()
+            when (intent.action) {
+                TopwayCarPowerHelper.ACTION_ACC_ON -> {
+                    if (powerState.onAccChanged(true, now)) applyPowerTransition(sleeping = false)
+                }
+                TopwayCarPowerHelper.ACTION_ACC_OFF -> {
+                    if (powerState.onAccChanged(false, now)) applyPowerTransition(sleeping = true)
+                }
+                TopwayCarPowerHelper.ACTION_DO_WAKEUP -> {
+                    if (powerState.onArmWakeChanged(true, now)) applyPowerTransition(sleeping = false)
+                }
+                TopwayCarPowerHelper.ACTION_DO_SLEEP,
+                TopwayCarPowerHelper.ACTION_DO_SHUTDOWN,
+                TopwayCarPowerHelper.ACTION_ZLINK_POWER_OFF -> {
+                    if (powerState.onArmWakeChanged(false, now)) applyPowerTransition(sleeping = true)
+                }
+                TopwayCarPowerHelper.ACTION_DO_MUTE,
+                TopwayCarPowerHelper.ACTION_DO_UNMUTE -> {
+                    val reverseActive = intent.getIntExtra(TopwayCarPowerHelper.EXTRA_REVERSE, 0) != 0
+                    if (reverseEdgeTracker.update(reverseActive)) {
+                        mainHandler.removeCallbacks(reverseRepinRunnable)
+                        mainHandler.postDelayed(reverseRepinRunnable, TopwayCarPowerHelper.REVERSE_REPIN_DELAY_MS)
+                    }
+                }
+                TopwayCarPowerHelper.ACTION_NET_WK -> {
+                    if (!powerState.isSleeping) {
+                        handlePeripheralReady(forceBurst = false)
                     }
                 }
             }
@@ -250,6 +316,8 @@ class ProximityService : Service() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(readinessFallbackRunnable)
+        mainHandler.removeCallbacks(bleWakeRunnable)
+        mainHandler.removeCallbacks(reverseRepinRunnable)
         monitorJob?.cancel()
         monitorJob = null
         stopActiveGpsUpdates()
@@ -257,6 +325,7 @@ class ProximityService : Service() {
         unregisterNetworkCallback()
         unregisterSystemReceiver()
         unregisterFytReceiver()
+        unregisterTopwayReceiver()
         syuBridge?.unbind()
         syuBridge = null
         overlay.hide(animated = false)
@@ -269,12 +338,17 @@ class ProximityService : Service() {
     private fun rebindPowerLifecycle(carMode: Boolean) {
         lastCarModeFlag = carMode
         mainHandler.removeCallbacks(readinessFallbackRunnable)
+        mainHandler.removeCallbacks(bleWakeRunnable)
+        mainHandler.removeCallbacks(reverseRepinRunnable)
+        reverseEdgeTracker.reset()
         unregisterFytReceiver()
+        unregisterTopwayReceiver()
         syuBridge?.unbind()
         syuBridge = null
 
         val fytMode = carMode && FytKeepAliveController.isSyuMsInstalled(this)
-        powerState = CarPowerStateMachine(isFytMode = fytMode)
+        val topwayMode = carMode && !fytMode && TopwayCarPowerHelper.isTopwayServiceInstalled(this)
+        powerState = CarPowerStateMachine(isFytMode = fytMode, isTopwayMode = topwayMode)
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
         val screenCurrentlyOn = try {
             pm?.isInteractive ?: true
@@ -302,12 +376,15 @@ class ProximityService : Service() {
                     }
                 }
             ).also { it.bind() }
+        } else if (topwayMode) {
+            registerTopwayReceiver()
+            TopwayCarPowerHelper.requestInitialSync(this)
         }
     }
 
     private fun onExternalSleepSignal() {
         if (!app.prefs.carModeEnabled) return
-        val changed = if (powerState.isFytMode) {
+        val changed = if (powerState.isCarHardwarePowerMode) {
             powerState.onAccChanged(false, SystemClock.elapsedRealtime())
         } else {
             powerState.onScreenChanged(false, SystemClock.elapsedRealtime())
@@ -320,11 +397,17 @@ class ProximityService : Service() {
         if (mode == AppPreferences.OVERLAY_OFF) return
 
         mainHandler.removeCallbacks(readinessFallbackRunnable)
+        mainHandler.removeCallbacks(bleWakeRunnable)
+        mainHandler.removeCallbacks(reverseRepinRunnable)
         if (sleeping) {
             monitorJob?.cancel()
             monitorJob = null
             stopActiveGpsUpdates()
             app.router.ble.closeWarmSession()
+            if (app.prefs.carModeEnabled) {
+                // Release any bound SoftAP network before MCU cuts power on sleep timeout.
+                app.router.softAp.disconnectActive()
+            }
             if (mode == AppPreferences.OVERLAY_PROXIMITY) {
                 // Persist "last parked at home" instead of wiping visibility so waking at home
                 // keeps the Dynamic Island steady during Wi-Fi reconnection.
@@ -879,6 +962,7 @@ class ProximityService : Service() {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_SHUTDOWN)
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(LocationManager.PROVIDERS_CHANGED_ACTION)
         }
@@ -921,6 +1005,35 @@ class ProximityService : Service() {
         fytReceiverRegistered = false
         try {
             unregisterReceiver(fytBroadcastReceiver)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun registerTopwayReceiver() {
+        if (topwayReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(TopwayCarPowerHelper.ACTION_ACC_ON)
+            addAction(TopwayCarPowerHelper.ACTION_ACC_OFF)
+            addAction(TopwayCarPowerHelper.ACTION_DO_WAKEUP)
+            addAction(TopwayCarPowerHelper.ACTION_DO_SLEEP)
+            addAction(TopwayCarPowerHelper.ACTION_DO_SHUTDOWN)
+            addAction(TopwayCarPowerHelper.ACTION_ZLINK_POWER_OFF)
+            addAction(TopwayCarPowerHelper.ACTION_DO_MUTE)
+            addAction(TopwayCarPowerHelper.ACTION_DO_UNMUTE)
+            addAction(TopwayCarPowerHelper.ACTION_NET_WK)
+        }
+        try {
+            ContextCompat.registerReceiver(this, topwayBroadcastReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+            topwayReceiverRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterTopwayReceiver() {
+        if (!topwayReceiverRegistered) return
+        topwayReceiverRegistered = false
+        try {
+            unregisterReceiver(topwayBroadcastReceiver)
         } catch (_: Exception) {
         }
     }

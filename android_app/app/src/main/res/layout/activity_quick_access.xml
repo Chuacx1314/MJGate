@@ -448,6 +448,50 @@
                     android:visibility="gone" />
 
                 <LinearLayout
+                    android:id="@+id/rowCollapseOnReverse"
+                    android:layout_width="match_parent"
+                    android:layout_height="68dp"
+                    android:gravity="center_vertical"
+                    android:paddingStart="18dp"
+                    android:paddingEnd="18dp"
+                    android:visibility="gone">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="倒车时自动收起为小球"
+                            android:textColor="@color/mj_text_primary"
+                            android:textSize="15sp" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="Topway 倒车置顶时收起灵动岛，关闭则保持原状"
+                            android:textColor="@color/mj_text_secondary"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <androidx.appcompat.widget.SwitchCompat
+                        android:id="@+id/swCollapseOnReverse"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:thumb="@drawable/switch_thumb"
+                        app:track="@drawable/switch_track" />
+                </LinearLayout>
+
+                <View
+                    android:id="@+id/dividerCollapseOnReverse"
+                    style="@style/MJGate.RowDivider"
+                    android:visibility="gone" />
+
+                <LinearLayout
                     android:id="@+id/rowBatteryOpt"
                     android:layout_width="match_parent"
                     android:layout_height="64dp"
