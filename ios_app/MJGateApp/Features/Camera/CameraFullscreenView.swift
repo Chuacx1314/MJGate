@@ -40,7 +40,19 @@ struct CameraFullscreenView: View {
                 // Video or snapshot backdrop
                 Group {
                     if isPlayingThisDevice {
-                        PlayerSurfaceView(player: appModel.cameraSession.player)
+                        ZStack {
+                            if let img = backdrop ?? appModel.cameraSession.transitionFrame,
+                               !appModel.cameraSession.hasReceivedFirstFrame {
+                                Image(uiImage: img)
+                                    .resizable()
+                                    .scaledToFit()
+                            }
+                            SampleBufferSurfaceView(
+                                displayLayer: appModel.cameraSession.displayLayer,
+                                reattachToken: appModel.cameraSession.surfaceGeneration
+                            )
+                            .opacity(appModel.cameraSession.hasReceivedFirstFrame ? 1 : 0.01)
+                        }
                     } else if let img = backdrop ?? appModel.cameraSession.transitionFrame {
                         Image(uiImage: img)
                             .resizable()
@@ -83,15 +95,15 @@ struct CameraFullscreenView: View {
                     .buttonStyle(.plain)
                 }
 
-                if let err = appModel.cameraSession.errorMessage {
-                    Text(err)
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Color.mjCoral.opacity(0.9), in: Capsule())
-                        .padding(.bottom, 96)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
+                if appModel.cameraSession.errorDeviceId == device.deviceId,
+                   let err = appModel.cameraSession.errorMessage {
+                    CameraErrorOverlay(message: err) {
+                        appModel.cameraSession.clearError()
+                    }
+                    .padding(.horizontal, max(max(safe.leading, safe.trailing), 18))
+                    .padding(.bottom, max(safe.bottom, 16) + 64)
+                    .frame(maxWidth: 520)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
                 }
 
                 // Auto-hiding top & bottom bars

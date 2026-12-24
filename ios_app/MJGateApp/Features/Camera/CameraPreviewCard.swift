@@ -33,7 +33,18 @@ struct CameraPreviewCard: View {
                 // Underlying video or cached/live snapshot
                 Group {
                     if isPlayingThisDevice {
-                        PlayerSurfaceView(player: appModel.cameraSession.player)
+                        ZStack {
+                            if let img = snapshotImage, !appModel.cameraSession.hasReceivedFirstFrame {
+                                Image(uiImage: img)
+                                    .resizable()
+                                    .scaledToFit()
+                            }
+                            SampleBufferSurfaceView(
+                                displayLayer: appModel.cameraSession.displayLayer,
+                                reattachToken: appModel.cameraSession.surfaceGeneration
+                            )
+                            .opacity(appModel.cameraSession.hasReceivedFirstFrame ? 1 : 0.01)
+                        }
                     } else if let img = snapshotImage {
                         Image(uiImage: img)
                             .resizable()
@@ -61,6 +72,7 @@ struct CameraPreviewCard: View {
                     }
                 )
 
+                let hasError = (appModel.cameraSession.errorDeviceId == device.deviceId && appModel.cameraSession.errorMessage != nil)
                 // Center Play button ALWAYS visible & clickable during snapshot refresh!
                 // Center spinner ONLY appears while live stream is buffering.
                 if isPlayingThisDevice && appModel.cameraSession.isBuffering {
@@ -73,10 +85,10 @@ struct CameraPreviewCard: View {
                     Button {
                         Task { await startPlayback() }
                     } label: {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 26, weight: .bold))
+                        Image(systemName: hasError ? "arrow.clockwise" : "play.fill")
+                            .font(.system(size: hasError ? 20 : 26, weight: .bold))
                             .foregroundStyle(.white)
-                            .padding(20)
+                            .padding(hasError ? 13 : 20)
                             .background(.ultraThinMaterial, in: Circle())
                             .overlay {
                                 Circle().strokeBorder(Color.white.opacity(0.28), lineWidth: 0.8)
@@ -84,19 +96,18 @@ struct CameraPreviewCard: View {
                             .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("播放摄像头画面")
+                    .padding(.bottom, hasError ? 78 : 0)
+                    .accessibilityLabel(hasError ? "重试播放摄像头画面" : "播放摄像头画面")
                 }
 
-                // Live error banner
-                if isPlayingThisDevice, let err = appModel.cameraSession.errorMessage {
-                    Text(err)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Color.mjCoral.opacity(0.88), in: Capsule())
-                        .padding(.bottom, 48)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
+                // Live error overlay (persists even after playback stops on failure, copyable inside frame)
+                if hasError, let err = appModel.cameraSession.errorMessage {
+                    CameraErrorOverlay(message: err) {
+                        appModel.cameraSession.clearError()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 44)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
                 }
 
                 // Top overlay bar
@@ -233,6 +244,11 @@ struct CameraPreviewCard: View {
                 isHd = appModel.store.cameraDefaultHd
                 let s = device.resolveCameraStream(preferHd: isHd)
                 await loadSnapshot(stream: s, forceNetwork: true)
+            }
+        }
+        .onChange(of: appModel.showCameraFullscreen) { _, showing in
+            if !showing && isPlayingThisDevice {
+                appModel.cameraSession.requestSurfaceReattach()
             }
         }
     }

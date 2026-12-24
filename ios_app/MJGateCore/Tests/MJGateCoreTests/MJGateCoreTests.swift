@@ -1,4 +1,8 @@
 import XCTest
+#if canImport(CoreMedia) && canImport(CoreAudio)
+import CoreAudio
+import CoreMedia
+#endif
 @testable import MJGateCore
 
 final class MJGateCoreTests: XCTestCase {
@@ -483,5 +487,279 @@ final class MJGateCoreTests: XCTestCase {
         let fit = ZoomMath.computeFitDimensions(videoW: 0, videoH: 0, viewW: 1600, viewH: 1000)
         XCTAssertEqual(fit.width, 1600, accuracy: 0.1)
         XCTAssertEqual(fit.height, 900, accuracy: 0.1)
+    }
+
+    // MARK: - M3.1 Native Streaming fMP4 Demuxer (real cw500_sub fixture + CoreMedia validation)
+
+    func testRealCw500SubDemuxerAndChunkInvariance() throws {
+        // Real sanitized ftyp+moov (1207B) and moof headers from go2rtc v1.11.0 cw500_sub (zero secrets/IPs).
+        let initSeg = Data(base64Encoded: "AAAAHGZ0eXBpc281AAACAGlzbzVpc282bXA0MQAABJttb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAAPoAAAAAAABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/////AAACNHRyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAFAAAAAtAAAAAAAdBtZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAAV+QAAAAAFXEAAAAAAAtaGRscgAAAAAAAAAAdmlkZQAAAAAAAAAAAAAAAFZpZGVvSGFuZGxlcgAAAAF7bWluZgAAABR2bWhkAAAAAQAAAAAAAAAAAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAABO3N0YmwAAADvc3RzZAAAAAAAAAABAAAA32hldjEAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAFAALQAEgAAABIAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAY//8AAAB5aHZjQwEBYAAAAAAAAAAAAAAAAAAAAAAAAAMDIAABABhAAQwB//8BYAAAAwAAAwAAAwAAAwBdrAkhAAEAKUIBAQFgAAADAAADAAADAAADAF2gAoCALRY2uSTJrljAIAAAfSAACcaBIgABAApEAeB2ho0DDGZAAAAAEHBhc3AAAAABAAAAAQAAABBzdHRzAAAAAAAAAAAAAAAQc3RzYwAAAAAAAAAAAAAAFHN0c3oAAAAAAAAAAAAAAAAAAAAQc3RjbwAAAAAAAAAAAAABq3RyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAQEAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAUdtZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAALuAAAAAAFXEAAAAAAAtaGRscgAAAAAAAAAAc291bgAAAAAAAAAAAAAAAFNvdW5kSGFuZGxlcgAAAADybWluZgAAABBzbWhkAAAAAAAAAAAAAAAkZGluZgAAABxkcmVmAAAAAAAAAAEAAAAMdXJsIAAAAAEAAAC2c3RibAAAAGpzdHNkAAAAAAAAAAEAAABabXA0YQAAAAAAAAABAAAAAAAAAAAAAgAQAAAAALuAAAAAAAA2ZXNkcwAAAAADgICAJQAAAASAgIAXQBUAAAAAAAAAAAAAAAWAgIAFEZBW5QAGgICAAQIAAAAQc3R0cwAAAAAAAAAAAAAAEHN0c2MAAAAAAAAAAAAAABRzdHN6AAAAAAAAAAAAAAAAAAAAEHN0Y28AAAAAAAAAAAAAAEhtdmV4AAAAIHRyZXgAAAAAAAAAAQAAAAEAAAAAAAAAAAAAAAAAAAAgdHJleAAAAAAAAAACAAAAAQAAAAAAAAAAAAAAAA==")!
+        let moof1 = Data(base64Encoded: "AAAAZG1vb2YAAAAQbWZoZAAAAAAAAAABAAAATHRyYWYAAAAcdGZoZAACADgAAAABAAAAWwADKWsCAAAAAAAAFHRmZHQBAAAAAAAAAAAAAAAAAAAUdHJ1bgAAAAEAAAABAAAAbA==")!
+        let moof2 = Data(base64Encoded: "AAAAZG1vb2YAAAAQbWZoZAAAAAAAAAACAAAATHRyYWYAAAAcdGZoZAACADgAAAABAAAROQAAEucBAQAAAAAAFHRmZHQBAAAAAAAAAAAAAFsAAAAUdHJ1bgAAAAEAAAABAAAAbA==")!
+        let moof4 = Data(base64Encoded: "AAAAZG1vb2YAAAAQbWZoZAAAAAAAAAAEAAAATHRyYWYAAAAcdGZoZAACADgAAAACAAAEAAAAAU8CAAAAAAAAFHRmZHQBAAAAAAAAAAAAAAAAAAAUdHJ1bgAAAAEAAAABAAAAbA==")!
+
+        func makeMdat(_ payload: Data) -> Data {
+            var d = Data()
+            var sz = UInt32(payload.count + 8).bigEndian
+            withUnsafeBytes(of: &sz) { d.append(contentsOf: $0) }
+            d.append(contentsOf: Array("mdat".utf8))
+            d.append(payload)
+            return d
+        }
+
+        // First video mdat payload matches tfhd def_sz=207211; second=4839; audio=335.
+        var stream = Data()
+        stream.append(initSeg)
+        stream.append(moof1)
+        stream.append(makeMdat(Data(repeating: 0xAA, count: 207_211)))
+        stream.append(moof2)
+        stream.append(makeMdat(Data(repeating: 0xBB, count: 4_839)))
+        stream.append(moof4)
+        stream.append(makeMdat(Data(repeating: 0xCC, count: 335)))
+
+        let demuxFull = FragmentedMp4Demuxer()
+        let evFull = try demuxFull.append(stream)
+        XCTAssertEqual(evFull.count, 4)
+
+        guard case .initSegment(let info) = evFull[0] else {
+            return XCTFail("Expected initSegment first")
+        }
+        let v = try XCTUnwrap(info.video)
+        XCTAssertEqual(v.trackId, 1)
+        XCTAssertEqual(v.codec, .hevc)
+        XCTAssertEqual(v.sampleEntryFourCC, "hev1")
+        XCTAssertEqual(v.timescale, 90_000)
+        XCTAssertEqual(v.width, 1280)
+        XCTAssertEqual(v.height, 720)
+        XCTAssertEqual(v.nalLengthSize, 4)
+        XCTAssertEqual(v.vps.map(\.count), [24])
+        XCTAssertEqual(v.sps.map(\.count), [41])
+        XCTAssertEqual(v.pps.map(\.count), [10])
+
+        let a = try XCTUnwrap(info.audio)
+        XCTAssertEqual(a.trackId, 2)
+        XCTAssertEqual(a.codec, .aac)
+        XCTAssertEqual(a.sampleRate, 48_000) // fallback from mp4a sample_rate=0
+        XCTAssertEqual(a.channels, 2)
+        XCTAssertEqual(a.audioSpecificConfig, Data([0x11, 0x90, 0x56, 0xE5, 0x00]))
+
+        guard case .videoSample(let s1) = evFull[1],
+              case .videoSample(let s2) = evFull[2],
+              case .audioSample(let s3) = evFull[3] else {
+            return XCTFail("Expected 2 video samples and 1 audio sample")
+        }
+        XCTAssertTrue(s1.isSync)
+        XCTAssertEqual(s1.pts, 0)
+        XCTAssertEqual(s1.duration, 91)
+        XCTAssertEqual(s1.data.count, 207_211)
+        XCTAssertFalse(s2.isSync)
+        XCTAssertEqual(s2.pts, 91)
+        XCTAssertEqual(s2.duration, 4_409)
+        XCTAssertEqual(s2.data.count, 4_839)
+        XCTAssertEqual(s3.pts, 0)
+        XCTAssertEqual(s3.duration, 1_024)
+        XCTAssertEqual(s3.data.count, 335)
+
+        // Chunk-split invariance: feed 7-byte slices across header & box boundaries.
+        let demuxSplit = FragmentedMp4Demuxer()
+        var evSplit: [Mp4DemuxEvent] = []
+        var offset = 0
+        while offset < stream.count {
+            let end = min(offset + 7, stream.count)
+            evSplit.append(contentsOf: try demuxSplit.append(stream[offset..<end]))
+            offset = end
+        }
+        XCTAssertEqual(evSplit, evFull)
+
+        // Test NalUnitParser stripping matching inline VPS/SPS/PPS while keeping IDR slice.
+        func hvccNal(_ bytes: [UInt8]) -> Data {
+            var d = Data()
+            var len = UInt32(bytes.count).bigEndian
+            withUnsafeBytes(of: &len) { d.append(contentsOf: $0) }
+            d.append(contentsOf: bytes)
+            return d
+        }
+        let idr = hvccNal([0x26, 0x01, 0xAF, 0xE0])
+        var inbandSample = Data()
+        inbandSample.append(hvccNal([UInt8](v.vps[0])))
+        inbandSample.append(hvccNal([UInt8](v.sps[0])))
+        inbandSample.append(hvccNal([UInt8](v.pps[0])))
+        inbandSample.append(idr)
+        let filtered = NalUnitParser.inspectAndFilter(
+            sampleData: inbandSample,
+            codec: .hevc,
+            lengthSize: 4,
+            activeVps: v.vps,
+            activeSps: v.sps,
+            activePps: v.pps
+        )
+        XCTAssertTrue(filtered.containsKeyframe)
+        XCTAssertNil(filtered.updatedVps)
+        XCTAssertNil(filtered.updatedSps)
+        XCTAssertNil(filtered.updatedPps)
+        XCTAssertEqual(filtered.filteredData, idr)
+
+        // CoreMedia format description validation directly on macOS CI runner.
+        #if canImport(CoreMedia) && canImport(CoreAudio)
+        var vDesc: CMFormatDescription?
+        let paramSets: [Data] = v.vps + v.sps + v.pps
+        let vStatus: OSStatus = {
+            var allocated: [UnsafeMutablePointer<UInt8>] = []
+            defer { allocated.forEach { $0.deallocate() } }
+            var pointers: [UnsafePointer<UInt8>] = []
+            var sizes: [Int] = []
+            for ps in paramSets {
+                let ptr = UnsafeMutablePointer<UInt8>.allocate(capacity: max(ps.count, 1))
+                ps.copyBytes(to: ptr, count: ps.count)
+                allocated.append(ptr)
+                pointers.append(UnsafePointer(ptr))
+                sizes.append(ps.count)
+            }
+            return CMVideoFormatDescriptionCreateFromHEVCParameterSets(
+                allocator: kCFAllocatorDefault,
+                parameterSetCount: pointers.count,
+                parameterSetPointers: pointers,
+                parameterSetSizes: sizes,
+                nalUnitHeaderLength: Int32(v.nalLengthSize),
+                extensions: nil,
+                formatDescriptionOut: &vDesc
+            )
+        }()
+        XCTAssertEqual(vStatus, noErr, "HEVC CMFormatDescription creation failed")
+        XCTAssertNotNil(vDesc)
+
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: Double(a.sampleRate),
+            mFormatID: kAudioFormatMPEG4AAC,
+            mFormatFlags: 0,
+            mBytesPerPacket: 0,
+            mFramesPerPacket: 1024,
+            mBytesPerFrame: 0,
+            mChannelsPerFrame: UInt32(a.channels),
+            mBitsPerChannel: 0,
+            mReserved: 0
+        )
+        var aDescEsds: CMAudioFormatDescription?
+        let stEsds = a.esDescriptorBytes.withUnsafeBytes { ptr in
+            CMAudioFormatDescriptionCreate(
+                allocator: kCFAllocatorDefault,
+                asbd: &asbd,
+                layoutSize: 0,
+                layout: nil,
+                magicCookieSize: a.esDescriptorBytes.count,
+                magicCookie: ptr.baseAddress,
+                extensions: nil,
+                formatDescriptionOut: &aDescEsds
+            )
+        }
+        var aDescAsc: CMAudioFormatDescription?
+        let stAsc = a.audioSpecificConfig.withUnsafeBytes { ptr in
+            CMAudioFormatDescriptionCreate(
+                allocator: kCFAllocatorDefault,
+                asbd: &asbd,
+                layoutSize: 0,
+                layout: nil,
+                magicCookieSize: a.audioSpecificConfig.count,
+                magicCookie: ptr.baseAddress,
+                extensions: nil,
+                formatDescriptionOut: &aDescAsc
+            )
+        }
+        XCTAssertTrue(stEsds == noErr || stAsc == noErr, "AAC CMAudioFormatDescription failed: esds=\(stEsds), asc=\(stAsc)")
+        XCTAssertEqual(stEsds, noErr, "AAC CMAudioFormatDescription (esds) failed with \(stEsds), asc=\(stAsc)")
+        XCTAssertNotNil(aDescEsds)
+        #endif
+    }
+
+    func testCameraErrorSanitizerAndMultiSampleTrunAndAvcInit() throws {
+        let dirty = "GET rtsp://admin:hunter2@192.168.0.10:554/s X-Gate-Key: abcdef123456 CF-Access-Client-Secret=topsecret Authorization: Basic dXNlcjpwYXNz"
+        let clean = CameraErrorFormatter.sanitize(dirty)
+        XCTAssertFalse(clean.contains("hunter2"))
+        XCTAssertFalse(clean.contains("abcdef123456"))
+        XCTAssertFalse(clean.contains("topsecret"))
+        XCTAssertFalse(clean.contains("dXNlcjpwYXNz"))
+        XCTAssertTrue(clean.contains("rtsp://***@192.168.0.10:554/s"))
+
+        // Helper builders for synthetic avc1/avcC + multi-sample trun v1 test.
+        func box(_ type: String, _ payload: Data) -> Data {
+            var d = Data()
+            var sz = UInt32(payload.count + 8).bigEndian
+            withUnsafeBytes(of: &sz) { d.append(contentsOf: $0) }
+            d.append(contentsOf: Array(type.utf8))
+            d.append(payload)
+            return d
+        }
+        func fullBox(_ type: String, version: UInt8, flags: UInt32, _ body: Data) -> Data {
+            var vf = (UInt32(version) << 24) | (flags & 0x00FF_FFFF)
+            var p = Data()
+            var vfBE = vf.bigEndian
+            withUnsafeBytes(of: &vfBE) { p.append(contentsOf: $0) }
+            p.append(body)
+            return box(type, p)
+        }
+        func u32(_ v: UInt32) -> Data {
+            var be = v.bigEndian
+            return withUnsafeBytes(of: &be) { Data($0) }
+        }
+        func i32(_ v: Int32) -> Data {
+            var be = v.bigEndian
+            return withUnsafeBytes(of: &be) { Data($0) }
+        }
+
+        let sps: [UInt8] = [0x67, 0x42, 0x00, 0x1E]
+        let pps: [UInt8] = [0x68, 0xCE, 0x38, 0x80]
+        var avcc = Data([0x01, 0x42, 0x00, 0x1E, 0xFF, 0xE1, 0x00, UInt8(sps.count)])
+        avcc.append(contentsOf: sps)
+        avcc.append(contentsOf: [0x01, 0x00, UInt8(pps.count)])
+        avcc.append(contentsOf: pps)
+
+        var avc1 = Data(repeating: 0, count: 78)
+        avc1[24] = 0x02; avc1[25] = 0x80 // 640
+        avc1[26] = 0x01; avc1[27] = 0x68 // 360
+        avc1.append(box("avcC", avcc))
+
+        let stsd = fullBox("stsd", version: 0, flags: 0, u32(1) + box("avc1", avc1))
+        let stbl = box("stbl", stsd)
+        let minf = box("minf", stbl)
+        let mdhd = fullBox("mdhd", version: 0, flags: 0, Data(repeating: 0, count: 8) + u32(90_000) + Data(repeating: 0, count: 8))
+        let hdlr = fullBox("hdlr", version: 0, flags: 0, Data(repeating: 0, count: 4) + Data("vide".utf8) + Data(repeating: 0, count: 12))
+        let mdia = box("mdia", mdhd + hdlr + minf)
+        var tkhdBody = Data(repeating: 0, count: 80)
+        tkhdBody[11] = 1 // track_id = 1
+        let tkhd = fullBox("tkhd", version: 0, flags: 3, tkhdBody)
+        let trak = box("trak", tkhd + mdia)
+        let moov = box("moov", trak)
+
+        let tfhd = fullBox("tfhd", version: 0, flags: 0x020000, u32(1))
+        let tfdt = fullBox("tfdt", version: 0, flags: 0, u32(90_000))
+        // trun v1 with data_offset + dur + sz + flags + signed cts_offset for 2 samples
+        var trunBody = u32(2) + i32(0) // placeholder data_offset patched below
+        trunBody.append(u32(3000) + u32(4) + u32(0x0200_0000) + i32(-1000))
+        trunBody.append(u32(3000) + u32(5) + u32(0x0101_0000) + i32(2000))
+        let trunPre = fullBox("trun", version: 1, flags: 0x000F01, trunBody)
+        let moofPre = box("moof", box("traf", tfhd + tfdt + trunPre))
+        let dataOff = Int32(moofPre.count + 8)
+        trunBody.replaceSubrange(4..<8, with: i32(dataOff))
+        let moof = box("moof", box("traf", tfhd + tfdt + fullBox("trun", version: 1, flags: 0x000F01, trunBody)))
+        let mdat = box("mdat", Data([1, 2, 3, 4, 5, 6, 7, 8, 9]))
+
+        let demux = FragmentedMp4Demuxer()
+        let events = try demux.append(moov + moof + mdat)
+        XCTAssertEqual(events.count, 3)
+        if case .initSegment(let i) = events[0] {
+            XCTAssertEqual(i.video?.codec, .h264)
+            XCTAssertEqual(i.video?.width, 640)
+            XCTAssertEqual(i.video?.height, 360)
+        } else { XCTFail("Expected H.264 init") }
+        if case .videoSample(let a) = events[1], case .videoSample(let b) = events[2] {
+            XCTAssertTrue(a.isSync)
+            XCTAssertEqual(a.dts, 90_000)
+            XCTAssertEqual(a.pts, 89_000)
+            XCTAssertEqual(a.data, Data([1, 2, 3, 4]))
+            XCTAssertFalse(b.isSync)
+            XCTAssertEqual(b.dts, 93_000)
+            XCTAssertEqual(b.pts, 95_000)
+            XCTAssertEqual(b.data, Data([5, 6, 7, 8, 9]))
+        } else { XCTFail("Expected 2 video samples") }
     }
 }
