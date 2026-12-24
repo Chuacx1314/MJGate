@@ -86,4 +86,133 @@ public enum GateCommandCodec {
             err: (j["err"] as? String) ?? ""
         )
     }
+
+    public static func parseRelayConfig(_ j: [String: Any]) throws -> RelayAllConfig {
+        guard let arr = j["channels"] as? [[String: Any]] else {
+            throw MJGateCoreError.invalidFormat("继电器配置缺少 channels")
+        }
+        var channels: [RelayChannelConfig] = []
+        channels.reserveCapacity(2)
+        for (idx, o) in arr.enumerated() {
+            channels.append(
+                RelayChannelConfig(
+                    ch: (o["ch"] as? NSNumber)?.intValue ?? (idx + 1),
+                    label: (o["label"] as? String) ?? (idx == 0 ? "大门" : "单扇门"),
+                    mode: RelayMode.parse(o["mode"] as? String),
+                    inchingMs: (o["inching_ms"] as? NSNumber)?.intValue ?? 500,
+                    cooldownMs: (o["cooldown_ms"] as? NSNumber)?.intValue ?? 800,
+                    maxOnSec: (o["max_on_sec"] as? NSNumber)?.intValue ?? 0,
+                    interlockDeadMs: (o["interlock_dead_ms"] as? NSNumber)?.intValue ?? 250,
+                    countdownSec: (o["countdown_sec"] as? NSNumber)?.intValue ?? 60,
+                    powerPolicy: PowerPolicy.parse(o["power_policy"] as? String)
+                )
+            )
+        }
+        let lk = j["linkage"] as? [String: Any]
+        let linkage = LinkageConfig(
+            enabled: (lk?["enabled"] as? Bool) ?? false,
+            triggerCh: (lk?["trigger_ch"] as? NSNumber)?.intValue ?? 1,
+            targetCh: (lk?["target_ch"] as? NSNumber)?.intValue ?? 2,
+            delayMs: (lk?["delay_ms"] as? NSNumber)?.intValue ?? 1500,
+            targetOffSec: (lk?["target_off_sec"] as? NSNumber)?.intValue ?? 30
+        )
+        return RelayAllConfig(channels: channels, linkage: linkage)
+    }
+
+    public static func buildRelayChannelArgs(
+        _ channel: RelayChannelConfig,
+        includeLinkage: Bool,
+        linkage: LinkageConfig? = nil
+    ) -> [String: Any] {
+        var args: [String: Any] = [
+            "ch": channel.ch,
+            "mode": channel.mode.wireName,
+            "inching_ms": channel.inchingMs,
+            "cooldown_ms": channel.cooldownMs,
+            "max_on_sec": channel.maxOnSec,
+            "interlock_dead_ms": channel.interlockDeadMs,
+            "countdown_sec": channel.countdownSec,
+            "label": channel.label,
+            "power_policy": channel.powerPolicy.wireName
+        ]
+        if includeLinkage, let lk = linkage {
+            args["linkage"] = [
+                "enabled": lk.enabled,
+                "trigger_ch": lk.triggerCh,
+                "target_ch": lk.targetCh,
+                "delay_ms": lk.delayMs,
+                "target_off_sec": lk.targetOffSec
+            ]
+        }
+        return args
+    }
+
+    public static func parseNetConfig(_ j: [String: Any]) -> NetConfigModel {
+        NetConfigModel(
+            wifiEnabled: (j["wifi_enabled"] as? Bool) ?? true,
+            staSsid: (j["sta_ssid"] as? String) ?? "",
+            staIp: (j["sta_ip"] as? String) ?? "",
+            useStaticIp: (j["use_static_ip"] as? Bool) ?? false,
+            staticIp: (j["static_ip"] as? String) ?? "",
+            staticGw: (j["static_gw"] as? String) ?? "",
+            staticMask: (j["static_mask"] as? String) ?? "255.255.255.0",
+            staticDns: (j["static_dns"] as? String) ?? "",
+            apSsid: (j["ap_ssid"] as? String) ?? "MJGate",
+            apAlwaysOn: (j["ap_always_on"] as? Bool) ?? false,
+            apOfflineDelaySec: (j["ap_offline_delay_sec"] as? NSNumber)?.intValue ?? 60,
+            mdnsHost: (j["mdns_host"] as? String) ?? "mjgate.local",
+            bleName: (j["ble_name"] as? String) ?? ""
+        )
+    }
+
+    public static func parseMqttConfig(_ j: [String: Any]) -> MqttConfigModel {
+        MqttConfigModel(
+            enabled: (j["enabled"] as? Bool) ?? false,
+            connected: (j["connected"] as? Bool) ?? false,
+            host: (j["host"] as? String) ?? "",
+            port: (j["port"] as? NSNumber)?.intValue ?? 1883,
+            user: (j["user"] as? String) ?? "",
+            topicPrefix: (j["topic_prefix"] as? String) ?? "mjgate"
+        )
+    }
+
+    public static func parsePeriphConfig(_ j: [String: Any]) -> PeriphConfigModel {
+        PeriphConfigModel(
+            buttonLock: (j["button_lock"] as? Bool) ?? false,
+            ttlLocked: (j["ttl_locked"] as? Bool) ?? false,
+            rf433Enabled: (j["rf433_enabled"] as? Bool) ?? false
+        )
+    }
+
+    public static func parseIssuedKey(_ j: [String: Any]) throws -> IssuedKeyResult {
+        guard let slotId = (j["slot_id"] as? NSNumber)?.intValue,
+              let keyB64 = j["key_b64"] as? String, !keyB64.isEmpty else {
+            throw MJGateCoreError.invalidFormat("签发响应缺少 slot_id 或 key_b64")
+        }
+        return IssuedKeyResult(
+            slotId: slotId,
+            role: KeyRole.parse(j["role"] as? String),
+            name: (j["name"] as? String) ?? "User",
+            keyB64: keyB64
+        )
+    }
+
+    public static func parseAuditLogs(_ j: [String: Any]) -> (entries: [AuditLogEntry], hasMore: Bool, nextBeforeSeq: UInt64) {
+        let arr = (j["logs"] as? [[String: Any]]) ?? []
+        let entries = arr.map { o in
+            AuditLogEntry(
+                seq: (o["seq"] as? NSNumber)?.uint64Value ?? 0,
+                uptimeS: (o["uptime_s"] as? NSNumber)?.int64Value ?? 0,
+                src: (o["src"] as? String) ?? "SYS",
+                ch: (o["ch"] as? NSNumber)?.intValue ?? 0,
+                slotId: (o["slot_id"] as? NSNumber)?.intValue,
+                actor: (o["actor"] as? String) ?? "",
+                action: (o["action"] as? String) ?? "",
+                detail: (o["detail"] as? String) ?? ""
+            )
+        }
+        let hasMore = (j["has_more"] as? Bool) ?? false
+        let nextBefore = (j["next_before_seq"] as? NSNumber)?.uint64Value ?? 0
+        return (entries, hasMore, nextBefore)
+    }
 }

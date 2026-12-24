@@ -34,6 +34,8 @@ final class DeviceStore: @unchecked Sendable {
     private static let appearanceKey = "mjgate.appearance"
     private static let appLockKey = "mjgate.app_lock_enabled"
     private static let confirmTriggerKey = "mjgate.confirm_trigger"
+    private static let updateUrlKey = "mjgate.update_url"
+    private static let updateUseRemoteAuthKey = "mjgate.update_use_remote_auth"
 
     var devices: [GateDeviceProfile] = []
     var activeDeviceId: String?
@@ -49,6 +51,12 @@ final class DeviceStore: @unchecked Sendable {
     var confirmBeforeTrigger: Bool = false {
         didSet { defaults.set(confirmBeforeTrigger, forKey: Self.confirmTriggerKey) }
     }
+    var updateUrl: String = "" {
+        didSet { defaults.set(updateUrl, forKey: Self.updateUrlKey) }
+    }
+    var updateUseRemoteAuth: Bool = false {
+        didSet { defaults.set(updateUseRemoteAuth, forKey: Self.updateUseRemoteAuthKey) }
+    }
     var lastEventText: String = "" {
         didSet { defaults.set(lastEventText, forKey: Self.lastEventKey) }
     }
@@ -61,6 +69,8 @@ final class DeviceStore: @unchecked Sendable {
         self.appearance = AppearancePreference(rawValue: defaults.string(forKey: Self.appearanceKey) ?? "") ?? .system
         self.appLockEnabled = defaults.bool(forKey: Self.appLockKey)
         self.confirmBeforeTrigger = defaults.bool(forKey: Self.confirmTriggerKey)
+        self.updateUrl = defaults.string(forKey: Self.updateUrlKey) ?? ""
+        self.updateUseRemoteAuth = defaults.bool(forKey: Self.updateUseRemoteAuthKey)
         self.lastEventText = defaults.string(forKey: Self.lastEventKey) ?? ""
         self.lastLinkLabel = defaults.string(forKey: Self.lastLinkKey) ?? ""
         self.activeDeviceId = defaults.string(forKey: Self.activeIdKey)
@@ -144,13 +154,23 @@ final class DeviceStore: @unchecked Sendable {
     func renameDevice(id: String, newName: String) {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        updateDeviceProfile(id: id) { $0.displayName = trimmed }
+    }
+
+    /// Atomically updates non-counter profile fields on top of the latest Keychain record,
+    /// guaranteeing `lastSentCounter` is never rolled back.
+    func updateDeviceProfile(id: String, transform: (inout GateDeviceProfile) -> Void) {
         lock.lock()
-        var list = devices
+        var list = loadDevicesLocked()
         guard let idx = list.firstIndex(where: { $0.id == id }) else {
             lock.unlock()
             return
         }
-        list[idx].displayName = trimmed
+        let savedCounter = list[idx].lastSentCounter
+        var updated = list[idx]
+        transform(&updated)
+        updated.lastSentCounter = max(savedCounter, updated.lastSentCounter)
+        list[idx] = updated
         saveDevicesLocked(list)
         lock.unlock()
         DispatchQueue.main.async { self.devices = list }

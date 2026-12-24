@@ -359,4 +359,75 @@ final class MJGateCoreTests: XCTestCase {
         XCTAssertEqual(GateCrypto.computeNextCounter(lastSentCounter: 10, nowEpochSec: 1_700_000_000), 1_700_000_000)
         XCTAssertEqual(GateCrypto.computeNextCounter(lastSentCounter: 1_700_000_050, nowEpochSec: 1_700_000_000), 1_700_000_051)
     }
+
+    // MARK: - M2 Codecs, Validators & Multi-Release Update Parsing
+
+    func testM2CommandCodecsAndValidators() throws {
+        let relayJson: [String: Any] = [
+            "channels": [
+                ["ch": 1, "label": "主门", "mode": "LATCH", "inching_ms": 600, "cooldown_ms": 500, "max_on_sec": 120, "interlock_dead_ms": 300, "countdown_sec": 90, "power_policy": "RESTORE"],
+                ["ch": 2, "label": "侧门", "mode": "COUNTDOWN", "inching_ms": 500, "cooldown_ms": 800, "max_on_sec": 0, "interlock_dead_ms": 250, "countdown_sec": 45, "power_policy": "FORCE_OFF"]
+            ],
+            "linkage": ["enabled": true, "trigger_ch": 1, "target_ch": 2, "delay_ms": 1200, "target_off_sec": 20]
+        ]
+        let parsedRelay = try GateCommandCodec.parseRelayConfig(relayJson)
+        XCTAssertEqual(parsedRelay.channels.count, 2)
+        XCTAssertEqual(parsedRelay.channels[0].mode, .latch)
+        XCTAssertEqual(parsedRelay.channels[0].powerPolicy, .restore)
+        XCTAssertTrue(parsedRelay.linkage.enabled)
+        let args = GateCommandCodec.buildRelayChannelArgs(parsedRelay.channels[0], includeLinkage: true, linkage: parsedRelay.linkage)
+        XCTAssertEqual(args["mode"] as? String, "LATCH")
+        XCTAssertNotNil(args["linkage"])
+
+        let net = GateCommandCodec.parseNetConfig([
+            "wifi_enabled": true, "sta_ssid": "Home", "sta_ip": "192.168.1.20",
+            "use_static_ip": true, "static_ip": "192.168.1.20", "static_gw": "192.168.1.1",
+            "static_mask": "255.255.255.0", "static_dns": "192.168.1.1", "ap_ssid": "MJGate-F7E0",
+            "ap_always_on": false, "ap_offline_delay_sec": 60, "mdns_host": "mjgate", "ble_name": "NorthGate"
+        ])
+        XCTAssertEqual(net.bleName, "NorthGate")
+        XCTAssertTrue(net.useStaticIp)
+
+        let logs = GateCommandCodec.parseAuditLogs([
+            "logs": [["seq": 10, "uptime_s": 55, "src": "BLE", "ch": 1, "slot_id": 2, "actor": "iPad", "action": "OPEN", "detail": "ok"]],
+            "has_more": true,
+            "next_before_seq": 9
+        ])
+        XCTAssertEqual(logs.entries.count, 1)
+        XCTAssertTrue(logs.hasMore)
+        XCTAssertEqual(logs.nextBeforeSeq, 9)
+
+        let issued = try GateCommandCodec.parseIssuedKey(["slot_id": 4, "role": "USER", "name": "Guest", "key_b64": "AAAAAAAAAAAAAAAAAAAAAA=="])
+        XCTAssertEqual(issued.slotId, 4)
+        XCTAssertEqual(issued.role, .user)
+
+        XCTAssertNil(BleNameValidator.validate(""))
+        XCTAssertNil(BleNameValidator.validate("MJGate-Test123"))
+        XCTAssertNotNil(BleNameValidator.validate("这是一个超过二十三个字节的蓝牙广播名称"))
+        XCTAssertNotNil(BleNameValidator.validate("bad\nname"))
+
+        XCTAssertNotNil(RelayConfigValidator.validate(LinkageConfig(enabled: true, triggerCh: 1, targetCh: 1, delayMs: 500, targetOffSec: 10)))
+        XCTAssertNil(RelayConfigValidator.validate(LinkageConfig(enabled: true, triggerCh: 1, targetCh: 2, delayMs: 500, targetOffSec: 10)))
+    }
+
+    func testAppUpdateParserSelectsHighestIosRelease() throws {
+        let listUrl = AppUpdateParser.normalizeReleasesListUrl("https://github.com/Chuacx1314/MJGate")
+        XCTAssertEqual(listUrl, "https://api.github.com/repos/Chuacx1314/MJGate/releases?per_page=15")
+
+        let payload = #"""
+        [
+          {"tag_name":"v2.3.5","draft":false,"body":"android","assets":[{"name":"MJGate-v2.3.5.apk","browser_download_url":"https://example.com/a.apk"}]},
+          {"tag_name":"ios-v1.0.0","draft":false,"body":"first","assets":[{"name":"MJGate-iOS-1.0.0-unsigned.ipa","browser_download_url":"https://example.com/1.0.0.ipa"}]},
+          {"tag_name":"ios-v1.2.0","draft":false,"body":"SHA-256: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","assets":[{"name":"MJGate-iOS-1.2.0-unsigned.ipa","browser_download_url":"https://example.com/1.2.0.ipa"}]},
+          {"tag_name":"ios-v2.0.0","draft":true,"body":"draft","assets":[{"name":"MJGate-iOS-2.0.0-unsigned.ipa","browser_download_url":"https://example.com/2.0.0.ipa"}]}
+        ]
+        """#
+        let picked = try AppUpdateParser.parseReleasesArray(sourceUrl: listUrl, body: payload)
+        XCTAssertEqual(picked.versionName, "1.2.0")
+        XCTAssertTrue(picked.isIpaAsset)
+        XCTAssertTrue(picked.downloadUrl.hasSuffix("1.2.0.ipa"))
+        XCTAssertEqual(picked.sha256, String(repeating: "b", count: 64))
+        XCTAssertTrue(AppUpdateParser.isNewerThan(picked, currentVersion: "1.0.0"))
+        XCTAssertFalse(AppUpdateParser.isNewerThan(picked, currentVersion: "1.2.0"))
+    }
 }

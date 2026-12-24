@@ -377,6 +377,59 @@ public enum AppUpdateParser {
         return "https://api.github.com/repos/\(owner)/\(repo)/releases/latest"
     }
 
+    public static func normalizeReleasesListUrl(_ raw: String) -> String {
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return "" }
+        guard let url = URL(string: clean),
+              let host = url.host?.lowercased(),
+              host == "github.com" else {
+            return clean
+        }
+        let parts = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+        guard parts.count >= 2 else { return clean }
+        let owner = parts[0]
+        var repo = parts[1]
+        if repo.hasSuffix(".git") {
+            repo = String(repo.dropLast(4))
+        }
+        return "https://api.github.com/repos/\(owner)/\(repo)/releases?per_page=15"
+    }
+
+    public static func parseReleasesArray(sourceUrl: String, body: String) throws -> AppReleaseInfo {
+        guard let data = body.trimmingCharacters(in: .whitespacesAndNewlines).data(using: .utf8),
+              let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else {
+            return try parseReleaseJson(sourceUrl: sourceUrl, body: body)
+        }
+        var best: AppReleaseInfo?
+        for item in arr {
+            guard (item["draft"] as? Bool) != true else { continue }
+            guard let tag = (item["tag_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  tag.lowercased().hasPrefix("ios-v") else {
+                continue
+            }
+            guard let itemData = try? JSONSerialization.data(withJSONObject: item),
+                  let itemStr = String(data: itemData, encoding: .utf8),
+                  let parsed = try? parseReleaseJson(sourceUrl: sourceUrl, body: itemStr) else {
+                continue
+            }
+            if let currentBest = best {
+                if compareSemVer(parsed.versionName, currentBest.versionName) > 0 {
+                    best = parsed
+                }
+            } else {
+                best = parsed
+            }
+        }
+        guard let best else {
+            throw MJGateCoreError.invalidFormat("仓库中暂未找到已发布的 ios-v* (.ipa) 版本")
+        }
+        return best
+    }
+
+    public static func isNewerThan(_ candidate: AppReleaseInfo, currentVersion: String) -> Bool {
+        compareSemVer(candidate.versionName, currentVersion) > 0
+    }
+
     public static func isSameOrigin(_ urlA: String, _ urlB: String) -> Bool {
         guard let a = URL(string: urlA.trimmingCharacters(in: .whitespacesAndNewlines)),
               let b = URL(string: urlB.trimmingCharacters(in: .whitespacesAndNewlines)),

@@ -95,6 +95,7 @@ final class TransportRouter: @unchecked Sendable {
         profile: GateDeviceProfile,
         cmd: String,
         args: [String: Any]? = nil,
+        allowSoftAp: Bool = true,
         modeOverride: TransportMode? = nil
     ) async throws -> CommandExecutionResult {
         try RbacGuard.requireAdmin(role: profile.role, cmd: cmd)
@@ -246,14 +247,18 @@ final class TransportRouter: @unchecked Sendable {
             if let r = try await tryLanCandidates() { return r }
             throw GateApiError(code: "ERR_UNREACHABLE", detail: errors.isEmpty ? "局域网未响应" : errors.joined(separator: "；"))
         case .ap:
+            if !allowSoftAp {
+                throw GateApiError(code: "ERR_AP_SKIPPED", detail: "当前处于仅 AP 模式，请切换至自动或 LAN/远程后读取配置")
+            }
             if let r = try await tryLanHost("192.168.4.1", link: .ap) { return r }
-            throw GateApiError(code: "ERR_AP_NEED_MANUAL", detail: "请前往「系统设置 → Wi-Fi」手动连接门控热点 \(profile.apSsid.isEmpty ? "MJGate-xxxx" : profile.apSsid) 后重试")
+            throw GateApiError(code: "ERR_AP_NEED_MANUAL", detail: "请前往「系统设置 → 无线局域网」手动连接门控热点 \(profile.apSsid.isEmpty ? "MJGate-xxxx" : profile.apSsid) 后重试")
         case .remote:
             if let r = try await tryRemote(strict: true) { return r }
             throw GateApiError(code: "ERR_UNREACHABLE", detail: errors.joined(separator: "；"))
         case .auto:
             // 0. If user is manually connected to SoftAP gateway 192.168.4.1, reuse immediately.
-            if let apInfo = try? await http.getLanInfo(host: "192.168.4.1", probe: true),
+            if allowSoftAp,
+               let apInfo = try? await http.getLanInfo(host: "192.168.4.1", probe: true),
                apInfo.deviceId.caseInsensitiveCompare(profile.deviceId) == .orderedSame {
                 if let r = try await tryLanHost("192.168.4.1", link: .ap) { return r }
             }
@@ -396,6 +401,80 @@ final class TransportRouter: @unchecked Sendable {
         store.upsertDevice(profile, setActive: true)
         store.syncCounterAtLeast(profileId: profile.id, nextCounterToSend: nextCounter)
         return profile
+    }
+
+    func uploadOtaFirmware(
+        profile: GateDeviceProfile,
+        firmwareData: Data,
+        onStage: @escaping @Sendable (String) -> Void,
+        onProgress: @escaping @Sendable (Int) -> Void
+    ) async throws -> [String: Any] {
+        try RbacGuard.requireAdmin(role: profile.role, cmd: "ota_upload")
+        guard !firmwareData.isEmpty else {
+            throw GateApiError(code: "ERR_BAD_PARAM", detail: "固件文件为空")
+        }
+        onStage("正在计算 SHA-256 校验值...")
+        let sha256 = GateCrypto.sha256Hex(firmwareData)
+        let pt = try GateCommandCodec.encodeCommand(cmd: "ota_upload", args: [
+            "size": firmwareData.count,
+            "sha256": sha256
+        ])
+        let key = try profile.keyBytes()
+
+        func tryRemoteOta() async throws -> [String: Any] {
+            let hostLabel = HttpTransport.extractHostDisplay(profile.remoteUrl)
+            onStage("正在连接远程通道 \(hostLabel)...")
+            let nonce = try await http.getRemoteChallenge(profile: profile)
+            let counter = store.allocateNextCounter(profileId: profile.id)
+            let authFrame = try GateCrypto.sealFrame(key: key, dirFlags: GateCrypto.dirClientCmd, slotId: profile.slotId, counter: counter, nonce: nonce, plaintext: pt)
+            onStage("正在经远程通道写入固件...")
+            let respRaw = try await http.uploadRemoteOta(profile: profile, authFrame: authFrame, firmwareData: firmwareData, onProgress: onProgress)
+            let respStr = try GateCrypto.openVerifiedResponse(key: key, frame: respRaw, expectedDirFlags: GateCrypto.dirEspResp, expectedSlotId: profile.slotId, expectedCounter: counter, requestNonce: nonce)
+            let json = try GateCommandCodec.parseJsonObject(respStr)
+            try GateCommandCodec.throwIfError(json)
+            return json
+        }
+
+        if store.transportMode == .remote {
+            return try await tryRemoteOta()
+        }
+
+        var candidates: [String] = []
+        if !profile.staticIp.isEmpty { candidates.append(profile.staticIp) }
+        if let cached = bonjour.cachedIp(for: profile.deviceId), !candidates.contains(cached) { candidates.append(cached) }
+        if let discovered = await bonjour.discoverIPv4(targetDeviceId: profile.deviceId, timeoutMs: 1200), !candidates.contains(discovered) {
+            candidates.append(discovered)
+        }
+        if !candidates.contains("192.168.4.1") { candidates.append("192.168.4.1") }
+
+        var lastError: Error?
+        for host in candidates {
+            do {
+                onStage("正在连接 \(host)...")
+                let nonce = try await http.getLanChallenge(host: host)
+                let counter = store.allocateNextCounter(profileId: profile.id)
+                let authFrame = try GateCrypto.sealFrame(key: key, dirFlags: GateCrypto.dirClientCmd, slotId: profile.slotId, counter: counter, nonce: nonce, plaintext: pt)
+                onStage("正在写入固件至 \(host)...")
+                let respRaw = try await http.uploadLanOta(host: host, authFrame: authFrame, firmwareData: firmwareData, onProgress: onProgress)
+                let respStr = try GateCrypto.openVerifiedResponse(key: key, frame: respRaw, expectedDirFlags: GateCrypto.dirEspResp, expectedSlotId: profile.slotId, expectedCounter: counter, requestNonce: nonce)
+                let json = try GateCommandCodec.parseJsonObject(respStr)
+                try GateCommandCodec.throwIfError(json)
+                return json
+            } catch let err as GateApiError {
+                lastError = err
+                if ["ERR_FORBIDDEN", "ERR_LOCKED_OUT", "ERR_OTA_FAILED"].contains(err.code) {
+                    throw err
+                }
+            } catch {
+                lastError = error
+            }
+        }
+
+        if profile.hasRemoteConfig && store.transportMode == .auto {
+            return try await tryRemoteOta()
+        }
+
+        throw lastError ?? GateApiError(code: "ERR_OTA_FAILED", detail: "OTA 直传失败")
     }
 
     func testBlePing(profile: GateDeviceProfile) async -> BlePingResult {

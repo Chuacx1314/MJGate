@@ -3,9 +3,15 @@ import SwiftUI
 import UIKit
 
 enum SettingsDestination: String, Hashable, Identifiable {
+    case relayConfig
+    case keyManagement
+    case networkConfig
+    case auditSecurity
+    case otaCenter
     case backup
     case diagnostics
     case shortcuts
+    case updates
     case about
     var id: String { rawValue }
 }
@@ -73,8 +79,11 @@ struct SettingsRootView: View {
 
     private var sidebarList: some View {
         @Bindable var store = appModel.store
+        let activeDev = appModel.store.activeDevice
+        let isAdmin = (activeDev?.role == .admin)
+
         return List(selection: $selection) {
-            if let dev = appModel.store.activeDevice {
+            if let dev = activeDev {
                 Section {
                     Button {
                         renameDraft = dev.displayName
@@ -114,6 +123,16 @@ struct SettingsRootView: View {
                 }
             }
 
+            if isAdmin {
+                Section("管理员配置") {
+                    navRow(.relayConfig, title: "继电器与外观", systemImage: "slider.horizontal.3")
+                    navRow(.keyManagement, title: "钥匙管理（16 槽位）", systemImage: "key.fill")
+                    navRow(.networkConfig, title: "网络与远程通道", systemImage: "network")
+                    navRow(.auditSecurity, title: "记录与安全", systemImage: "shield.lefthalf.filled")
+                    navRow(.otaCenter, title: "OTA 升级中心", systemImage: "arrow.up.circle")
+                }
+            }
+
             Section("外观与体验") {
                 Picker("外观模式", selection: $store.appearance) {
                     ForEach(AppearancePreference.allCases) { mode in
@@ -121,7 +140,9 @@ struct SettingsRootView: View {
                     }
                 }
                 Toggle("面容 / 密码应用锁", isOn: $store.appLockEnabled)
+                    .tint(.mjSage)
                 Toggle("触发前二次确认", isOn: $store.confirmBeforeTrigger)
+                    .tint(.mjSage)
             }
 
             Section("设备与工具") {
@@ -134,10 +155,11 @@ struct SettingsRootView: View {
                 navRow(.diagnostics, title: "硬件诊断", systemImage: "waveform.path.ecg")
                 navRow(.backup, title: "加密备份与恢复（.mjgbak）", systemImage: "lock.doc")
                 navRow(.shortcuts, title: "捷径与 URL 触发", systemImage: "command")
+                navRow(.updates, title: "检查更新", systemImage: "arrow.triangle.2.circlepath")
                 navRow(.about, title: "关于与重签说明", systemImage: "info.circle")
             }
 
-            if appModel.store.activeDevice != nil {
+            if activeDev != nil {
                 Section {
                     Button("移除当前设备", role: .destructive) {
                         showDeleteConfirm = true
@@ -151,6 +173,8 @@ struct SettingsRootView: View {
     private func navRow(_ dest: SettingsDestination, title: String, systemImage: String) -> some View {
         if horizontalSizeClass == .regular {
             Label(title, systemImage: systemImage)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
                 .tag(dest)
         } else {
             NavigationLink(value: dest) {
@@ -161,19 +185,37 @@ struct SettingsRootView: View {
 
     @ViewBuilder
     private func detailView(for dest: SettingsDestination) -> some View {
+        let isAdmin = (appModel.store.activeDevice?.role == .admin)
         switch dest {
+        case .relayConfig:
+            if isAdmin { RelayConfigView().environment(appModel) } else { adminLockedPlaceholder }
+        case .keyManagement:
+            if isAdmin { KeyManagementView().environment(appModel) } else { adminLockedPlaceholder }
+        case .networkConfig:
+            if isAdmin { NetworkConfigView().environment(appModel) } else { adminLockedPlaceholder }
+        case .auditSecurity:
+            if isAdmin { AuditSecurityView().environment(appModel) } else { adminLockedPlaceholder }
+        case .otaCenter:
+            if isAdmin { OtaCenterView().environment(appModel) } else { adminLockedPlaceholder }
         case .diagnostics:
-            DiagnosticsView()
-                .environment(appModel)
+            DiagnosticsView().environment(appModel)
         case .backup:
-            BackupView()
-                .environment(appModel)
+            BackupView().environment(appModel)
         case .shortcuts:
-            ShortcutsConfigView()
-                .environment(appModel)
+            ShortcutsConfigView().environment(appModel)
+        case .updates:
+            AppUpdateView().environment(appModel)
         case .about:
             AboutView()
         }
+    }
+
+    private var adminLockedPlaceholder: some View {
+        ContentUnavailableView(
+            "需要管理员权限",
+            systemImage: "lock.fill",
+            description: Text("当前钥匙角色为普通用户，仅支持开门与本机工具。")
+        )
     }
 }
 
@@ -212,38 +254,11 @@ private struct SettingsAlertsAndSheets: ViewModifier {
                 Text("移除前请确认已导出 .mjgbak 备份，本操作不会删除门控固件上的槽位。")
             }
             .sheet(isPresented: $showShareSheet) {
-                NavigationStack {
-                    ScrollView {
-                        VStack(spacing: 20) {
-                            QRCodeImageView(content: shareTokenString, size: 240)
-                            Text("仅在需要迁移本机同一槽位时使用。多人使用请由管理员在钥匙管理中签发独立槽位。")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
-                                .padding(.horizontal)
-                            Button {
-                                UIPasteboard.general.string = shareTokenString
-                                HapticsManager.shared.successDoublePulse()
-                            } label: {
-                                Label("复制 MJG1: 口令", systemImage: "doc.on.doc")
-                            }
-                            .adaptiveProminentGlassButton()
-
-                            ShareLink(item: shareTokenString) {
-                                Label("隔空投送 / 系统分享", systemImage: "square.and.arrow.up")
-                            }
-                            .adaptiveGlassButton()
-                        }
-                        .padding(24)
-                    }
-                    .navigationTitle("分享钥匙")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("完成") { showShareSheet = false }
-                        }
-                    }
-                }
+                KeyShareSheet(
+                    title: "分享钥匙",
+                    subtitle: "仅在需要迁移本机同一槽位时使用。多人使用请由管理员在钥匙管理中签发独立槽位。",
+                    shareTokenString: shareTokenString
+                )
             }
     }
 }
@@ -260,6 +275,7 @@ private struct ShortcutsConfigView: View {
                     Text("当前未生成 Token，外部 mjgate:// 触发处于 Fail-Closed 拒绝状态。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text("已启用校验 Token（已安全保存于钥匙串）")
                         .font(.footnote)
@@ -287,6 +303,7 @@ private struct ShortcutsConfigView: View {
                     Text("已复制到剪贴板，可粘贴到「快捷指令 → 打开 URL」用于操作按钮、轻点背面、NFC 贴纸或 CarPlay 自动化。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             } header: {
                 Text("URL Scheme 安全触发（Fail-Closed）")
@@ -314,6 +331,7 @@ private struct AboutView: View {
                 Text("使用 AltStore / SideStore / Sideloadly 每 7 天续签或升级版本时，请使用相同的 Apple ID 直接覆盖重签，切勿卸载旧包，否则沙盒与 Keychain 中的钥匙和防重放计数器会丢失。建议定期导出 .mjgbak 加密备份。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .navigationTitle("关于")

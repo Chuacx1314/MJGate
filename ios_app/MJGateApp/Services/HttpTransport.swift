@@ -14,6 +14,36 @@ private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
     }
 }
 
+private final class OtaUploadDelegate: NSObject, URLSessionTaskDelegate {
+    let onProgress: @Sendable (Int) -> Void
+
+    init(onProgress: @escaping @Sendable (Int) -> Void) {
+        self.onProgress = onProgress
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didSendBodyData bytesSent: Int64,
+        totalBytesSent: Int64,
+        totalBytesExpectedToSend: Int64
+    ) {
+        guard totalBytesExpectedToSend > 0 else { return }
+        let pct = Int(min(100, max(0, (totalBytesSent * 100) / totalBytesExpectedToSend)))
+        onProgress(pct)
+    }
+}
+
 /// Shared LAN/SoftAP & Remote HTTPS transport honoring ESP-IDF non-chunked Content-Length
 /// and Cloudflare edge error mapping.
 final class HttpTransport: @unchecked Sendable {
@@ -215,6 +245,83 @@ final class HttpTransport: @unchecked Sendable {
         }
         guard data.count >= GateCrypto.minFrameLength else {
             throw GateApiError(code: "ERR_REMOTE_HTTP", detail: "设备返回不完整响应 (\(data.count)B)")
+        }
+        return data
+    }
+
+    // MARK: - OTA Binary Upload (strict fixed Content-Length)
+
+    func uploadLanOta(
+        host: String,
+        authFrame: Data,
+        firmwareData: Data,
+        onProgress: @escaping @Sendable (Int) -> Void
+    ) async throws -> Data {
+        let url = try makeLanURL(host: host, path: "/api/ota/upload")
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        req.setValue("\(firmwareData.count)", forHTTPHeaderField: "Content-Length")
+        req.setValue(Base64Codec.encode(authFrame), forHTTPHeaderField: "X-MJGate-Auth")
+        return try await performOtaUpload(req: req, firmwareData: firmwareData, remote: false, onProgress: onProgress)
+    }
+
+    func uploadRemoteOta(
+        profile: GateDeviceProfile,
+        authFrame: Data,
+        firmwareData: Data,
+        onProgress: @escaping @Sendable (Int) -> Void
+    ) async throws -> Data {
+        guard let base = Self.cleanBaseURL(profile.remoteUrl),
+              let url = URL(string: base + "/api/ota/upload") else {
+            throw GateApiError(code: "ERR_REMOTE_UNCONFIGURED", detail: "未配置远程加密通道地址")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        req.setValue("\(firmwareData.count)", forHTTPHeaderField: "Content-Length")
+        req.setValue(Base64Codec.encode(authFrame), forHTTPHeaderField: "X-MJGate-Auth")
+        applyRemoteHeaders(to: &req, profile: profile)
+        return try await performOtaUpload(req: req, firmwareData: firmwareData, remote: true, onProgress: onProgress)
+    }
+
+    private func performOtaUpload(
+        req: URLRequest,
+        firmwareData: Data,
+        remote: Bool,
+        onProgress: @escaping @Sendable (Int) -> Void
+    ) async throws -> Data {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 120
+        cfg.timeoutIntervalForResource = 180
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.urlCache = nil
+        cfg.httpShouldSetCookies = false
+        let delegate = OtaUploadDelegate(onProgress: onProgress)
+        let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+
+        let (data, resp) = try await session.upload(for: req, from: firmwareData)
+        guard let http = resp as? HTTPURLResponse else {
+            throw GateApiError(code: "ERR_OTA_FAILED", detail: "无效 OTA HTTP 响应")
+        }
+        let ctype = http.value(forHTTPHeaderField: "Content-Type") ?? ""
+        if ctype.localizedCaseInsensitiveContains("octet-stream") {
+            return data
+        }
+        let bodyStr = String(data: data, encoding: .utf8) ?? ""
+        if remote && ((301...308).contains(http.statusCode) || isHtmlLoginPage(contentType: ctype, body: bodyStr)) {
+            throw GateApiError(code: "ERR_REMOTE_ACCESS", detail: "被 Cloudflare Access 拦截，请检查 Service Auth 策略")
+        }
+        if remote && [431, 501, 502, 522, 524, 530].contains(http.statusCode) {
+            throw mapEdgeError(code: http.statusCode, body: bodyStr)
+        }
+        if !(200...299).contains(http.statusCode) {
+            let j = try? parseJsonDict(data)
+            let code = (j?["err"] as? String) ?? (http.statusCode == 403 && remote ? "ERR_REMOTE_FORBIDDEN" : "ERR_OTA_FAILED")
+            let msg = (j?["msg"] as? String) ?? "HTTP \(http.statusCode)"
+            let retryMs = (j?["retry_ms"] as? NSNumber)?.int64Value ?? 0
+            throw GateApiError(code: code, detail: msg, retryMs: retryMs)
         }
         return data
     }

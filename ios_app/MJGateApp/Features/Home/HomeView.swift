@@ -232,10 +232,11 @@ struct HomeView: View {
         } description: {
             Text("扫描或粘贴管理员分享的 MJG1: 钥匙、近场接收，或恢复 .mjgbak 加密备份。")
         } actions: {
-            Button("添加 / 导入设备") {
+            PrimaryGlassButton {
                 appModel.showAddDevice = true
+            } label: {
+                Text("添加 / 导入设备")
             }
-            .adaptiveProminentGlassButton()
 
             Button("从备份恢复") {
                 appModel.showSettings = true

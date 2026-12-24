@@ -186,11 +186,7 @@ extension View {
 
     @ViewBuilder
     func adaptiveProminentGlassButton() -> some View {
-        if #available(iOS 26.0, *) {
-            self.buttonStyle(.glassProminent)
-        } else {
-            self.buttonStyle(.borderedProminent)
-        }
+        modifier(AdaptiveProminentGlassStyleModifier())
     }
 
     @ViewBuilder
@@ -199,6 +195,58 @@ extension View {
             self.buttonStyle(.glass)
         } else {
             self.buttonStyle(.bordered)
+        }
+    }
+}
+
+private struct AdaptiveProminentGlassStyleModifier: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        let fill: Color = (colorScheme == .dark) ? .white : .mjCharcoal
+        let ink: Color = (colorScheme == .dark) ? .mjCharcoal : .white
+        if #available(iOS 26.0, *) {
+            content
+                .tint(fill)
+                .foregroundStyle(ink)
+                .buttonStyle(.glassProminent)
+        } else {
+            content
+                .tint(fill)
+                .foregroundStyle(ink)
+                .buttonStyle(.borderedProminent)
+        }
+    }
+}
+
+/// High-contrast primary pill button guaranteeing legible label ink inside iOS 26+
+/// `.glassProminent` and iOS 17–18 `.borderedProminent` in both Light and Dark mode.
+struct PrimaryGlassButton<Label: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let action: () -> Void
+    @ViewBuilder let label: Label
+
+    var body: some View {
+        let ink: Color = (colorScheme == .dark) ? .mjCharcoal : .white
+        let fill: Color = (colorScheme == .dark) ? .white : .mjCharcoal
+        Button(action: action) {
+            label
+                .fontWeight(.semibold)
+                .foregroundStyle(ink)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+        }
+        .tint(fill)
+        .modifier(ProminentStyleOnly())
+    }
+}
+
+private struct ProminentStyleOnly: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.buttonStyle(.glassProminent)
+        } else {
+            content.buttonStyle(.borderedProminent)
         }
     }
 }

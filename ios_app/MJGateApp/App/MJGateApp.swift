@@ -34,10 +34,11 @@ struct MJGateApp: App {
                     .foregroundStyle(.primary)
                 Text("MJGate 已锁定")
                     .font(.title2.weight(.semibold))
-                Button("使用面容 / 密码解锁") {
+                PrimaryGlassButton {
                     Task { await appModel.authenticateFaceId() }
+                } label: {
+                    Label("使用面容 / 密码解锁", systemImage: "faceid")
                 }
-                .adaptiveProminentGlassButton()
             }
             .padding(32)
             .adaptiveGlassCard(cornerRadius: 28)
