@@ -469,7 +469,6 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
                 parameterSetPointers: pointers,
                 parameterSetSizes: sizes,
                 nalUnitHeaderLength: nalLen,
-                extensions: nil,
                 formatDescriptionOut: &desc
             )
         }
@@ -534,7 +533,7 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
             offsetToData: 0,
             dataLength: data.count,
             flags: 0,
-            bufferOut: &blockBuffer
+            blockBufferOut: &blockBuffer
         )
         guard createBlock == kCMBlockBufferNoErr, let block = blockBuffer else { return nil }
         let copyStatus = data.withUnsafeBytes { raw -> OSStatus in
@@ -592,7 +591,7 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
             offsetToData: 0,
             dataLength: data.count,
             flags: 0,
-            bufferOut: &blockBuffer
+            blockBufferOut: &blockBuffer
         )
         guard createBlock == kCMBlockBufferNoErr, let block = blockBuffer else { return nil }
         let copyStatus = data.withUnsafeBytes { raw -> OSStatus in
