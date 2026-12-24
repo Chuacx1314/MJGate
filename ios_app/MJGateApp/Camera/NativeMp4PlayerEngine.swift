@@ -3,17 +3,14 @@ import CoreMedia
 import Foundation
 import MJGateCore
 import UIKit
+import VideoToolbox
 
-/// Zero-dependency native low-latency fMP4 live player powered directly by:
-/// - `URLSession` streaming `GET /api/stream.mp4` with native auth headers (no loopback proxy)
-/// - `FragmentedMp4Demuxer` (supports `hev1`/`hvc1` HEVC, `avc1`/`avc3` H.264, `mp4a` AAC-LC)
-/// - `AVSampleBufferDisplayLayer` (100% Apple VideoToolbox hardware decode)
-/// - `AVSampleBufferAudioRenderer` + `AVSampleBufferRenderSynchronizer`
-///
-/// Latency policy (live chase):
-/// - Waits for first sync keyframe (IDR) before feeding decoder
-/// - Targets ~200ms live buffer when muted / ~300ms when unmuted
-/// - Automatically flushes and snaps forward when drift exceeds 800ms
+/// Zero-dependency native low-latency fMP4 live player powered by:
+/// - `URLSession` streaming `GET /api/stream.mp4` with native auth headers
+/// - `FragmentedMp4Demuxer` (`hev1`/`hvc1` HEVC, `avc1`/`avc3` H.264, `mp4a` AAC-LC)
+/// - `VTDecompressionSession` (100% Apple hardware decode -> zero-copy `CVPixelBuffer`)
+/// - Independent per-view `AVSampleBufferDisplayLayer` sinks (NEVER reparents a layer across modal covers!)
+/// - `AVSampleBufferAudioRenderer` + `AVSampleBufferRenderSynchronizer` for unmuted audio sync
 final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     struct Callbacks {
         let onBuffering: @Sendable (Bool) -> Void
@@ -21,7 +18,6 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
         let onError: @Sendable (String) -> Void
     }
 
-    let displayLayer: AVSampleBufferDisplayLayer
     private let audioRenderer = AVSampleBufferAudioRenderer()
     private let synchronizer = AVSampleBufferRenderSynchronizer()
 
@@ -34,7 +30,14 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
     private var task: URLSessionDataTask?
     private var demuxer = FragmentedMp4Demuxer()
 
-    // Active stream format state (accessed exclusively on demuxQueue)
+    // Active independent display layer (never moved between views/windows)
+    private weak var activeDisplayLayer: AVSampleBufferDisplayLayer?
+    private var displayLayerAttachedToSync = false
+    private var lastPixelBuffer: CVPixelBuffer?
+    private var lastPts: CMTime = .invalid
+    private var lastDuration: CMTime = .invalid
+
+    // Active stream & VideoToolbox decoder state (exclusively on demuxQueue)
     private var videoTrack: Mp4VideoTrackInfo?
     private var audioTrack: Mp4AudioTrackInfo?
     private var activeVps: [Data] = []
@@ -42,6 +45,7 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
     private var activePps: [Data] = []
     private var videoFormatDesc: CMVideoFormatDescription?
     private var audioFormatDesc: CMAudioFormatDescription?
+    private var vtSession: VTDecompressionSession?
     private var hasSyncedKeyframe = false
     private var hasAnchoredClock = false
     private var hasReportedFirstFrame = false
@@ -51,42 +55,55 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
     private var audioAttached = false
     private var isMutedState = true
     private var audioSessionActive = false
-    private var decodeFailObserver: NSObjectProtocol?
     private var timeoutWorkItem: DispatchWorkItem?
     private var postHeaderWorkItem: DispatchWorkItem?
 
     private static let totalConnectTimeoutSec: TimeInterval = 16.0
     private static let postHeaderFirstFrameTimeoutSec: TimeInterval = 8.0
-    private static let mutedLeadSec: Double = 0.20
-    private static let unmutedLeadSec: Double = 0.30
+    private static let unmutedLeadSec: Double = 0.28
     private static let chaseDriftLimitSec: Double = 0.80
     private static let behindDriftLimitSec: Double = -0.35
 
-    @MainActor
     init(callbacks: Callbacks) {
         self.callbacks = callbacks
-        self.displayLayer = AVSampleBufferDisplayLayer()
         super.init()
-        displayLayer.videoGravity = .resizeAspect
-        displayLayer.backgroundColor = UIColor.black.cgColor
-        synchronizer.addRenderer(displayLayer)
         synchronizer.delaysRateChangeUntilHasSufficientMediaData = false
-
-        decodeFailObserver = NotificationCenter.default.addObserver(
-            forName: .AVSampleBufferDisplayLayerFailedToDecode,
-            object: displayLayer,
-            queue: nil
-        ) { [weak self] note in
-            let err = note.userInfo?[AVSampleBufferDisplayLayerFailedToDecodeNotificationErrorKey] as? Error
-            self?.handleDecodeNotification(err)
-        }
     }
 
     deinit {
-        if let obs = decodeFailObserver {
-            NotificationCenter.default.removeObserver(obs)
-        }
         stop()
+    }
+
+    // MARK: - Independent Display Layer Binding (zero CALayer reparenting!)
+
+    func attachDisplayLayer(_ layer: AVSampleBufferDisplayLayer) {
+        demuxQueue.async { [weak self] in
+            guard let self else { return }
+            if self.activeDisplayLayer === layer {
+                return
+            }
+            self.detachActiveDisplayLayerLocked()
+            self.activeDisplayLayer = layer
+            if !self.isMuted() && self.hasAnchoredClock {
+                self.synchronizer.addRenderer(layer)
+                self.displayLayerAttachedToSync = true
+            }
+            // Immediately paint cached last decoded frame so Home <-> Fullscreen has 0ms black flash.
+            if let pb = self.lastPixelBuffer {
+                let snapPts = self.lastPts
+                let snapDur = self.lastDuration
+                DispatchQueue.main.async {
+                    self.enqueuePixelBuffer(pb, pts: snapPts, duration: snapDur, to: layer, displayImmediately: true)
+                }
+            }
+        }
+    }
+
+    func detachDisplayLayer(_ layer: AVSampleBufferDisplayLayer) {
+        demuxQueue.async { [weak self] in
+            guard let self, self.activeDisplayLayer === layer else { return }
+            self.detachActiveDisplayLayerLocked()
+        }
     }
 
     func start(url: URL, headers: [String: String], muted: Bool) {
@@ -104,7 +121,7 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
 
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = Self.totalConnectTimeoutSec
-        cfg.timeoutIntervalForResource = 0 // unbounded live stream
+        cfg.timeoutIntervalForResource = 0
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.urlCache = nil
         cfg.httpShouldSetCookies = false
@@ -140,8 +157,14 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
             if muted {
                 self.detachAudioRendererIfNeeded()
                 self.deactivateAudioSessionIfNeeded()
-            } else if self.audioFormatDesc != nil && self.hasAnchoredClock {
-                self.attachAudioRendererIfNeeded()
+                if self.displayLayerAttachedToSync, let layer = self.activeDisplayLayer {
+                    self.synchronizer.removeRenderer(layer, at: .invalid, completionHandler: nil)
+                    self.displayLayerAttachedToSync = false
+                }
+                self.synchronizer.setRate(0, time: .zero)
+                self.hasAnchoredClock = false
+            } else if self.audioFormatDesc != nil && self.lastPts.isValid {
+                self.anchorUnmutedClock(ptsSec: self.lastPts.seconds)
             }
         }
     }
@@ -162,14 +185,17 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
 
         demuxQueue.async { [weak self] in
             guard let self else { return }
+            let layerToClear = self.activeDisplayLayer
             self.resetStreamStateLocked()
+            if let layer = layerToClear {
+                DispatchQueue.main.async {
+                    guard self.isCurrent(stoppedGen) else { return }
+                    layer.flushAndRemoveImage()
+                }
+            }
         }
         synchronizer.setRate(0, time: .zero)
         audioRenderer.flush()
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.isCurrent(stoppedGen) else { return }
-            self.displayLayer.flushAndRemoveImage()
-        }
     }
 
     // MARK: - URLSessionDataDelegate
@@ -180,8 +206,7 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        let gen = currentGenIfMatches(dataTask)
-        guard let gen else {
+        guard let gen = currentGenIfMatches(dataTask) else {
             completionHandler(.cancel)
             return
         }
@@ -227,14 +252,11 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
         guard let gen = currentGenIfMatches(task) else { return }
         cancelTimeouts()
         if let nsErr = error as NSError? {
-            if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
-                return
-            }
+            if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
             if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorTimedOut {
                 demuxQueue.async { [weak self] in
                     guard let self, self.isCurrent(gen) else { return }
-                    let detail = "连接或唤醒超时（HTTP \(self.httpStatusCode)，已收 \(self.bytesReceived)B）"
-                    self.fail(gen: gen, code: "ERR_CAM_TIMEOUT", detail: detail)
+                    self.fail(gen: gen, code: "ERR_CAM_TIMEOUT", detail: "连接或唤醒超时（HTTP \(self.httpStatusCode)，已收 \(self.bytesReceived)B）")
                 }
                 return
             }
@@ -251,7 +273,7 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
         }
     }
 
-    // MARK: - Demux & Decode Pipeline (runs strictly on demuxQueue)
+    // MARK: - Demux & VideoToolbox Decode Pipeline (demuxQueue)
 
     private func processIncomingData(_ data: Data, gen: UInt64) {
         do {
@@ -280,7 +302,9 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
         activeVps = v.vps
         activeSps = v.sps
         activePps = v.pps
-        videoFormatDesc = try buildVideoFormatDescription(track: v, vps: v.vps, sps: v.sps, pps: v.pps)
+        let fd = try buildVideoFormatDescription(track: v, vps: v.vps, sps: v.sps, pps: v.pps)
+        videoFormatDesc = fd
+        try rebuildVtSession(formatDescription: fd)
 
         if let a = info.audio, a.codec == .aac {
             audioTrack = a
@@ -290,6 +314,33 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
             audioFormatDesc = nil
             detachAudioRendererIfNeeded()
         }
+    }
+
+    private func rebuildVtSession(formatDescription: CMVideoFormatDescription) throws {
+        if let old = vtSession {
+            VTDecompressionSessionInvalidate(old)
+            vtSession = nil
+        }
+        let attrs: [CFString: Any] = [
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]
+        ]
+        var next: VTDecompressionSession?
+        let status = VTDecompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            formatDescription: formatDescription,
+            decoderSpecification: nil,
+            imageBufferAttributes: attrs as CFDictionary,
+            outputCallback: nil,
+            decompressionSessionOut: &next
+        )
+        guard status == noErr, let valid = next else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status), userInfo: [
+                NSLocalizedDescriptionKey: "创建 VideoToolbox 硬件解码器失败（OSStatus \(status)）"
+            ])
+        }
+        VTSessionSetProperty(valid, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+        vtSession = valid
     }
 
     private func handleVideoSample(_ sample: Mp4MediaSample, gen: UInt64) {
@@ -305,74 +356,37 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
         )
         let isKeyframe = sample.isSync || nalResult.containsKeyframe
 
-        // Dynamically rebuild CMVideoFormatDescription if inline parameter sets changed mid-stream.
-        let needsRebuild: Bool = {
-            if let ns = nalResult.updatedSps, let np = nalResult.updatedPps {
-                if v.codec == .h264 { return true }
-                return (nalResult.updatedVps ?? activeVps).isEmpty == false && ns.isEmpty == false && np.isEmpty == false
-            }
-            return false
-        }()
-        if needsRebuild {
+        // Dynamically rebuild format description & VT session if inline VPS/SPS/PPS changed.
+        if let ns = nalResult.updatedSps, let np = nalResult.updatedPps {
             let nextVps = nalResult.updatedVps ?? activeVps
-            let nextSps = nalResult.updatedSps ?? activeSps
-            let nextPps = nalResult.updatedPps ?? activePps
-            if let rebuilt = try? buildVideoFormatDescription(track: v, vps: nextVps, sps: nextSps, pps: nextPps) {
+            let validSet = (v.codec == .h264) || (!nextVps.isEmpty && !ns.isEmpty && !np.isEmpty)
+            if validSet,
+               let rebuilt = try? buildVideoFormatDescription(track: v, vps: nextVps, sps: ns, pps: np),
+               (try? rebuildVtSession(formatDescription: rebuilt)) != nil {
                 activeVps = nextVps
-                activeSps = nextSps
-                activePps = nextPps
+                activeSps = ns
+                activePps = np
                 videoFormatDesc = rebuilt
                 vDesc = rebuilt
+                hasSyncedKeyframe = false
             }
         }
 
-        // Handle VideoToolbox / display layer recovery (e.g. after background interruption).
-        if displayLayer.status == .failed || displayLayer.requiresFlushToResumeDecoding {
-            displayLayer.flush()
-            hasSyncedKeyframe = false
-            hasAnchoredClock = false
+        if vtSession == nil {
+            if (try? rebuildVtSession(formatDescription: vDesc)) == nil {
+                return
+            }
         }
 
-        // Wait for clean IDR keyframe before feeding decoder to prevent macroblock artifacts.
+        guard let decoder = vtSession else { return }
+
         if !hasSyncedKeyframe {
             guard isKeyframe else { return }
             hasSyncedKeyframe = true
         }
 
-        let muted = isMuted()
-        let leadSec = muted ? Self.mutedLeadSec : Self.unmutedLeadSec
-        let ptsSec = sample.ptsSeconds
-
-        if !hasAnchoredClock {
-            let startSec = max(0, ptsSec - leadSec)
-            synchronizer.setRate(1.0, time: CMTime(seconds: startSec, preferredTimescale: 90_000))
-            hasAnchoredClock = true
-            if !muted && audioFormatDesc != nil {
-                attachAudioRendererIfNeeded()
-            }
-        } else {
-            let clockSec = synchronizer.currentTime().seconds
-            if clockSec.isFinite {
-                let drift = ptsSec - clockSec
-                if drift > Self.chaseDriftLimitSec {
-                    if isKeyframe {
-                        displayLayer.flush()
-                        if audioAttached { audioRenderer.flush() }
-                        synchronizer.setRate(1.0, time: CMTime(seconds: max(0, ptsSec - leadSec), preferredTimescale: 90_000))
-                    } else {
-                        // Drop stale P-frames and snap on next IDR keyframe.
-                        hasSyncedKeyframe = false
-                        return
-                    }
-                } else if drift < Self.behindDriftLimitSec {
-                    synchronizer.setRate(1.0, time: CMTime(seconds: max(0, ptsSec - leadSec), preferredTimescale: 90_000))
-                }
-            }
-        }
-
-        let payload = nalResult.filteredData
-        guard let sampleBuffer = createVideoSampleBuffer(
-            data: payload,
+        guard let encodedSample = createVideoSampleBuffer(
+            data: nalResult.filteredData,
             formatDescription: vDesc,
             pts: sample.pts,
             dts: sample.dts,
@@ -380,12 +394,76 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
             timescale: Int32(sample.timescale),
             isSync: isKeyframe
         ) else {
-            fail(gen: gen, code: "ERR_CAM_SAMPLE", detail: "构造视频 CMSampleBuffer 失败")
             return
         }
 
-        displayLayer.enqueue(sampleBuffer)
+        var decodedBuffer: CVPixelBuffer?
+        var outPts = CMTime(value: CMTimeValue(sample.pts), timescale: Int32(sample.timescale))
+        var outDur = CMTime(value: CMTimeValue(sample.duration), timescale: Int32(sample.timescale))
+        var decodeStatus: OSStatus = noErr
+        var infoFlags = VTDecodeInfoFlags()
+
+        let callStatus = VTDecompressionSessionDecodeFrame(
+            decoder,
+            sampleBuffer: encodedSample,
+            flags: [], // synchronous in-order delivery, zero pointer/reorder complexity
+            infoFlagsOut: &infoFlags
+        ) { status, _, imageBuffer, pts, duration in
+            decodeStatus = status
+            decodedBuffer = imageBuffer
+            if pts.isValid { outPts = pts }
+            if duration.isValid { outDur = duration }
+        }
+
+        let effectiveStatus = (callStatus != noErr) ? callStatus : decodeStatus
+        guard effectiveStatus == noErr, let pixelBuffer = decodedBuffer else {
+            consecutiveDecodeFailures += 1
+            if effectiveStatus == kVTInvalidSessionErr || effectiveStatus == kVTVideoDecoderMalfunctionErr {
+                try? rebuildVtSession(formatDescription: vDesc)
+                hasSyncedKeyframe = false
+            }
+            if consecutiveDecodeFailures >= 3 {
+                fail(gen: gen, code: "ERR_CAM_DECODE", detail: "VideoToolbox 硬件解码失败（OSStatus \(effectiveStatus)）")
+            }
+            return
+        }
+
         consecutiveDecodeFailures = 0
+        lastPixelBuffer = pixelBuffer
+        lastPts = outPts
+        lastDuration = outDur
+
+        let muted = isMuted()
+        var displayImmediately = muted
+
+        if !muted && audioFormatDesc != nil {
+            let ptsSec = outPts.seconds
+            if !hasAnchoredClock {
+                anchorUnmutedClock(ptsSec: ptsSec)
+            } else {
+                let clockSec = synchronizer.currentTime().seconds
+                if clockSec.isFinite {
+                    let drift = ptsSec - clockSec
+                    if drift > Self.chaseDriftLimitSec {
+                        if isKeyframe {
+                            if audioAttached { audioRenderer.flush() }
+                            synchronizer.setRate(1.0, time: CMTime(seconds: max(0, ptsSec - Self.unmutedLeadSec), preferredTimescale: 90_000))
+                        } else {
+                            displayImmediately = true
+                        }
+                    } else if drift < Self.behindDriftLimitSec {
+                        synchronizer.setRate(1.0, time: CMTime(seconds: max(0, ptsSec - Self.unmutedLeadSec), preferredTimescale: 90_000))
+                    }
+                }
+            }
+        }
+
+        if let targetLayer = activeDisplayLayer {
+            DispatchQueue.main.async { [weak self, weak targetLayer] in
+                guard let self, let layer = targetLayer, self.isCurrent(gen) else { return }
+                self.enqueuePixelBuffer(pixelBuffer, pts: outPts, duration: outDur, to: layer, displayImmediately: displayImmediately)
+            }
+        }
 
         if !hasReportedFirstFrame {
             hasReportedFirstFrame = true
@@ -407,13 +485,8 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
         }
 
         let clockSec = synchronizer.currentTime().seconds
-        if clockSec.isFinite && sample.ptsSeconds < (clockSec - 0.12) {
-            return
-        }
-        // Ignore broken camera audio clock far away from video timeline instead of disrupting video.
-        if clockSec.isFinite && abs(sample.ptsSeconds - clockSec) > 1.5 {
-            return
-        }
+        if clockSec.isFinite && sample.ptsSeconds < (clockSec - 0.12) { return }
+        if clockSec.isFinite && abs(sample.ptsSeconds - clockSec) > 1.5 { return }
         guard audioRenderer.isReadyForMoreMediaData else { return }
         guard let sbuf = createAudioSampleBuffer(
             data: sample.data,
@@ -421,13 +494,75 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
             pts: sample.pts,
             duration: sample.duration,
             timescale: Int32(sample.timescale)
-        ) else {
-            return
-        }
+        ) else { return }
         audioRenderer.enqueue(sbuf)
     }
 
-    // MARK: - CoreMedia Builders
+    // MARK: - CoreMedia & Rendering Helpers
+
+    private func enqueuePixelBuffer(
+        _ pixelBuffer: CVPixelBuffer,
+        pts: CMTime,
+        duration: CMTime,
+        to layer: AVSampleBufferDisplayLayer,
+        displayImmediately: Bool
+    ) {
+        var imgFormat: CMVideoFormatDescription?
+        let fmtSt = CMVideoFormatDescriptionCreateForImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: pixelBuffer,
+            formatDescriptionOut: &imgFormat
+        )
+        guard fmtSt == noErr, let fd = imgFormat else { return }
+        var timing = CMSampleTimingInfo(
+            duration: duration.isValid ? duration : .invalid,
+            presentationTimeStamp: displayImmediately ? .invalid : pts,
+            decodeTimeStamp: .invalid
+        )
+        var sbuf: CMSampleBuffer?
+        let st = CMSampleBufferCreateReadyWithImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: pixelBuffer,
+            formatDescription: fd,
+            sampleTiming: &timing,
+            sampleBufferOut: &sbuf
+        )
+        guard st == noErr, let valid = sbuf else { return }
+        if displayImmediately,
+           let arr = CMSampleBufferGetSampleAttachmentsArray(valid, createIfNecessary: true),
+           CFArrayGetCount(arr) > 0,
+           let raw = CFArrayGetValueAtIndex(arr, 0) {
+            let dict = unsafeBitCast(raw, to: CFMutableDictionary.self)
+            CFDictionarySetValue(
+                dict,
+                Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()
+            )
+        }
+        if layer.status == .failed || layer.requiresFlushToResumeDecoding {
+            layer.flush()
+        }
+        layer.enqueue(valid)
+    }
+
+    private func anchorUnmutedClock(ptsSec: Double) {
+        let startSec = max(0, ptsSec - Self.unmutedLeadSec)
+        if let layer = activeDisplayLayer, !displayLayerAttachedToSync {
+            synchronizer.addRenderer(layer)
+            displayLayerAttachedToSync = true
+        }
+        synchronizer.setRate(1.0, time: CMTime(seconds: startSec, preferredTimescale: 90_000))
+        hasAnchoredClock = true
+        attachAudioRendererIfNeeded()
+    }
+
+    private func detachActiveDisplayLayerLocked() {
+        if displayLayerAttachedToSync, let layer = activeDisplayLayer {
+            synchronizer.removeRenderer(layer, at: .invalid, completionHandler: nil)
+            displayLayerAttachedToSync = false
+        }
+        activeDisplayLayer = nil
+    }
 
     private func buildVideoFormatDescription(
         track: Mp4VideoTrackInfo,
@@ -492,7 +627,6 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
             mBitsPerChannel: 0,
             mReserved: 0
         )
-        // Prefer full ES_Descriptor (tag 0x03...), fall back to raw AudioSpecificConfig if needed.
         for cookie in [track.esDescriptorBytes, track.audioSpecificConfig] where !cookie.isEmpty {
             var desc: CMAudioFormatDescription?
             let st = cookie.withUnsafeBytes { ptr in
@@ -628,7 +762,6 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
             try AVAudioSession.sharedInstance().setActive(true)
             audioSessionActive = true
         } catch {
-            // Keep video playing silently if audio session cannot activate.
             return
         }
         audioRenderer.flush()
@@ -650,7 +783,7 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
     }
 
-    // MARK: - Timeouts & Error Handling
+    // MARK: - Timeouts & State Helpers
 
     private func scheduleTotalConnectTimeout(gen: UInt64) {
         let item = DispatchWorkItem { [weak self] in
@@ -667,8 +800,7 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
     private func schedulePostHeaderFirstFrameTimeout(gen: UInt64) {
         let item = DispatchWorkItem { [weak self] in
             guard let self, self.isCurrent(gen), !self.hasReportedFirstFrame else { return }
-            let detail = "收到 HTTP \(self.httpStatusCode) 后 8s 内未收到首帧视频（已收 \(self.bytesReceived)B）"
-            self.fail(gen: gen, code: "ERR_CAM_TIMEOUT", detail: detail)
+            self.fail(gen: gen, code: "ERR_CAM_TIMEOUT", detail: "收到 HTTP \(self.httpStatusCode) 后 8s 内未收到首帧视频（已收 \(self.bytesReceived)B）")
         }
         stateLock.lock()
         postHeaderWorkItem?.cancel()
@@ -693,22 +825,6 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
         stateLock.unlock()
     }
 
-    private func handleDecodeNotification(_ err: Error?) {
-        demuxQueue.async { [weak self] in
-            guard let self else { return }
-            let gen = self.currentGeneration()
-            guard self.hasSyncedKeyframe else { return }
-            self.consecutiveDecodeFailures += 1
-            self.displayLayer.flush()
-            self.hasSyncedKeyframe = false
-            self.hasAnchoredClock = false
-            if self.consecutiveDecodeFailures >= 3 {
-                let msg = err?.localizedDescription ?? "VideoToolbox 硬件解码连续失败"
-                self.fail(gen: gen, code: "ERR_CAM_DECODE", detail: msg)
-            }
-        }
-    }
-
     private func fail(gen: UInt64, code: String, detail: String) {
         guard isCurrent(gen) else { return }
         stop()
@@ -718,6 +834,10 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
     }
 
     private func resetStreamStateLocked() {
+        if let vt = vtSession {
+            VTDecompressionSessionInvalidate(vt)
+            vtSession = nil
+        }
         demuxer.reset()
         videoTrack = nil
         audioTrack = nil
@@ -726,6 +846,9 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
         activePps = []
         videoFormatDesc = nil
         audioFormatDesc = nil
+        lastPixelBuffer = nil
+        lastPts = .invalid
+        lastDuration = .invalid
         hasSyncedKeyframe = false
         hasAnchoredClock = false
         hasReportedFirstFrame = false
@@ -734,18 +857,15 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
         bytesReceived = 0
         detachAudioRendererIfNeeded()
         deactivateAudioSessionIfNeeded()
+        if displayLayerAttachedToSync, let layer = activeDisplayLayer {
+            synchronizer.removeRenderer(layer, at: .invalid, completionHandler: nil)
+            displayLayerAttachedToSync = false
+        }
     }
 
     private func nextGeneration() -> UInt64 {
         stateLock.lock()
         generation &+= 1
-        let g = generation
-        stateLock.unlock()
-        return g
-    }
-
-    private func currentGeneration() -> UInt64 {
-        stateLock.lock()
         let g = generation
         stateLock.unlock()
         return g

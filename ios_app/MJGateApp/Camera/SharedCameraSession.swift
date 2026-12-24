@@ -9,9 +9,9 @@ enum CameraSurfaceOwner: Equatable {
     case fullscreen
 }
 
-/// Application-scoped native low-latency live camera session enabling seamless Home <-> Fullscreen
-/// handoff by reparenting the single `AVSampleBufferDisplayLayer` under strict single-owner control,
-/// with a 4s auto-release watchdog and instant background disconnect.
+/// Application-scoped live camera session backed by `VTDecompressionSession` zero-copy `CVPixelBuffer`s.
+/// Each view (`CameraPreviewCard` / `CameraFullscreenView`) owns its OWN `AVSampleBufferDisplayLayer` —
+/// zero `CALayer` reparenting across modal transitions, zero black screens, 0ms frame-0 reuse!
 @MainActor
 @Observable
 final class SharedCameraSession {
@@ -33,10 +33,6 @@ final class SharedCameraSession {
 
     private var handoffTicket: CameraHandoffTicket?
     private var watchdogTask: Task<Void, Never>?
-
-    var displayLayer: AVSampleBufferDisplayLayer {
-        engine.displayLayer
-    }
 
     init() {
         self.engine = NativeMp4PlayerEngine(
@@ -69,10 +65,20 @@ final class SharedCameraSession {
                         self.transitionFrame = nil
                         self.activeDeviceId = ""
                         self.activeStreamName = ""
+                        self.surfaceOwner = .preview
                     }
                 }
             )
         )
+    }
+
+    func bindSurface(_ layer: AVSampleBufferDisplayLayer, for owner: CameraSurfaceOwner) {
+        guard surfaceOwner == owner else { return }
+        engine.attachDisplayLayer(layer)
+    }
+
+    func unbindSurface(_ layer: AVSampleBufferDisplayLayer) {
+        engine.detachDisplayLayer(layer)
     }
 
     func start(
@@ -143,10 +149,6 @@ final class SharedCameraSession {
         errorDeviceId = ""
     }
 
-    func requestSurfaceReattach() {
-        surfaceGeneration &+= 1
-    }
-
     func beginHandoff(snapshotBackdrop: UIImage?) {
         guard isPlaying, !activeDeviceId.isEmpty else { return }
         transitionFrame = snapshotBackdrop
@@ -176,7 +178,6 @@ final class SharedCameraSession {
                     ticket.deviceId.caseInsensitiveCompare(deviceId) == .orderedSame
             }
         } else {
-            // Also allow direct reuse if already actively playing the same device/stream without needing a restart.
             canReuse = isPlaying &&
                 activeDeviceId.caseInsensitiveCompare(deviceId) == .orderedSame &&
                 (streamName == nil || activeStreamName == streamName)
@@ -191,7 +192,6 @@ final class SharedCameraSession {
         return true
     }
 
-    /// Atomically returns the active live layer back to Home preview without stopping or reloading.
     func returnToPreview(deviceId: String) {
         guard isPlaying, activeDeviceId.caseInsensitiveCompare(deviceId) == .orderedSame else {
             stop(clearError: false)
@@ -224,77 +224,51 @@ final class SharedCameraSession {
     }
 }
 
-// MARK: - Zero-Chrome AVSampleBufferDisplayLayer Surface (reparentable across Home <-> Fullscreen)
+// MARK: - Dedicated Per-View AVSampleBufferDisplayLayer Surface (never reparented!)
 
 struct SampleBufferSurfaceView: UIViewRepresentable {
-    let displayLayer: AVSampleBufferDisplayLayer
+    let session: SharedCameraSession
+    let owner: CameraSurfaceOwner
     let reattachToken: Int
-    let isActiveOwner: Bool
 
     func makeUIView(context: Context) -> SampleBufferContainerView {
         let view = SampleBufferContainerView()
-        if isActiveOwner {
-            view.attach(displayLayer)
+        let sess = session
+        view.onDismantle = { layer in
+            Task { @MainActor in sess.unbindSurface(layer) }
         }
+        session.bindSurface(view.displayLayer, for: owner)
         return view
     }
 
     func updateUIView(_ uiView: SampleBufferContainerView, context: Context) {
-        if isActiveOwner {
-            uiView.attach(displayLayer)
-        }
+        session.bindSurface(uiView.displayLayer, for: owner)
+    }
+
+    static func dismantleUIView(_ uiView: SampleBufferContainerView, coordinator: ()) {
+        uiView.onDismantle?(uiView.displayLayer)
     }
 }
 
 final class SampleBufferContainerView: UIView {
-    private weak var attachedLayer: AVSampleBufferDisplayLayer?
+    override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
+    var displayLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }
+    var onDismantle: ((AVSampleBufferDisplayLayer) -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
         clipsToBounds = true
+        displayLayer.videoGravity = .resizeAspect
+        displayLayer.backgroundColor = UIColor.black.cgColor
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         backgroundColor = .black
         clipsToBounds = true
-    }
-
-    func attach(_ target: AVSampleBufferDisplayLayer) {
-        attachedLayer = target
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        if target.superlayer !== layer {
-            target.removeFromSuperlayer()
-            layer.addSublayer(target)
-        }
-        target.frame = bounds
-        if let scale = window?.screen.scale {
-            target.contentsScale = scale
-        }
-        CATransaction.commit()
-    }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        guard let target = attachedLayer, target.superlayer === layer else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        target.frame = bounds
-        if let scale = window?.screen.scale {
-            target.contentsScale = scale
-        }
-        CATransaction.commit()
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        guard let target = attachedLayer, target.superlayer === layer else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        target.frame = bounds
-        CATransaction.commit()
+        displayLayer.videoGravity = .resizeAspect
+        displayLayer.backgroundColor = UIColor.black.cgColor
     }
 }
 

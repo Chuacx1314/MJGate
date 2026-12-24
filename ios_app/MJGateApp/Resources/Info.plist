@@ -54,6 +54,8 @@
 	</array>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>用于判断手机与门控的距离（GPS 地理围栏），远离家时自动跳过蓝牙与局域网并直连远程通道。</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

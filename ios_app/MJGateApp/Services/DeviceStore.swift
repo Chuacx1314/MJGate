@@ -43,6 +43,12 @@ final class DeviceStore: @unchecked Sendable {
     private static let dockSnappedKey = "mjgate.dock_snapped"
     private static let dockXFracKey = "mjgate.dock_x_frac"
     private static let dockYFracKey = "mjgate.dock_y_frac"
+    private static let laEnabledKey = "mjgate.la_enabled"
+    private static let laCountdownKey = "mjgate.la_countdown"
+    private static let laLatchKey = "mjgate.la_latch"
+    private static let laCooldownKey = "mjgate.la_cooldown"
+    private static let laInchingKey = "mjgate.la_inching"
+    private static let laQuickActionKey = "mjgate.la_quick_action"
 
     var devices: [GateDeviceProfile] = []
     var activeDeviceId: String?
@@ -80,6 +86,24 @@ final class DeviceStore: @unchecked Sendable {
             defaults.set(floatingDockPlacement.yFraction, forKey: Self.dockYFracKey)
         }
     }
+    var liveActivityEnabled: Bool = true {
+        didSet { defaults.set(liveActivityEnabled, forKey: Self.laEnabledKey) }
+    }
+    var liveActivityCountdown: Bool = true {
+        didSet { defaults.set(liveActivityCountdown, forKey: Self.laCountdownKey) }
+    }
+    var liveActivityLatchOpen: Bool = true {
+        didSet { defaults.set(liveActivityLatchOpen, forKey: Self.laLatchKey) }
+    }
+    var liveActivityCooldown: Bool = true {
+        didSet { defaults.set(liveActivityCooldown, forKey: Self.laCooldownKey) }
+    }
+    var liveActivityInchingReceipt: Bool = true {
+        didSet { defaults.set(liveActivityInchingReceipt, forKey: Self.laInchingKey) }
+    }
+    var liveActivityShowQuickAction: Bool = true {
+        didSet { defaults.set(liveActivityShowQuickAction, forKey: Self.laQuickActionKey) }
+    }
     var lastEventText: String = "" {
         didSet { defaults.set(lastEventText, forKey: Self.lastEventKey) }
     }
@@ -108,6 +132,12 @@ final class DeviceStore: @unchecked Sendable {
             xFraction: dockX,
             yFraction: dockY
         )
+        self.liveActivityEnabled = (defaults.object(forKey: Self.laEnabledKey) as? Bool) ?? true
+        self.liveActivityCountdown = (defaults.object(forKey: Self.laCountdownKey) as? Bool) ?? true
+        self.liveActivityLatchOpen = (defaults.object(forKey: Self.laLatchKey) as? Bool) ?? true
+        self.liveActivityCooldown = (defaults.object(forKey: Self.laCooldownKey) as? Bool) ?? true
+        self.liveActivityInchingReceipt = (defaults.object(forKey: Self.laInchingKey) as? Bool) ?? true
+        self.liveActivityShowQuickAction = (defaults.object(forKey: Self.laQuickActionKey) as? Bool) ?? true
         self.lastEventText = defaults.string(forKey: Self.lastEventKey) ?? ""
         self.lastLinkLabel = defaults.string(forKey: Self.lastLinkKey) ?? ""
         self.activeDeviceId = defaults.string(forKey: Self.activeIdKey)

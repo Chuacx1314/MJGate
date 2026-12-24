@@ -40,9 +40,9 @@ struct CameraPreviewCard: View {
                                     .scaledToFit()
                             }
                             SampleBufferSurfaceView(
-                                displayLayer: appModel.cameraSession.displayLayer,
-                                reattachToken: appModel.cameraSession.surfaceGeneration,
-                                isActiveOwner: appModel.cameraSession.surfaceOwner == .preview
+                                session: appModel.cameraSession,
+                                owner: .preview,
+                                reattachToken: appModel.cameraSession.surfaceGeneration
                             )
                             .opacity(appModel.cameraSession.hasReceivedFirstFrame ? 1 : 0.01)
                         }

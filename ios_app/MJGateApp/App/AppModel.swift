@@ -17,6 +17,7 @@ final class AppModel {
     let store = DeviceStore()
     let router: TransportRouter
     let cameraSession = SharedCameraSession()
+    let liveActivity = LiveActivityManager()
 
     // Live device status & link state
     var deviceStatus: DeviceStatus?
@@ -76,6 +77,8 @@ final class AppModel {
                 Task { await authenticateFaceId() }
             }
             drainPendingIntent()
+            drainPendingActivityAction()
+            liveActivity.refreshCount()
             Task { await refreshStatus(silent: true) }
         case .background:
             holdTask?.cancel()
@@ -97,6 +100,16 @@ final class AppModel {
         guard let ch = PendingIntentBus.shared.consume() else { return }
         guard !store.appLockEnabled || isUnlocked else { return }
         Task { await triggerChannel(ch, bypassConfirm: true) }
+    }
+
+    func drainPendingActivityAction() {
+        guard let action = PendingActivityActionBus.shared.consume() else { return }
+        if action.isDemo {
+            liveActivity.endAllDemoActivities()
+            return
+        }
+        guard !store.appLockEnabled || isUnlocked else { return }
+        Task { await triggerChannel(action.channel, bypassConfirm: true) }
     }
 
     func authenticateFaceId(reason: String = "验证身份以解锁 MJGate") async {
@@ -177,6 +190,7 @@ final class AppModel {
         let label = profile.channelLabel(ch)
         setVisual(.sending, for: ch)
         showBanner("\(label) · 发送中...", tone: .sending, restoreAfterSec: nil)
+        liveActivity.showTriggerSending(profile: profile, channel: ch, store: store)
         HapticsManager.shared.tapSending()
 
         do {
@@ -189,11 +203,18 @@ final class AppModel {
             store.lastEventText = "最近：\(label) · \(res.link.shortCode) \(res.latencyMs)ms"
             showBanner(summary, tone: .success, restoreAfterSec: 1.5)
 
+            let cooldownMs = profile.channelCooldownMs(ch)
+            let isInchingCooldown = cooldownMs >= 1000 && profile.channelMode(ch) == .inching
             if let isOn = res.json["on"] as? Bool, profile.channelMode(ch) == .latch {
                 setBadge(isOn ? "当前吸合" : nil, for: ch)
+                liveActivity.updateLatchState(profile: profile, channel: ch, isOpen: isOn, store: store)
+            } else if isInchingCooldown && store.liveActivityCooldown {
+                liveActivity.showCooldown(profile: profile, channel: ch, durationMs: cooldownMs, statusPrefix: "✓ 已触发 · \(res.link.shortCode) \(res.latencyMs)ms", store: store)
+            } else {
+                liveActivity.showTriggerResult(profile: profile, channel: ch, success: true, message: "✓ 已触发 · \(res.link.shortCode) \(res.latencyMs)ms", store: store)
             }
-            if profile.channelCooldownMs(ch) > 0 && profile.channelMode(ch) == .inching {
-                startCooldown(ch: ch, durationMs: profile.channelCooldownMs(ch))
+            if cooldownMs > 0 && profile.channelMode(ch) == .inching {
+                startCooldown(ch: ch, durationMs: cooldownMs)
             }
         } catch is CancellationError {
             setVisual(.idle, for: ch)
@@ -202,6 +223,7 @@ final class AppModel {
             setVisual(.error, for: ch, restoreAfterSec: 1.2)
             HapticsManager.shared.errorThud()
             showBanner("\(label) · \(apiErr.detail)", tone: .error, restoreAfterSec: 3.0)
+            liveActivity.showTriggerResult(profile: profile, channel: ch, success: false, message: apiErr.detail, store: store)
             if apiErr.code == "ERR_UNREACHABLE" || apiErr.code == "ERR_AP_NEED_MANUAL" {
                 manualApSsidHint = profile.apSsid.isEmpty ? "MJGate-\(profile.shortSuffix)" : profile.apSsid
                 if apiErr.code == "ERR_AP_NEED_MANUAL" {
@@ -213,6 +235,7 @@ final class AppModel {
             setVisual(.error, for: ch, restoreAfterSec: 1.2)
             HapticsManager.shared.errorThud()
             showBanner("\(label) · \(error.localizedDescription)", tone: .error, restoreAfterSec: 3.0)
+            liveActivity.showTriggerResult(profile: profile, channel: ch, success: false, message: error.localizedDescription, store: store)
         }
     }
 
@@ -333,6 +356,20 @@ final class AppModel {
         }
         if ch1Visual != .cooldown { ch1Badge = formatBadge(on: status.ch1, remMs: status.ch1RemMs) }
         if ch2Visual != .cooldown { ch2Badge = formatBadge(on: status.ch2, remMs: status.ch2RemMs) }
+        if let profile = store.activeDevice {
+            syncLiveActivityStatus(profile: profile, ch: 1, on: status.ch1, remMs: status.ch1RemMs)
+            syncLiveActivityStatus(profile: profile, ch: 2, on: status.ch2, remMs: status.ch2RemMs)
+        }
+    }
+
+    private func syncLiveActivityStatus(profile: GateDeviceProfile, ch: Int, on: Bool, remMs: Int64) {
+        if remMs >= 1000 {
+            liveActivity.updateCountdownState(profile: profile, channel: ch, remainingMs: remMs, store: store)
+        } else if profile.channelMode(ch) == .latch {
+            liveActivity.updateLatchState(profile: profile, channel: ch, isOpen: on, store: store)
+        } else {
+            liveActivity.updateLatchState(profile: profile, channel: ch, isOpen: false, store: store)
+        }
     }
 
     private func startCooldown(ch: Int, durationMs: Int) {

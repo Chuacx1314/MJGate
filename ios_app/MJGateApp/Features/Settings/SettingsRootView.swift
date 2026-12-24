@@ -12,6 +12,7 @@ enum SettingsDestination: String, Hashable, Identifiable {
     case geofence
     case backup
     case diagnostics
+    case liveActivity
     case shortcuts
     case updates
     case about
@@ -161,6 +162,7 @@ struct SettingsRootView: View {
                 }
 
                 navRow(.geofence, title: "GPS 地理围栏", systemImage: "map")
+                navRow(.liveActivity, title: "灵动岛与实时活动", systemImage: "platter.filled.top.and.arrow.up.iphone")
                 navRow(.diagnostics, title: "硬件诊断", systemImage: "waveform.path.ecg")
                 navRow(.backup, title: "加密备份与恢复（.mjgbak）", systemImage: "lock.doc")
                 navRow(.shortcuts, title: "捷径与 URL 触发", systemImage: "command")
@@ -228,6 +230,8 @@ struct SettingsRootView: View {
             GateMapPickerView().environment(appModel)
         case .diagnostics:
             DiagnosticsView().environment(appModel)
+        case .liveActivity:
+            LiveActivitySettingsView().environment(appModel)
         case .backup:
             BackupView().environment(appModel)
         case .shortcuts:

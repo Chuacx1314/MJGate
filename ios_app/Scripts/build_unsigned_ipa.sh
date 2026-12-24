@@ -35,6 +35,13 @@ if [ ! -d "$APP_PATH" ]; then
   exit 1
 fi
 
+EXT_PATH="$APP_PATH/PlugIns/MJGateLiveActivity.appex"
+if [ ! -d "$EXT_PATH" ]; then
+  echo "ERROR: Expected embedded Live Activity extension not found at $EXT_PATH" >&2
+  exit 1
+fi
+echo "Verified embedded extension: $EXT_PATH"
+
 PAYLOAD_DIR="$ARCHIVE_DIR/Payload"
 rm -rf "$PAYLOAD_DIR"
 mkdir -p "$PAYLOAD_DIR"

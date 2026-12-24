@@ -46,9 +46,9 @@ struct CameraFullscreenView: View {
                                             .scaledToFit()
                                     }
                                     SampleBufferSurfaceView(
-                                        displayLayer: appModel.cameraSession.displayLayer,
-                                        reattachToken: appModel.cameraSession.surfaceGeneration,
-                                        isActiveOwner: appModel.cameraSession.surfaceOwner == .fullscreen
+                                        session: appModel.cameraSession,
+                                        owner: .fullscreen,
+                                        reattachToken: appModel.cameraSession.surfaceGeneration
                                     )
                                     .opacity(appModel.cameraSession.hasReceivedFirstFrame ? 1 : 0.01)
                                 }
@@ -137,18 +137,17 @@ struct CameraFullscreenView: View {
                                 .transition(.opacity)
                         }
 
-                        // Smart magnetic floating gate dock (1:1 drag, flush edge-peek tab, idle dim)
+                        // UIKit-driven smart magnetic floating gate dock (120Hz 1:1 pan, flush edge-peek tab, idle dim)
                         FloatingGateDock(
                             device: device,
-                            canvasSize: geo.size,
                             safeInsets: realSafe,
-                            coordinateSpaceName: canvasCoordSpace,
                             isIdleDimmed: !overlayVisible,
                             onInteract: {
                                 if overlayVisible { scheduleAutoHide() }
                             }
                         )
                         .environment(appModel)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                     .coordinateSpace(name: canvasCoordSpace)
                 }

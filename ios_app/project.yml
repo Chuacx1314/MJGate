@@ -13,8 +13,8 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "5.10"
-    MARKETING_VERSION: "1.1.2"
-    CURRENT_PROJECT_VERSION: "5"
+    MARKETING_VERSION: "1.2.0"
+    CURRENT_PROJECT_VERSION: "6"
     PRODUCT_BUNDLE_IDENTIFIER: com.mjgate
     TARGETED_DEVICE_FAMILY: "1,2"
     ENABLE_USER_SCRIPT_SANDBOXING: "NO"
@@ -30,9 +30,12 @@ targets:
         excludes:
           - "**/*.md"
           - "Resources/Info.plist"
+      - path: MJGateShared
     dependencies:
       - package: MJGateCore
         product: MJGateCore
+      - target: MJGateLiveActivity
+        embed: true
     settings:
       base:
         PRODUCT_NAME: MJGate
@@ -52,3 +55,28 @@ targets:
     scheme:
       testTargets: []
       commandLineArguments: {}
+
+  MJGateLiveActivity:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: MJGateLiveActivity
+        excludes:
+          - "Info.plist"
+      - path: MJGateShared
+    settings:
+      base:
+        PRODUCT_NAME: MJGateLiveActivity
+        PRODUCT_BUNDLE_IDENTIFIER: com.mjgate.liveactivity
+        INFOPLIST_FILE: MJGateLiveActivity/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: "YES"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@executable_path/../../Frameworks"

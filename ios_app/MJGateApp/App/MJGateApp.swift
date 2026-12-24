@@ -22,6 +22,9 @@ struct MJGateApp: App {
             .onReceive(NotificationCenter.default.publisher(for: PendingIntentBus.triggerNotification)) { _ in
                 appModel.drainPendingIntent()
             }
+            .onReceive(NotificationCenter.default.publisher(for: PendingActivityActionBus.actionNotification)) { _ in
+                appModel.drainPendingActivityAction()
+            }
             .onChange(of: scenePhase) { _, newPhase in
                 appModel.handleScenePhase(newPhase)
             }
