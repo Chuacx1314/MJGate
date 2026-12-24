@@ -307,6 +307,7 @@ final class MJGateCoreTests: XCTestCase {
         var sameForm = NetworkFormState()
         sameForm.wifiSsid = "Home"
         sameForm.apSsid = "MJGate-F7E0"
+        sameForm.mask = "255.255.255.0"
         sameForm.wifiPass = ""
         let diffEmptyPw = NetworkDirtyChecker.compute(initialProfile: profile, loadedNet: loadedNet, loadedMqtt: loadedMqtt, initialFormSnapshot: sameForm, current: sameForm)
         XCTAssertFalse(diffEmptyPw.netDeviceChanged)
