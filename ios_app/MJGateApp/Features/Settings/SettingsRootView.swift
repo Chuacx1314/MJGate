@@ -40,7 +40,10 @@ struct SettingsRootView: View {
                         }
                     }
             } detail: {
-                detailView(for: selection ?? .diagnostics)
+                NavigationStack {
+                    detailView(for: selection ?? .diagnostics)
+                        .id(selection ?? .diagnostics)
+                }
             }
             .modifier(SettingsAlertsAndSheets(
                 appModel: appModel,
@@ -82,7 +85,9 @@ struct SettingsRootView: View {
         let activeDev = appModel.store.activeDevice
         let isAdmin = (activeDev?.role == .admin)
 
-        return List(selection: $selection) {
+        // Plain List (NEVER List(selection:)) so NavigationLink rows on iPhone and
+        // explicit Button rows on iPad always respond reliably across iOS 17–26.
+        return List {
             if let dev = activeDev {
                 Section {
                     Button {
@@ -172,10 +177,26 @@ struct SettingsRootView: View {
     @ViewBuilder
     private func navRow(_ dest: SettingsDestination, title: String, systemImage: String) -> some View {
         if horizontalSizeClass == .regular {
-            Label(title, systemImage: systemImage)
+            let isSelected = (selection ?? .diagnostics) == dest
+            Button {
+                HapticsManager.shared.selection()
+                selection = dest
+            } label: {
+                HStack(spacing: 12) {
+                    Label(title, systemImage: systemImage)
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    if isSelected {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
-                .tag(dest)
+            }
+            .buttonStyle(.plain)
+            .listRowBackground(isSelected ? Color.primary.opacity(0.09) : nil)
         } else {
             NavigationLink(value: dest) {
                 Label(title, systemImage: systemImage)
