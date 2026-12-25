@@ -1,5 +1,7 @@
 package com.mjgate.crypto
 
+import com.mjgate.model.GateDeviceProfile
+import org.json.JSONArray
 import org.json.JSONObject
 import java.security.SecureRandom
 import javax.crypto.AEADBadTagException
@@ -7,6 +9,122 @@ import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+
+/**
+ * Local-only secrets persisted in AppPreferences (excluded from ShareToken / logs),
+ * included inside the AES-256-GCM encrypted .mjgbak backup payload (v2+).
+ */
+data class BackupLocalSecrets(
+    val camAdminTokens: Map<String, String> = emptyMap(),
+    val homeWifiPasswords: Map<String, String> = emptyMap(),
+    val intentBroadcastToken: String = ""
+) {
+    val nonEmptyCount: Int
+        get() = camAdminTokens.size + homeWifiPasswords.size + if (intentBroadcastToken.isNotBlank()) 1 else 0
+
+    fun toSummaryText(): String {
+        val parts = ArrayList<String>(3)
+        if (camAdminTokens.isNotEmpty()) parts.add("Admin 令牌 ${camAdminTokens.size} 项")
+        if (homeWifiPasswords.isNotEmpty()) parts.add("Wi-Fi 密码 ${homeWifiPasswords.size} 项")
+        if (intentBroadcastToken.isNotBlank()) parts.add("广播口令 1 项")
+        return parts.joinToString(" / ")
+    }
+}
+
+data class ParsedBackupPayload(
+    val activeDeviceId: String?,
+    val devices: List<GateDeviceProfile>,
+    /** null for legacy v1 backups without a localSecrets block (never wipes existing local secrets). */
+    val localSecrets: BackupLocalSecrets?
+)
+
+/**
+ * Pure-Kotlin codec for the plaintext JSON inside .mjgbak encrypted backups.
+ * Keeps v1 backwards compatibility while backing up v2 localSecrets inside AES-GCM.
+ */
+object BackupPayloadCodec {
+    const val PAYLOAD_TYPE = "mjgate_devices_only"
+    const val PAYLOAD_VERSION = 2
+
+    fun encode(
+        devices: List<GateDeviceProfile>,
+        activeDeviceId: String?,
+        localSecrets: BackupLocalSecrets,
+        exportedAtMs: Long = System.currentTimeMillis()
+    ): String {
+        val arr = JSONArray()
+        for (p in devices) arr.put(p.toJson())
+
+        val camTokObj = JSONObject()
+        localSecrets.camAdminTokens.forEach { (k, v) ->
+            val ck = k.trim().uppercase()
+            val cv = v.trim()
+            if (ck.isNotEmpty() && cv.isNotEmpty()) camTokObj.put(ck, cv)
+        }
+        val wifiPassObj = JSONObject()
+        localSecrets.homeWifiPasswords.forEach { (k, v) ->
+            val ck = k.trim()
+            val cv = v.trim()
+            if (ck.isNotEmpty() && cv.isNotEmpty()) wifiPassObj.put(ck, cv)
+        }
+        val secretsObj = JSONObject().apply {
+            put("camAdminTokens", camTokObj)
+            put("homeWifiPasswords", wifiPassObj)
+            put("intentBroadcastToken", localSecrets.intentBroadcastToken.trim())
+        }
+
+        return JSONObject().apply {
+            put("type", PAYLOAD_TYPE)
+            put("v", PAYLOAD_VERSION)
+            put("exportedAtMs", exportedAtMs)
+            put("activeDeviceId", activeDeviceId.orEmpty())
+            put("devices", arr)
+            put("localSecrets", secretsObj)
+        }.toString()
+    }
+
+    fun decode(plaintextJson: String): ParsedBackupPayload {
+        val j = JSONObject(plaintextJson)
+        val arr = j.optJSONArray("devices") ?: throw IllegalArgumentException("备份内容缺少设备列表")
+        val parsed = ArrayList<GateDeviceProfile>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            parsed.add(GateDeviceProfile.fromJson(obj))
+        }
+        if (parsed.isEmpty()) throw IllegalArgumentException("备份文件中没有可恢复的门控设备")
+        val activeId = j.optString("activeDeviceId", "").ifBlank { null }
+
+        val secretsObj = j.optJSONObject("localSecrets")
+        val localSecrets = secretsObj?.let { s ->
+            val camMap = LinkedHashMap<String, String>()
+            s.optJSONObject("camAdminTokens")?.let { m ->
+                val it = m.keys()
+                while (it.hasNext()) {
+                    val rawKey = it.next()
+                    val key = rawKey.trim().uppercase()
+                    val value = m.optString(rawKey, "").trim()
+                    if (key.isNotEmpty() && value.isNotEmpty()) camMap[key] = value
+                }
+            }
+            val wifiMap = LinkedHashMap<String, String>()
+            s.optJSONObject("homeWifiPasswords")?.let { m ->
+                val it = m.keys()
+                while (it.hasNext()) {
+                    val rawKey = it.next()
+                    val key = rawKey.trim()
+                    val value = m.optString(rawKey, "").trim()
+                    if (key.isNotEmpty() && value.isNotEmpty()) wifiMap[key] = value
+                }
+            }
+            BackupLocalSecrets(
+                camAdminTokens = camMap,
+                homeWifiPasswords = wifiMap,
+                intentBroadcastToken = s.optString("intentBroadcastToken", "").trim()
+            )
+        }
+        return ParsedBackupPayload(activeId, parsed, localSecrets)
+    }
+}
 
 /**
  * Pure-Kotlin local encrypted backup envelope (.mjgbak):

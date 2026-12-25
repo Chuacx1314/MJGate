@@ -12,6 +12,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.mjgate.MJGateApp
 import com.mjgate.R
 import com.mjgate.crypto.BackupCrypto
+import com.mjgate.crypto.ParsedBackupPayload
 import com.mjgate.model.GateDeviceProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -41,7 +42,7 @@ object BackupUiHelper {
             setPadding(padH, UiHelpers.dp(activity, 10), padH, 0)
         }
         val tip = TextView(activity).apply {
-            text = "仅导出门控设备与钥匙配置（不含本机界面开关）。密码无法找回，请妥善保存。"
+            text = "导出门控设备、钥匙与本机密钥（含 MJCamProxy Admin 令牌、已存家庭 Wi-Fi 密码、外部广播口令；不含本机界面开关）。密码无法找回，请妥善保存。"
             setTextColor(ContextCompat.getColor(activity, R.color.mj_text_secondary))
             textSize = 12f
         }
@@ -86,14 +87,16 @@ object BackupUiHelper {
         activity.lifecycleScope.launch {
             try {
                 val count = app.repo.getDevices().size
+                val localSecrets = app.prefs.exportLocalSecrets()
                 withContext(Dispatchers.IO) {
-                    val plain = app.repo.exportDevicesPayloadJson()
+                    val plain = app.repo.exportDevicesPayloadJson(localSecrets)
                     val envelope = BackupCrypto.encryptBackup(plain, password)
                     activity.contentResolver.openOutputStream(uri)?.use { out ->
                         out.write(envelope.toByteArray(Charsets.UTF_8))
                     } ?: throw IllegalStateException("无法写入所选文件位置")
                 }
-                UiHelpers.showFeedback(activity, "已导出加密备份（共 $count 台设备）", FeedbackKind.SUCCESS)
+                val secSuffix = if (localSecrets.nonEmptyCount > 0) "，含 ${localSecrets.toSummaryText()}" else ""
+                UiHelpers.showFeedback(activity, "已导出加密备份（共 $count 台设备$secSuffix）", FeedbackKind.SUCCESS)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -122,7 +125,7 @@ object BackupUiHelper {
             UiHelpers.showFeedback(activity, "正在解密校验备份...", FeedbackKind.INFO)
             activity.lifecycleScope.launch {
                 try {
-                    val (activeId, devices) = withContext(Dispatchers.IO) {
+                    val payload = withContext(Dispatchers.IO) {
                         val bytes = activity.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                             ?: throw IllegalStateException("无法读取所选备份文件")
                         if (bytes.size > 2 * 1024 * 1024) {
@@ -131,7 +134,7 @@ object BackupUiHelper {
                         val plain = BackupCrypto.decryptBackup(String(bytes, Charsets.UTF_8), password)
                         app.repo.parseBackupPayload(plain)
                     }
-                    showRestoreModeDialog(activity, app, activeId, devices, onRestored)
+                    showRestoreModeDialog(activity, app, payload, onRestored)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -144,24 +147,34 @@ object BackupUiHelper {
     private fun showRestoreModeDialog(
         activity: AppCompatActivity,
         app: MJGateApp,
-        activeId: String?,
-        devices: List<GateDeviceProfile>,
+        payload: ParsedBackupPayload,
         onRestored: (Int) -> Unit
     ) {
+        val devices = payload.devices
+        val activeId = payload.activeDeviceId
+        val secrets = payload.localSecrets
+        val secretsSummary = secrets?.takeIf { it.nonEmptyCount > 0 }?.let {
+            "\n另含本机密钥：${it.toSummaryText()}"
+        }.orEmpty()
         val summaryLines = devices.take(5).joinToString("\n") {
             "• ${it.displayName}（${it.role.displayName()} · Slot ${it.slotId}）"
-        } + if (devices.size > 5) "\n…等共 ${devices.size} 台设备" else ""
+        } + (if (devices.size > 5) "\n…等共 ${devices.size} 台设备" else "") + secretsSummary
+
+        fun applyRestore(replaceAll: Boolean) {
+            app.repo.restoreDevices(devices, activeId, replaceAll = replaceAll)
+            if (secrets != null) {
+                app.prefs.importLocalSecrets(secrets, replaceAll = replaceAll)
+            }
+            onRestored(devices.size)
+        }
 
         val hasExisting = app.repo.getDevices().isNotEmpty()
         if (!hasExisting) {
             MaterialAlertDialogBuilder(activity)
                 .setTitle("确认恢复（${devices.size} 台设备）")
-                .setMessage("$summaryLines\n\n仅恢复门控设备与钥匙配置，不影响本机界面开关。")
+                .setMessage("$summaryLines\n\n仅恢复门控设备与钥匙配置（含本机密钥），不影响本机界面开关。")
                 .setNegativeButton("取消", null)
-                .setPositiveButton("立即恢复") { _, _ ->
-                    app.repo.restoreDevices(devices, activeId, replaceAll = true)
-                    onRestored(devices.size)
-                }
+                .setPositiveButton("立即恢复") { _, _ -> applyRestore(replaceAll = true) }
                 .show()
             return
         }
@@ -170,14 +183,8 @@ object BackupUiHelper {
             .setTitle("检测到备份含 ${devices.size} 台设备")
             .setMessage("$summaryLines\n\n请选择恢复方式：")
             .setNegativeButton("取消", null)
-            .setNeutralButton("覆盖还原") { _, _ ->
-                app.repo.restoreDevices(devices, activeId, replaceAll = true)
-                onRestored(devices.size)
-            }
-            .setPositiveButton("合并导入") { _, _ ->
-                app.repo.restoreDevices(devices, activeId, replaceAll = false)
-                onRestored(devices.size)
-            }
+            .setNeutralButton("覆盖还原") { _, _ -> applyRestore(replaceAll = true) }
+            .setPositiveButton("合并导入") { _, _ -> applyRestore(replaceAll = false) }
             .show()
     }
 

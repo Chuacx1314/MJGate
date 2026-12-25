@@ -212,7 +212,8 @@ class AppPreferences(context: Context) {
 
     /**
      * Local-only optional home Wi-Fi password for disconnected-only reconnect nudges
-     * (Android 12+ WifiNetworkSuggestion). NEVER exported into ShareToken, backups, or logs.
+     * (Android 12+ WifiNetworkSuggestion). NEVER exported into ShareToken or logs.
+     * Included ONLY inside password-encrypted .mjgbak local backups (v2+).
      */
     fun getLocalHomeWifiPassword(entry: com.mjgate.model.HomeWifiEntry): String =
         prefs.getString(localWifiPasswordKey(entry), "").orEmpty()
@@ -233,7 +234,8 @@ class AppPreferences(context: Context) {
 
     /**
      * Local-only MJCamProxy (:1986) Admin cam_token keyed by deviceId.
-     * NEVER written into ShareToken, backups, remote payloads, or AppEventLog.
+     * NEVER written into ShareToken, remote payloads, or AppEventLog.
+     * Included ONLY inside password-encrypted .mjgbak local backups (v2+).
      */
     fun getLocalCamAdminToken(deviceId: String): String =
         prefs.getString(PREFIX_LOCAL_CAM_ADMIN_TOKEN + deviceId.trim().uppercase(), "").orEmpty()
@@ -246,6 +248,60 @@ class AppPreferences(context: Context) {
         } else {
             prefs.edit().putString(k, clean).apply()
         }
+    }
+
+    fun exportLocalSecrets(): com.mjgate.crypto.BackupLocalSecrets {
+        val all = prefs.all
+        val camTokens = LinkedHashMap<String, String>()
+        val wifiPasswords = LinkedHashMap<String, String>()
+        for ((k, v) in all) {
+            val s = (v as? String)?.trim().orEmpty()
+            if (s.isEmpty()) continue
+            when {
+                k.startsWith(PREFIX_LOCAL_CAM_ADMIN_TOKEN) -> {
+                    val devId = k.removePrefix(PREFIX_LOCAL_CAM_ADMIN_TOKEN).trim().uppercase()
+                    if (devId.isNotEmpty()) camTokens[devId] = s
+                }
+                k.startsWith(PREFIX_LOCAL_WIFI_PASS) -> {
+                    val suffix = k.removePrefix(PREFIX_LOCAL_WIFI_PASS).trim()
+                    if (suffix.isNotEmpty()) wifiPasswords[suffix] = s
+                }
+            }
+        }
+        return com.mjgate.crypto.BackupLocalSecrets(
+            camAdminTokens = camTokens,
+            homeWifiPasswords = wifiPasswords,
+            intentBroadcastToken = intentBroadcastToken
+        )
+    }
+
+    fun importLocalSecrets(secrets: com.mjgate.crypto.BackupLocalSecrets, replaceAll: Boolean) {
+        val editor = prefs.edit()
+        if (replaceAll) {
+            for (k in prefs.all.keys) {
+                if (k.startsWith(PREFIX_LOCAL_CAM_ADMIN_TOKEN) || k.startsWith(PREFIX_LOCAL_WIFI_PASS)) {
+                    editor.remove(k)
+                }
+            }
+            editor.putString("intent_broadcast_token", secrets.intentBroadcastToken.trim())
+        } else if (secrets.intentBroadcastToken.isNotBlank()) {
+            editor.putString("intent_broadcast_token", secrets.intentBroadcastToken.trim())
+        }
+        secrets.camAdminTokens.forEach { (devId, token) ->
+            val ck = devId.trim().uppercase()
+            val cv = token.trim()
+            if (ck.isNotEmpty() && cv.isNotEmpty()) {
+                editor.putString(PREFIX_LOCAL_CAM_ADMIN_TOKEN + ck, cv)
+            }
+        }
+        secrets.homeWifiPasswords.forEach { (suffix, pass) ->
+            val ck = suffix.trim()
+            val cv = pass.trim()
+            if (ck.isNotEmpty() && cv.isNotEmpty()) {
+                editor.putString(PREFIX_LOCAL_WIFI_PASS + ck, cv)
+            }
+        }
+        editor.commit()
     }
 
     companion object {

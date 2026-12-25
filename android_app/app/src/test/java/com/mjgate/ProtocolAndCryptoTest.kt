@@ -2195,4 +2195,57 @@ class ProtocolAndCryptoTest {
         val reusedHdrs = com.mjgate.transport.Go2RtcClient.buildHeaders(reused, isRemote = false, fallbackCamToken = "adm-tok-99")
         assertNull(reusedHdrs["X-Cam-Token"])
     }
+
+    @Test
+    fun v2314_backupPayload_roundTripWithLocalSecrets_andLegacyCompat() {
+        val dev = GateDeviceProfile(
+            id = "p1",
+            deviceId = "844693E6F7E0",
+            displayName = "大门",
+            slotId = 0,
+            role = KeyRole.ADMIN,
+            keyLabel = "Admin",
+            keyB64 = Base64Codec.encode(ByteArray(16) { (it + 1).toByte() }),
+            camLanUrl = "http://192.168.0.250:1986",
+            camHeaderValue = "viewer-tok-1"
+        )
+        val secrets = com.mjgate.crypto.BackupLocalSecrets(
+            camAdminTokens = mapOf("844693e6f7e0" to "adm-tok-secret", "   " to "skip-me", "DEAD" to "   "),
+            homeWifiPasswords = mapOf("b_AA:BB:CC:DD:EE:FF" to "wifi-pass-1", "s_home" to "wifi-pass-2"),
+            intentBroadcastToken = "intent-tok-9"
+        )
+        val plainV2 = com.mjgate.crypto.BackupPayloadCodec.encode(
+            devices = listOf(dev),
+            activeDeviceId = "p1",
+            localSecrets = secrets,
+            exportedAtMs = 1_700_000_000_000L
+        )
+        val envelope = BackupCrypto.encryptBackup(plainV2, "BackupPass!23", iterations = 2_000)
+        val decrypted = BackupCrypto.decryptBackup(envelope, "BackupPass!23")
+        val parsed = com.mjgate.crypto.BackupPayloadCodec.decode(decrypted)
+
+        assertEquals("p1", parsed.activeDeviceId)
+        assertEquals(1, parsed.devices.size)
+        assertEquals("viewer-tok-1", parsed.devices[0].camHeaderValue)
+        val outSec = parsed.localSecrets!!
+        assertEquals(mapOf("844693E6F7E0" to "adm-tok-secret"), outSec.camAdminTokens)
+        assertEquals(
+            mapOf("b_AA:BB:CC:DD:EE:FF" to "wifi-pass-1", "s_home" to "wifi-pass-2"),
+            outSec.homeWifiPasswords
+        )
+        assertEquals("intent-tok-9", outSec.intentBroadcastToken)
+        assertEquals(4, outSec.nonEmptyCount)
+        assertEquals("Admin 令牌 1 项 / Wi-Fi 密码 2 项 / 广播口令 1 项", outSec.toSummaryText())
+
+        // Legacy mixed-case key decoding inside localSecrets
+        val mixedCaseJson = """{"type":"mjgate_devices_only","v":2,"activeDeviceId":"p1","devices":[${dev.toJson()}],"localSecrets":{"camAdminTokens":{"abCD12ef":"tok-mix"}}}"""
+        val mixedParsed = com.mjgate.crypto.BackupPayloadCodec.decode(mixedCaseJson)
+        assertEquals("tok-mix", mixedParsed.localSecrets?.camAdminTokens?.get("ABCD12EF"))
+
+        // Legacy v1 payload (without localSecrets) remains valid and returns null localSecrets
+        val legacyV1 = """{"type":"mjgate_devices_only","v":1,"activeDeviceId":"p1","devices":[${dev.toJson()}]}"""
+        val legacyParsed = com.mjgate.crypto.BackupPayloadCodec.decode(legacyV1)
+        assertEquals(1, legacyParsed.devices.size)
+        assertNull(legacyParsed.localSecrets)
+    }
 }

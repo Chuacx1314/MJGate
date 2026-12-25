@@ -2,10 +2,12 @@ package com.mjgate.data
 
 import android.content.Context
 import com.mjgate.CameraSnapshotCache
+import com.mjgate.crypto.BackupLocalSecrets
+import com.mjgate.crypto.BackupPayloadCodec
+import com.mjgate.crypto.ParsedBackupPayload
 import com.mjgate.model.GateDeviceProfile
 import com.mjgate.model.HomeWifiEntry
 import org.json.JSONArray
-import org.json.JSONObject
 
 class DeviceRepository(context: Context) {
     private val appContext = context.applicationContext
@@ -184,34 +186,20 @@ class DeviceRepository(context: Context) {
     }
 
     /**
-     * Minimal backup payload: gate devices & keys ONLY (excludes local UI preferences).
+     * Encrypted backup payload (v2): gate devices, keys & local-only secrets
+     * (MJCamProxy Admin tokens, saved home Wi-Fi passwords, intent broadcast token).
+     * Excludes local UI preferences.
      */
     @Synchronized
-    fun exportDevicesPayloadJson(): String {
-        val devices = getDevices()
-        val arr = JSONArray()
-        for (p in devices) arr.put(p.toJson())
-        return JSONObject().apply {
-            put("type", "mjgate_devices_only")
-            put("v", 1)
-            put("exportedAtMs", System.currentTimeMillis())
-            put("activeDeviceId", metaPrefs.getString(KEY_ACTIVE_ID, "").orEmpty())
-            put("devices", arr)
-        }.toString()
-    }
+    fun exportDevicesPayloadJson(localSecrets: BackupLocalSecrets = BackupLocalSecrets()): String =
+        BackupPayloadCodec.encode(
+            devices = getDevices(),
+            activeDeviceId = metaPrefs.getString(KEY_ACTIVE_ID, "").orEmpty(),
+            localSecrets = localSecrets
+        )
 
-    fun parseBackupPayload(plaintextJson: String): Pair<String?, List<GateDeviceProfile>> {
-        val j = JSONObject(plaintextJson)
-        val arr = j.optJSONArray("devices") ?: throw IllegalArgumentException("备份内容缺少设备列表")
-        val parsed = ArrayList<GateDeviceProfile>(arr.length())
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            parsed.add(GateDeviceProfile.fromJson(obj))
-        }
-        if (parsed.isEmpty()) throw IllegalArgumentException("备份文件中没有可恢复的门控设备")
-        val activeId = j.optString("activeDeviceId", "").ifBlank { null }
-        return activeId to parsed
-    }
+    fun parseBackupPayload(plaintextJson: String): ParsedBackupPayload =
+        BackupPayloadCodec.decode(plaintextJson)
 
     @Synchronized
     fun restoreDevices(devices: List<GateDeviceProfile>, activeDeviceId: String?, replaceAll: Boolean) {
