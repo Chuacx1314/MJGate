@@ -2447,4 +2447,41 @@ class ProtocolAndCryptoTest {
             com.mjgate.transport.BleScanFallbackPolicy.reset()
         }
     }
+
+    @Test
+    fun v2320_auditLogTimeFormatter_12h24hAndRebootBoundary() {
+        val tz = java.util.TimeZone.getTimeZone("Asia/Shanghai")
+        // 2026-12-25 23:45:00 Asia/Shanghai
+        val cal = java.util.Calendar.getInstance(tz).apply {
+            set(2026, java.util.Calendar.DECEMBER, 25, 23, 45, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val nowMs = cal.timeInMillis
+        val curUp = 3600L // 1h uptime
+        val logs = listOf(
+            com.mjgate.model.AuditLogEntry(10, 3300L, "LAN", 1, 0, "Admin", "OK", ""), // 5 min ago -> 23:40
+            com.mjgate.model.AuditLogEntry(9, 1800L, "BLE", 1, 0, "Admin", "OK", ""),  // 30 min ago -> 23:15
+            com.mjgate.model.AuditLogEntry(8, 2500L, "REM", 2, 0, "Admin", "OK", ""),  // jumped UP -> before reboot!
+            com.mjgate.model.AuditLogEntry(7, 100L, "AP", 1, 0, "Admin", "OK", "")     // older -> still before reboot!
+        )
+        val resolved = com.mjgate.util.AuditLogTimeFormatter.resolveEntries(logs, curUp, nowMs)
+        assertEquals(nowMs - 300_000L, resolved[0].eventTimeMs)
+        assertFalse(resolved[0].beforeReboot)
+        assertEquals(nowMs - 1_800_000L, resolved[1].eventTimeMs)
+        assertNull(resolved[2].eventTimeMs)
+        assertTrue(resolved[2].beforeReboot)
+        assertNull(resolved[3].eventTimeMs)
+        assertTrue(resolved[3].beforeReboot)
+
+        val l24 = com.mjgate.util.AuditLogTimeFormatter.formatLabel(resolved[0], "55m", is24Hour = true, locale = java.util.Locale.CHINA, timeZone = tz)
+        assertEquals("约 12-25 23:40（运行 55m）", l24)
+        val l12 = com.mjgate.util.AuditLogTimeFormatter.formatLabel(resolved[0], "55m", is24Hour = false, locale = java.util.Locale.US, timeZone = tz)
+        assertEquals("约 12-25 PM 11:40（运行 55m）", l12)
+        val lOld = com.mjgate.util.AuditLogTimeFormatter.formatLabel(resolved[2], "41m", is24Hour = true, locale = java.util.Locale.CHINA, timeZone = tz)
+        assertEquals("上次重启前 · 运行 41m", lOld)
+
+        // When ping uptime is unavailable, gracefully fall back to raw uptime string
+        val noPing = com.mjgate.util.AuditLogTimeFormatter.resolveEntries(logs, currentUptimeS = null, nowMs = nowMs)
+        assertEquals("运行 55m", com.mjgate.util.AuditLogTimeFormatter.formatLabel(noPing[0], "55m", is24Hour = true))
+    }
 }

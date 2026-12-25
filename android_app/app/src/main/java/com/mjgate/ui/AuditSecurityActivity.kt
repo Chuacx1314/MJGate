@@ -1,6 +1,7 @@
 package com.mjgate.ui
 
 import android.os.Bundle
+import android.text.format.DateFormat
 import android.view.Gravity
 import android.view.View
 import android.widget.ImageView
@@ -14,7 +15,9 @@ import com.mjgate.MJGateApp
 import com.mjgate.R
 import com.mjgate.databinding.ActivityAuditSecurityBinding
 import com.mjgate.model.AuditLogEntry
+import com.mjgate.util.AuditLogTimeFormatter
 import com.mjgate.util.FeedbackKind
+import com.mjgate.util.ResolvedAuditTime
 import com.mjgate.util.SyncBannerController
 import com.mjgate.util.UiHelpers
 import kotlinx.coroutines.CancellationException
@@ -28,6 +31,7 @@ class AuditSecurityActivity : AppCompatActivity() {
     private val app by lazy { application as MJGateApp }
 
     private var allLogs: List<AuditLogEntry> = emptyList()
+    private var resolvedTimes: List<ResolvedAuditTime> = emptyList()
     private var activeFilter = "ALL"
     private var suppressSwitch = false
     private var hasSyncedOnce = false
@@ -204,6 +208,17 @@ class AuditSecurityActivity : AppCompatActivity() {
                     beforeSeq = nextSeq
                 }
                 allLogs = collected.take(64)
+                val curDevForPing = app.repo.getActiveDevice() ?: dev
+                val pingRes = try {
+                    app.router.executeCommand(curDevForPing, "ping", allowSoftAp = false)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                val syncNowMs = System.currentTimeMillis()
+                val syncUptimeS = pingRes?.json?.optLong("uptime_s", -1L)?.takeIf { it > 0L }
+                resolvedTimes = AuditLogTimeFormatter.resolveEntries(allLogs, syncUptimeS, syncNowMs)
                 hasSyncedOnce = true
                 renderLogs()
 
@@ -239,7 +254,11 @@ class AuditSecurityActivity : AppCompatActivity() {
     private fun renderLogs() {
         val container = binding.auditListContainer
         container.removeAllViews()
-        val filtered = if (activeFilter == "ALL") allLogs else allLogs.filter { it.src.equals(activeFilter, ignoreCase = true) }
+        val is24Hour = DateFormat.is24HourFormat(this)
+        val paired = allLogs.mapIndexed { idx, entry ->
+            entry to (resolvedTimes.getOrNull(idx) ?: ResolvedAuditTime(null, beforeReboot = false))
+        }
+        val filtered = if (activeFilter == "ALL") paired else paired.filter { it.first.src.equals(activeFilter, ignoreCase = true) }
 
         if (filtered.isEmpty()) {
             container.addView(TextView(this).apply {
@@ -252,7 +271,7 @@ class AuditSecurityActivity : AppCompatActivity() {
             return
         }
 
-        filtered.forEachIndexed { idx, entry ->
+        filtered.forEachIndexed { idx, (entry, resolved) ->
             if (idx > 0) {
                 container.addView(View(this).apply {
                     layoutParams = LinearLayout.LayoutParams(
@@ -308,7 +327,12 @@ class AuditSecurityActivity : AppCompatActivity() {
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT
                     ).apply { topMargin = UiHelpers.dp(context, 2) }
-                    text = "${entry.src} · 运行 ${UiHelpers.formatUptime(entry.uptimeS)}" +
+                    val timeLabel = AuditLogTimeFormatter.formatLabel(
+                        resolved = resolved,
+                        uptimeText = UiHelpers.formatUptime(entry.uptimeS),
+                        is24Hour = is24Hour
+                    )
+                    text = "${entry.src} · $timeLabel" +
                         if (entry.detail.isNotBlank()) " · ${entry.detail}" else ""
                     setTextColor(
                         ContextCompat.getColor(

@@ -465,8 +465,60 @@ class DiagnosticsActivity : AppCompatActivity() {
                     .show()
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: GateApiException) {
+                if (e.code == "ERR_BLE_SCAN") {
+                    showBleScanStuckDialog(e.message ?: "系统蓝牙扫描器暂不可用")
+                } else {
+                    UiHelpers.showFeedback(this@DiagnosticsActivity, "扫描失败：${e.message}", FeedbackKind.ERROR)
+                }
             } catch (e: Exception) {
                 UiHelpers.showFeedback(this@DiagnosticsActivity, "扫描失败：${e.message}", FeedbackKind.ERROR)
+            }
+        }
+    }
+
+    private fun showBleScanStuckDialog(detail: String) {
+        val builder = MaterialAlertDialogBuilder(this)
+            .setTitle("蓝牙扫描暂不可用")
+            .setMessage("$detail\n\nAndroid 6.0.1 老栈在频繁扫描后偶尔会占满系统蓝牙注册槽位，重启一次系统蓝牙即可恢复，也可直接改用「扫码导出」。")
+            .setNegativeButton("关闭", null)
+            .setNeutralButton("改用扫码导出") { _, _ -> showQrLogExportDialog() }
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
+            builder.setPositiveButton("重启系统蓝牙") { _, _ -> restartBluetoothForRecovery() }
+        } else {
+            builder.setPositiveButton("打开蓝牙设置") { _, _ ->
+                try {
+                    startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                } catch (_: Exception) {
+                }
+            }
+        }
+        builder.show()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun restartBluetoothForRecovery() {
+        val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager
+        val adapter = bm?.adapter ?: android.bluetooth.BluetoothAdapter.getDefaultAdapter()
+        if (adapter == null) {
+            UiHelpers.showFeedback(this, "未找到蓝牙适配器", FeedbackKind.ERROR)
+            return
+        }
+        com.mjgate.transport.BleScanFallbackPolicy.reset()
+        UiHelpers.showFeedback(this, "正在重启系统蓝牙，约 3 秒后可重试扫描...", FeedbackKind.INFO)
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                adapter.disable()
+                kotlinx.coroutines.delay(1500L)
+                adapter.enable()
+                kotlinx.coroutines.delay(1500L)
+                withContext(Dispatchers.Main) {
+                    UiHelpers.showFeedback(this@DiagnosticsActivity, "已重新开启蓝牙，请重试「蓝牙传日志」", FeedbackKind.SUCCESS)
+                }
+            } catch (e: SecurityException) {
+                withContext(Dispatchers.Main) {
+                    UiHelpers.showFeedback(this@DiagnosticsActivity, "缺少蓝牙控制权限，请手动开关系统蓝牙", FeedbackKind.WARN)
+                }
             }
         }
     }

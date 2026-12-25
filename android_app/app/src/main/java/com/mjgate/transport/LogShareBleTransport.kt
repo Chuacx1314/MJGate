@@ -561,7 +561,73 @@ class LogShareBleTransport(context: Context) {
                 return@withContext found.values.sortedByDescending { it.rssi }
             }
             if (!ok && idx == attempts.lastIndex) {
-                throw GateApiException("ERR_BLE_SCAN", "legacy BLE 扫描启动失败")
+                // Mutual fallback: on Android 6.0.1 startLeScan shares GattService slots and can return false;
+                // give BluetoothLeScanner one final try before reporting failure.
+                if (scanner != null) {
+                    AppEventLog.record("LOGTX", "legacy startLeScan returned false, retrying modern scanner")
+                    delay(180L)
+                    val done = CompletableDeferred<Unit>()
+                    val seenAdv = AtomicInteger(0)
+                    var modernErr: Int? = null
+                    val cb = object : ScanCallback() {
+                        override fun onScanResult(callbackType: Int, result: ScanResult) {
+                            seenAdv.incrementAndGet()
+                            val dev = result.device ?: return
+                            val rawAd = BleAdParser.parse(result.scanRecord?.bytes)
+                            val hasUuid = (result.scanRecord?.serviceUuids?.any { it.uuid == BleLogTransferProtocol.LOG_SVC_UUID } == true) ||
+                                rawAd.serviceUuids128.contains(BleLogTransferProtocol.LOG_SVC_UUID)
+                            if (!hasUuid) return
+                            val label = try {
+                                result.scanRecord?.deviceName?.takeIf { it.isNotBlank() }
+                                    ?: dev.name?.takeIf { it.isNotBlank() }
+                                    ?: rawAd.localName
+                                    ?: "MJGate 接收手机"
+                            } catch (_: SecurityException) {
+                                rawAd.localName ?: "MJGate 接收手机"
+                            }
+                            found[dev.address] = DiscoveredLogReceiver(dev.address, label, result.rssi, dev)
+                        }
+
+                        override fun onScanFailed(errorCode: Int) {
+                            modernErr = errorCode
+                            done.complete(Unit)
+                        }
+                    }
+                    try {
+                        val settings = ScanSettings.Builder()
+                            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                            .build()
+                        RfScanCoordinator.recordBleScanStarted()
+                        scanner.startScan(null, settings, cb)
+                        withTimeoutOrNull(timeoutMs) { done.await() }
+                    } catch (e: CancellationException) {
+                        try { scanner.stopScan(cb) } catch (_: Exception) {}
+                        throw e
+                    } catch (_: Exception) {
+                    } finally {
+                        if (modernErr == null) {
+                            try { scanner.stopScan(cb) } catch (_: Exception) {}
+                        }
+                    }
+                    AppEventLog.record(
+                        "LOGTX",
+                        "scan mode=modern_retry seen=${seenAdv.get()} matched=${found.size} err=${modernErr ?: 0}"
+                    )
+                    if (found.isNotEmpty()) {
+                        return@withContext found.values.sortedByDescending { it.rssi }
+                    }
+                    if (modernErr != null) {
+                        throw GateApiException(
+                            "ERR_BLE_SCAN",
+                            "系统蓝牙扫描器暂不可用（legacy=false, modern=code=$modernErr），请重启系统蓝牙或改用扫码导出"
+                        )
+                    }
+                    return@withContext emptyList()
+                }
+                throw GateApiException(
+                    "ERR_BLE_SCAN",
+                    "legacy BLE 扫描启动失败，请重启系统蓝牙或改用扫码导出"
+                )
             }
         }
         emptyList()

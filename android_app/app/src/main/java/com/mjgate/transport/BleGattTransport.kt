@@ -763,7 +763,10 @@ class BleGattTransport(private val context: Context) {
         }
         val hit = try {
             RfScanCoordinator.recordBleScanStarted()
-            if (!adapter.startLeScan(leCb)) return ScanOutcome(null, 0, 0, null)
+            if (!adapter.startLeScan(leCb)) {
+                AppEventLog.record("BLE", "legacy startLeScan returned false")
+                return ScanOutcome(null, 0, 0, null)
+            }
             withTimeoutOrNull(timeoutMs) { found.await() }
         } catch (e: CancellationException) {
             throw e
