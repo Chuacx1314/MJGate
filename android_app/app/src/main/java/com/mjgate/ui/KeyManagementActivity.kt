@@ -14,8 +14,11 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.mjgate.MJGateApp
 import com.mjgate.R
 import com.mjgate.databinding.ActivityKeyManagementBinding
+import com.mjgate.model.GateDeviceProfile
 import com.mjgate.model.KeyRole
 import com.mjgate.model.KeySlotInfo
+import com.mjgate.transport.CamProxyAdminClient
+import com.mjgate.util.AppEventLog
 import com.mjgate.util.FeedbackKind
 import com.mjgate.util.SyncBannerController
 import com.mjgate.util.UiHelpers
@@ -270,34 +273,114 @@ class KeyManagementActivity : AppCompatActivity() {
                         }
                     }
                     else -> {
+                        val hasCamAdminLink = dev.camLanUrl.isNotBlank() &&
+                            app.prefs.getLocalCamAdminToken(dev.deviceId).isNotBlank()
+                        val confirmMsg = if (hasCamAdminLink) {
+                            "确认吊销「${slot.name} (Slot ${slot.slotId})」？对应设备将立即失效，并同步删除该槽位关联的 CCTV 监控令牌。"
+                        } else {
+                            "确认吊销「${slot.name} (Slot ${slot.slotId})」？对应设备将立即失效。"
+                        }
                         MaterialAlertDialogBuilder(this)
                             .setTitle("吊销钥匙")
-                            .setMessage("确认吊销「${slot.name} (Slot ${slot.slotId})」？对应设备将立即失效。")
+                            .setMessage(confirmMsg)
                             .setNegativeButton("取消", null)
-                            .setPositiveButton("吊销") { _, _ ->
-                                lifecycleScope.launch {
-                                    try {
-                                        app.router.executeCommand(
-                                            dev, "key_del",
-                                            JSONObject().put("slot_id", slot.slotId),
-                                            allowSoftAp = false
-                                        )
-                                        UiHelpers.hapticConfirm(binding.keyListContainer)
-                                        UiHelpers.showFeedback(this@KeyManagementActivity, "已吊销 Slot ${slot.slotId}", FeedbackKind.SUCCESS)
-                                        loadKeys(fromPull = false)
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        UiHelpers.hapticReject(binding.keyListContainer)
-                                        UiHelpers.showFeedback(this@KeyManagementActivity, "吊销失败：${e.message}", FeedbackKind.ERROR)
-                                    }
-                                }
-                            }
+                            .setPositiveButton("吊销") { _, _ -> revokeKeyAndLinkedCamTokens(dev, slot) }
                             .show()
                     }
                 }
             }
             .show()
+    }
+
+    private fun revokeKeyAndLinkedCamTokens(dev: GateDeviceProfile, slot: KeySlotInfo) {
+        lifecycleScope.launch {
+            try {
+                app.router.executeCommand(
+                    dev, "key_del",
+                    JSONObject().put("slot_id", slot.slotId),
+                    allowSoftAp = false
+                )
+                UiHelpers.hapticConfirm(binding.keyListContainer)
+                val lanUrl = dev.camLanUrl.trim()
+                val adminToken = app.prefs.getLocalCamAdminToken(dev.deviceId).trim()
+                if (lanUrl.isEmpty() || adminToken.isEmpty()) {
+                    UiHelpers.showFeedback(this@KeyManagementActivity, "已吊销 Slot ${slot.slotId}", FeedbackKind.SUCCESS)
+                    loadKeys(fromPull = false)
+                    return@launch
+                }
+
+                // Best-effort LAN-only cascade delete of viewer cam_tokens matching slot_hint == slot.slotId
+                val adminClient = CamProxyAdminClient(this@KeyManagementActivity)
+                try {
+                    val allTokens = adminClient.listTokens(lanUrl, adminToken)
+                    val linked = CamProxyAdminClient.findLinkedViewerTokensForSlot(allTokens, slot.slotId)
+                    if (linked.isEmpty()) {
+                        UiHelpers.showFeedback(
+                            this@KeyManagementActivity,
+                            "已吊销 Slot ${slot.slotId}（未发现关联监控令牌）",
+                            FeedbackKind.SUCCESS
+                        )
+                    } else {
+                        var deleted = 0
+                        var failed = 0
+                        for (tok in linked) {
+                            try {
+                                adminClient.deleteToken(lanUrl, adminToken, tok.id)
+                                deleted++
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                failed++
+                            }
+                        }
+                        AppEventLog.record(
+                            "KEY",
+                            "revoke slot=${slot.slotId} cam_tok_del=$deleted cam_tok_fail=$failed"
+                        )
+                        if (failed == 0) {
+                            UiHelpers.showFeedback(
+                                this@KeyManagementActivity,
+                                "已吊销 Slot ${slot.slotId}，并删除 $deleted 个关联监控令牌",
+                                FeedbackKind.SUCCESS
+                            )
+                        } else {
+                            showCamTokenCleanupAlert(
+                                slot.slotId,
+                                "已吊销门控钥匙 Slot ${slot.slotId}；已删除 $deleted 个关联监控令牌，但有 $failed 个删除失败。请回到家庭内网后在「监控设置 → MJCamProxy 令牌管理」核查。"
+                            )
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppEventLog.record(
+                        "KEY",
+                        "revoke slot=${slot.slotId} cam_tok_err=${e.message?.take(60).orEmpty()}"
+                    )
+                    showCamTokenCleanupAlert(
+                        slot.slotId,
+                        "门控钥匙 Slot ${slot.slotId} 已吊销，但未能自动删除关联的 CCTV 监控令牌（${e.message ?: "无法连接内网代理"}）。\n\n因管理接口仅限家庭内网直连 :1986，请回家后前往「监控设置 → MJCamProxy 令牌管理」手动删除该槽位令牌。"
+                    )
+                }
+                loadKeys(fromPull = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                UiHelpers.hapticReject(binding.keyListContainer)
+                UiHelpers.showFeedback(this@KeyManagementActivity, "吊销失败：${e.message}", FeedbackKind.ERROR)
+            }
+        }
+    }
+
+    private fun showCamTokenCleanupAlert(slotId: Int, message: String) {
+        UiHelpers.showFeedback(this, "已吊销 Slot $slotId（监控令牌待清理）", FeedbackKind.WARN)
+        if (!isFinishing && !isDestroyed) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("请补充清理监控令牌")
+                .setMessage(message)
+                .setPositiveButton("知道了", null)
+                .show()
+        }
     }
 
     private fun confirmResetCounts(slot: KeySlotInfo?) {

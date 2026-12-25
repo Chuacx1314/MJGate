@@ -134,6 +134,15 @@ class CamProxyAdminClient(context: Context) {
         const val PROXY_PORT = 1986
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
+        /**
+         * Selects non-admin cam_token records bound to the revoked gate slot_id.
+         * Strictly excludes Slot 0 and role=admin so revoking a key can never lock out the admin.
+         */
+        fun findLinkedViewerTokensForSlot(tokens: List<CamTokenInfo>, slotId: Int): List<CamTokenInfo> {
+            if (slotId !in 1..15) return emptyList()
+            return tokens.filter { it.slotHint == slotId && !it.role.equals("admin", ignoreCase = true) }
+        }
+
         /** Safely rewrites an existing go2rtc URL (e.g. http://192.168.0.250:1984) to :1986. */
         fun replacePortWith1986(rawUrl: String): String {
             val cleaned = Go2RtcClient.cleanBaseUrl(rawUrl, "http")

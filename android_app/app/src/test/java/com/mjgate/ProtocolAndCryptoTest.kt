@@ -2248,4 +2248,23 @@ class ProtocolAndCryptoTest {
         assertEquals(1, legacyParsed.devices.size)
         assertNull(legacyParsed.localSecrets)
     }
+
+    @Test
+    fun v2315_camProxy_findLinkedViewerTokensForSlot() {
+        val tokens = listOf(
+            com.mjgate.transport.CamTokenInfo("t0", "Owner", "admin", slotHint = 0, revoked = false),
+            com.mjgate.transport.CamTokenInfo("t1", "WeirdAdmin", "ADMIN", slotHint = 2, revoked = false),
+            com.mjgate.transport.CamTokenInfo("t2", "CarActive", "viewer", slotHint = 2, revoked = false),
+            com.mjgate.transport.CamTokenInfo("t3", "CarOld", "viewer", slotHint = 2, revoked = true),
+            com.mjgate.transport.CamTokenInfo("t4", "Mom", "viewer", slotHint = 3, revoked = false),
+            com.mjgate.transport.CamTokenInfo("t5", "Unbound", "viewer", slotHint = null, revoked = false)
+        )
+        val matched = com.mjgate.transport.CamProxyAdminClient.findLinkedViewerTokensForSlot(tokens, 2)
+        assertEquals(listOf("t2", "t3"), matched.map { it.id })
+
+        // Slot 0 and out-of-range slots never return any token
+        assertTrue(com.mjgate.transport.CamProxyAdminClient.findLinkedViewerTokensForSlot(tokens, 0).isEmpty())
+        assertTrue(com.mjgate.transport.CamProxyAdminClient.findLinkedViewerTokensForSlot(tokens, 16).isEmpty())
+        assertEquals(listOf("t4"), com.mjgate.transport.CamProxyAdminClient.findLinkedViewerTokensForSlot(tokens, 3).map { it.id })
+    }
 }
