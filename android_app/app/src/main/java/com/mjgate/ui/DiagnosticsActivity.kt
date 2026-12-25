@@ -55,6 +55,20 @@ class DiagnosticsActivity : AppCompatActivity() {
             UiHelpers.hapticTap(it)
             runBlePingTest()
         }
+        binding.btnViewLog.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            showLocalLogDialog()
+        }
+        binding.btnCopyLog.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            copyLocalLog()
+        }
+        binding.btnClearLog.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            com.mjgate.util.AppEventLog.clear()
+            renderLocalLogSummary()
+            UiHelpers.showFeedback(this, "已清空本地运行日志", FeedbackKind.INFO)
+        }
         binding.rowSoftApState.setOnClickListener {
             if (app.router.softAp.isActive()) {
                 UiHelpers.hapticTap(it)
@@ -90,6 +104,49 @@ class DiagnosticsActivity : AppCompatActivity() {
         super.onResume()
         app.router.softAp.addSessionListener(softApListener)
         renderPhoneNetwork()
+        renderLocalLogSummary()
+    }
+
+    private fun renderLocalLogSummary() {
+        val count = com.mjgate.util.AppEventLog.entryCount()
+        val kb = String.format(java.util.Locale.US, "%.1f", com.mjgate.util.AppEventLog.byteSize() / 1024.0)
+        binding.tvLocalLogSummary.text = "共 $count / ${com.mjgate.util.AppEventLog.MAX_ENTRIES} 条（约 ${kb} KB / 128 KB）· 仅存本机"
+    }
+
+    private fun copyLocalLog() {
+        val text = com.mjgate.util.AppEventLog.snapshotText()
+        val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+        cm?.setPrimaryClip(android.content.ClipData.newPlainText("MJGate Log", text))
+        UiHelpers.hapticConfirm(binding.btnCopyLog)
+        UiHelpers.showFeedback(this, "已复制本地日志（已自动脱敏）", FeedbackKind.SUCCESS)
+    }
+
+    private fun showLocalLogDialog() {
+        val tv = android.widget.TextView(this).apply {
+            text = com.mjgate.util.AppEventLog.snapshotText()
+            typeface = android.graphics.Typeface.MONOSPACE
+            textSize = 11f
+            setTextColor(ContextCompat.getColor(this@DiagnosticsActivity, R.color.mj_text_primary))
+            setTextIsSelectable(true)
+            setPadding(
+                UiHelpers.dp(this@DiagnosticsActivity, 18),
+                UiHelpers.dp(this@DiagnosticsActivity, 12),
+                UiHelpers.dp(this@DiagnosticsActivity, 18),
+                UiHelpers.dp(this@DiagnosticsActivity, 12)
+            )
+        }
+        val scroll = android.widget.ScrollView(this).apply { addView(tv) }
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle("本地运行日志（最新在上）")
+            .setView(scroll)
+            .setPositiveButton("复制全部") { _, _ -> copyLocalLog() }
+            .setNeutralButton("清空") { _, _ ->
+                com.mjgate.util.AppEventLog.clear()
+                renderLocalLogSummary()
+                UiHelpers.showFeedback(this, "已清空本地运行日志", FeedbackKind.INFO)
+            }
+            .setNegativeButton("关闭", null)
+            .show()
     }
 
     override fun onPause() {

@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.net.ConnectivityManager
+import android.net.MacAddress
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -14,12 +15,14 @@ import android.net.wifi.WifiConfiguration
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
+import android.net.wifi.WifiNetworkSuggestion
 import android.os.Build
 import android.os.SystemClock
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import com.mjgate.model.HomeWifiEntry
+import com.mjgate.util.AppEventLog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -117,6 +120,9 @@ class SoftApHelper(context: Context) {
 
     @Volatile
     private var activeSession: ActiveSoftAp? = null
+    private var lastNudgeMs: Long = Long.MIN_VALUE / 4
+    private var registeredSuggestionHash: Int = 0
+    private var registeredSuggestions: List<WifiNetworkSuggestion> = emptyList()
 
     @Volatile
     private var cachedLiveWifiInfo: WifiInfo? = null
@@ -509,6 +515,125 @@ class SoftApHelper(context: Context) {
     }
 
     /**
+     * Disconnected-only nudge toward saved home Wi-Fi (NEVER fights an active phone hotspot or Wi-Fi).
+     * - API < 29 (Android 6.0.1): matches configuredNetworks by BSSID/SSID and calls enableNetwork + reconnect.
+     * - API 29+ (Android 12 TS10S): registers high-priority WifiNetworkSuggestion ONLY for rules with a
+     *   local-only password (never synced or logged).
+     */
+    @SuppressLint("MissingPermission")
+    fun nudgeHomeWifiIfDisconnected(
+        rules: List<HomeWifiEntry>,
+        passwordLookup: (HomeWifiEntry) -> String
+    ): String? {
+        if (rules.isEmpty() || !isWifiEnabled()) return null
+        if (currentWifiIdentity() != null) return null
+        val now = SystemClock.elapsedRealtime()
+        if ((now - lastNudgeMs) < HOME_WIFI_NUDGE_INTERVAL_MS) return null
+        val wm = wifiManager ?: return null
+
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            nudgeApi29Suggestions(wm, rules, passwordLookup, now)
+        } else {
+            nudgeLegacyConfigured(wm, rules, now)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    @SuppressLint("MissingPermission")
+    private fun nudgeLegacyConfigured(
+        wm: WifiManager,
+        rules: List<HomeWifiEntry>,
+        nowElapsed: Long
+    ): String? {
+        val configured = try { wm.configuredNetworks.orEmpty() } catch (_: Exception) { return null }
+        val match = configured.firstOrNull { cfg ->
+            val ssid = HomeWifiEntry.normalizeSsid(cfg.SSID)
+            val bssid = HomeWifiEntry.normalizeBssid(cfg.BSSID)
+            rules.any { r ->
+                (r.bssid.isNotEmpty() && bssid == r.bssid) ||
+                    (r.ssid.isNotEmpty() && ssid == r.ssid)
+            }
+        } ?: return null
+        lastNudgeMs = nowElapsed
+        return try {
+            wm.enableNetwork(match.networkId, false)
+            wm.reconnect()
+            val label = HomeWifiEntry.normalizeSsid(match.SSID).ifBlank { "id=${match.networkId}" }
+            AppEventLog.record("WIFI", "催连已存家庭网络: $label")
+            label
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun nudgeApi29Suggestions(
+        wm: WifiManager,
+        rules: List<HomeWifiEntry>,
+        passwordLookup: (HomeWifiEntry) -> String,
+        nowElapsed: Long
+    ): String? {
+        val candidates = rules.mapNotNull { entry ->
+            val pass = passwordLookup(entry)
+            if (entry.ssid.isBlank() || pass.length < 8) null else entry to pass
+        }
+        if (candidates.isEmpty()) return null
+        val digest = candidates.joinToString(";") { (e, p) -> "${e.ssid}|${e.bssid}|${p.hashCode()}" }.hashCode()
+        if (digest == registeredSuggestionHash && registeredSuggestions.isNotEmpty()) {
+            return null
+        }
+        lastNudgeMs = nowElapsed
+        clearHomeWifiSuggestions()
+        val built = candidates.mapNotNull { (e, pass) ->
+            try {
+                WifiNetworkSuggestion.Builder()
+                    .setSsid(e.ssid)
+                    .setWpa2Passphrase(pass)
+                    .setPriority(100)
+                    .setIsAppInteractionRequired(false)
+                    .apply {
+                        if (e.bssid.isNotEmpty()) {
+                            setBssid(MacAddress.fromString(e.bssid))
+                        }
+                    }
+                    .build()
+            } catch (_: Exception) {
+                null
+            }
+        }
+        if (built.isEmpty()) return null
+        return try {
+            val status = wm.addNetworkSuggestions(built)
+            if (status == WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS) {
+                registeredSuggestions = built
+                registeredSuggestionHash = digest
+                val note = "注册 ${built.size} 条家庭 Wi-Fi 建议"
+                AppEventLog.record("WIFI", note)
+                note
+            } else {
+                AppEventLog.record("WIFI", "注册 Wi-Fi 建议返回 status=$status")
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun clearHomeWifiSuggestions() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val wm = wifiManager ?: return
+        val old = registeredSuggestions
+        registeredSuggestions = emptyList()
+        registeredSuggestionHash = 0
+        if (old.isNotEmpty()) {
+            try {
+                wm.removeNetworkSuggestions(old)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
      * Scans and returns all nearby Wi-Fi APs (2.4G/5G/6G, including hidden SSIDs with valid BSSID),
      * deduplicated by BSSID (or SSID if BSSID missing) and sorted strongest RSSI first.
      */
@@ -791,5 +916,6 @@ class SoftApHelper(context: Context) {
 
     companion object {
         const val DEFAULT_AP_IP = "192.168.4.1"
+        private const val HOME_WIFI_NUDGE_INTERVAL_MS = 30_000L
     }
 }

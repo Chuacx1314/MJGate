@@ -293,21 +293,24 @@
         </FrameLayout>
     </LinearLayout>
 
-    <!-- Quiet Trigger Status Feedback Pill -->
+    <!-- Quiet Trigger Status Feedback Pill (up to 2 lines, tap to open Diagnostics) -->
     <TextView
         android:id="@+id/tvSysFloatStatus"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
         android:background="@drawable/bg_cam_overlay_pill"
+        android:clickable="true"
         android:elevation="12dp"
         android:ellipsize="end"
-        android:maxLines="1"
+        android:focusable="true"
+        android:gravity="center"
+        android:maxLines="2"
         android:maxWidth="280dp"
         android:paddingStart="12dp"
-        android:paddingTop="5dp"
+        android:paddingTop="6dp"
         android:paddingEnd="12dp"
-        android:paddingBottom="5dp"
+        android:paddingBottom="6dp"
         android:textColor="@color/mj_text_primary"
         android:textSize="12sp"
         android:visibility="gone" />

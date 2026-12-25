@@ -10,6 +10,7 @@ import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.widget.ImageView
 import com.mjgate.model.ButtonCircleStyle
+import com.mjgate.model.TransportLink
 import java.util.WeakHashMap
 import kotlin.math.max
 import kotlin.math.min
@@ -29,8 +30,20 @@ object GateFeedbackPalette {
     val DARK_SEND_PULSE = CirclePalette(0xFF42464B.toInt(), 0xFFFFFFFF.toInt())
 
     val SUCCESS = CirclePalette(0xFF6DD58C.toInt(), 0xFF131314.toInt())
+    val SUCCESS_LAN = CirclePalette(0xFF6DD58C.toInt(), 0xFF131314.toInt())
+    val SUCCESS_BLE = CirclePalette(0xFF7FB2D4.toInt(), 0xFF131314.toInt())
+    val SUCCESS_AP = CirclePalette(0xFF5EC4C4.toInt(), 0xFF131314.toInt())
+    val SUCCESS_REMOTE = CirclePalette(0xFFB497F0.toInt(), 0xFF131314.toInt())
     val ERROR = CirclePalette(0xFFE56B6F.toInt(), 0xFFFFFFFF.toInt())
     val COOLDOWN = CirclePalette(0xFF3C3F43.toInt(), 0xFF9AA0A6.toInt())
+
+    fun successFor(link: TransportLink?): CirclePalette = when (link) {
+        TransportLink.LAN -> SUCCESS_LAN
+        TransportLink.BLE -> SUCCESS_BLE
+        TransportLink.AP -> SUCCESS_AP
+        TransportLink.REMOTE -> SUCCESS_REMOTE
+        else -> SUCCESS_LAN
+    }
 
     fun idleFor(style: ButtonCircleStyle): CirclePalette =
         if (style == ButtonCircleStyle.WHITE) WHITE_IDLE else DARK_IDLE
@@ -106,7 +119,8 @@ object GateButtonFeedback {
         circle: View,
         icon: ImageView,
         style: ButtonCircleStyle,
-        holdMs: Long = DEFAULT_HOLD_MS
+        holdMs: Long = DEFAULT_HOLD_MS,
+        link: TransportLink? = null
     ) {
         val idle = GateFeedbackPalette.idleFor(style)
         val fromBg = currentBgColors[circle] ?: idle.bgColor
@@ -114,7 +128,7 @@ object GateButtonFeedback {
         val fromScale = circle.scaleX.takeIf { it in 0.8f..1.15f } ?: 1.0f
         cancelInternal(circle)
 
-        val target = GateFeedbackPalette.SUCCESS
+        val target = GateFeedbackPalette.successFor(link)
         var cancelled = false
         val anim = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = SUCCESS_FADE_MS + 60L

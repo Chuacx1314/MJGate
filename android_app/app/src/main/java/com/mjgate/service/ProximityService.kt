@@ -21,6 +21,7 @@ import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkRequest
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -38,7 +39,10 @@ import com.mjgate.receiver.GateInternalTriggerReceiver
 import com.mjgate.transport.GeoMath
 import com.mjgate.transport.GeoZone
 import com.mjgate.transport.WifiProximityMatcher
+import com.mjgate.ui.DiagnosticsActivity
 import com.mjgate.ui.MainActivity
+import com.mjgate.util.AppEventLog
+import com.mjgate.util.ErrorMessageFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -77,6 +81,10 @@ class ProximityService : Service() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val reverseEdgeTracker = ReverseStateEdgeTracker()
     private var expandedBeforeReverse: Boolean? = null
+    private var prevGeoState: FunnelGeoState = FunnelGeoState.UNKNOWN
+    @Volatile
+    private var lastContinuousBleHitElapsedMs: Long = Long.MIN_VALUE / 4
+    private var lastPresenceLogKey: String = ""
 
     private var monitorJob: Job? = null
     private var systemReceiverRegistered = false
@@ -98,6 +106,13 @@ class ProximityService : Service() {
     private val bleWakeRunnable = Runnable {
         if (!powerState.isSleeping) {
             handlePeripheralReady(forceBurst = false)
+        }
+    }
+
+    private val topwayPowerRecheckRunnable = Runnable {
+        if (powerState.isTopwayMode && powerState.isSleeping && powerState.screenOn) {
+            AppEventLog.record("PWR", "亮屏休眠兜底复核 GET_POWER (${powerState.statusSummary()})")
+            TopwayCarPowerHelper.requestPowerSync(this)
         }
     }
 
@@ -149,6 +164,14 @@ class ProximityService : Service() {
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     val changed = powerState.onScreenChanged(true, SystemClock.elapsedRealtime())
+                    if (powerState.isTopwayMode) {
+                        AppEventLog.record("PWR", "亮屏 ${intent.action} -> GET_POWER (${powerState.statusSummary()})")
+                        TopwayCarPowerHelper.requestPowerSync(this@ProximityService)
+                        mainHandler.removeCallbacks(topwayPowerRecheckRunnable)
+                        if (powerState.isSleeping) {
+                            mainHandler.postDelayed(topwayPowerRecheckRunnable, 1000L)
+                        }
+                    }
                     if (changed && !powerState.isSleeping) {
                         applyPowerTransition(sleeping = false)
                     } else if (!powerState.isSleeping) {
@@ -157,7 +180,9 @@ class ProximityService : Service() {
                 }
                 BluetoothAdapter.ACTION_STATE_CHANGED -> {
                     val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
-                    if (state == BluetoothAdapter.STATE_ON) {
+                    if (state == BluetoothAdapter.STATE_OFF || state == BluetoothAdapter.STATE_TURNING_OFF) {
+                        app.router.ble.stopContinuousPresenceListener()
+                    } else if (state == BluetoothAdapter.STATE_ON) {
                         mainHandler.removeCallbacks(bleWakeRunnable)
                         if (powerState.isTopwayMode) {
                             // Topway v85 disables BT on sleep and does not re-enable it itself;
@@ -166,6 +191,18 @@ class ProximityService : Service() {
                         } else {
                             handlePeripheralReady(forceBurst = false)
                         }
+                    }
+                }
+                WifiManager.SCAN_RESULTS_AVAILABLE_ACTION -> {
+                    // Zero-quota passive Wi-Fi scan result ingestion
+                    if (app.prefs.floatingOverlayMode == AppPreferences.OVERLAY_PROXIMITY &&
+                        !powerState.isSleeping
+                    ) {
+                        val dev = app.repo.getActiveDevice()
+                        if (dev != null && app.router.softAp.hasFreshNearbyHomeWifi(dev.homeWifis, dev.apSsid)) {
+                            AppEventLog.record("WIFI", "零配额被动扫描命中家庭 Wi-Fi")
+                        }
+                        scope.launch { evaluateOnce() }
                     }
                 }
                 LocationManager.PROVIDERS_CHANGED_ACTION -> {
@@ -219,18 +256,29 @@ class ProximityService : Service() {
             val now = SystemClock.elapsedRealtime()
             when (intent.action) {
                 TopwayCarPowerHelper.ACTION_ACC_ON -> {
-                    if (powerState.onAccChanged(true, now)) applyPowerTransition(sleeping = false)
+                    val changed = powerState.onAccChanged(true, now)
+                    AppEventLog.record("PWR", "TW ACC_ON changed=$changed (${powerState.statusSummary()})")
+                    if (changed) applyPowerTransition(sleeping = powerState.isSleeping)
                 }
                 TopwayCarPowerHelper.ACTION_ACC_OFF -> {
-                    if (powerState.onAccChanged(false, now)) applyPowerTransition(sleeping = true)
+                    val changed = powerState.onAccChanged(false, now)
+                    AppEventLog.record("PWR", "TW ACC_OFF changed=$changed (${powerState.statusSummary()})")
+                    if (changed) applyPowerTransition(sleeping = true)
                 }
                 TopwayCarPowerHelper.ACTION_DO_WAKEUP -> {
-                    if (powerState.onArmWakeChanged(true, now)) applyPowerTransition(sleeping = false)
+                    val changed = powerState.onArmWakeChanged(true, now)
+                    AppEventLog.record("PWR", "TW DO_WAKEUP changed=$changed (${powerState.statusSummary()})")
+                    if (changed) applyPowerTransition(sleeping = powerState.isSleeping)
                 }
                 TopwayCarPowerHelper.ACTION_DO_SLEEP,
-                TopwayCarPowerHelper.ACTION_DO_SHUTDOWN,
+                TopwayCarPowerHelper.ACTION_DO_SHUTDOWN -> {
+                    val changed = powerState.onArmWakeChanged(false, now)
+                    AppEventLog.record("PWR", "TW ${intent.action?.substringAfterLast('.')} changed=$changed (${powerState.statusSummary()})")
+                    if (changed) applyPowerTransition(sleeping = true)
+                }
                 TopwayCarPowerHelper.ACTION_ZLINK_POWER_OFF -> {
-                    if (powerState.onArmWakeChanged(false, now)) applyPowerTransition(sleeping = true)
+                    // Never let spurious ZLINK_POWER_OFF alone latch Topway armAwake=false / accOn=false
+                    AppEventLog.record("PWR", "TW ZLINK_POWER_OFF (ignored as lock-in sleep, ${powerState.statusSummary()})")
                 }
                 TopwayCarPowerHelper.ACTION_DO_MUTE,
                 TopwayCarPowerHelper.ACTION_DO_UNMUTE -> {
@@ -276,7 +324,17 @@ class ProximityService : Service() {
         overlay = FloatingGateOverlayController(
             context = this,
             prefs = app.prefs,
-            onTriggerChannel = { ch -> triggerFromFloating(ch) }
+            onTriggerChannel = { ch -> triggerFromFloating(ch) },
+            onStatusClick = {
+                try {
+                    startActivity(
+                        Intent(this, DiagnosticsActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        }
+                    )
+                } catch (_: Exception) {
+                }
+            }
         )
         ensureChannels()
         registerSystemReceiver()
@@ -356,12 +414,14 @@ class ProximityService : Service() {
     override fun onDestroy() {
         mainHandler.removeCallbacks(readinessFallbackRunnable)
         mainHandler.removeCallbacks(bleWakeRunnable)
+        mainHandler.removeCallbacks(topwayPowerRecheckRunnable)
         mainHandler.removeCallbacks(reverseRepinRunnable)
         mainHandler.removeCallbacks(reverseExitRunnable)
         expandedBeforeReverse = null
         monitorJob?.cancel()
         monitorJob = null
         stopActiveGpsUpdates()
+        app.router.ble.stopContinuousPresenceListener()
         app.router.ble.closeWarmSession()
         unregisterNetworkCallback()
         unregisterSystemReceiver()
@@ -425,14 +485,35 @@ class ProximityService : Service() {
         }
     }
 
-    private fun onExternalSleepSignal() {
+    private fun onExternalSleepSignal(action: String?) {
         if (!app.prefs.carModeEnabled) return
-        val changed = if (powerState.isCarHardwarePowerMode) {
-            powerState.onAccChanged(false, SystemClock.elapsedRealtime())
-        } else {
-            powerState.onScreenChanged(false, SystemClock.elapsedRealtime())
+        val now = SystemClock.elapsedRealtime()
+        val changed = when (action) {
+            SyuCarPowerBridge.ACTION_FYT_ACCOFF,
+            SyuCarPowerBridge.ACTION_GLSX_ACCOFF,
+            TopwayCarPowerHelper.ACTION_ACC_OFF -> powerState.onAccChanged(false, now)
+
+            TopwayCarPowerHelper.ACTION_ZLINK_POWER_OFF -> {
+                if (powerState.isTopwayMode) {
+                    AppEventLog.record("PWR", "外部 ZLINK_POWER_OFF (Topway 忽略防误锁死)")
+                    false
+                } else {
+                    powerState.onArmWakeChanged(false, now)
+                }
+            }
+
+            SyuCarPowerBridge.ACTION_SLEEP_IN,
+            TopwayCarPowerHelper.ACTION_DO_SLEEP,
+            TopwayCarPowerHelper.ACTION_DO_SHUTDOWN -> powerState.onArmWakeChanged(false, now)
+
+            else -> if (powerState.isCarHardwarePowerMode) {
+                powerState.onArmWakeChanged(false, now)
+            } else {
+                powerState.onScreenChanged(false, now)
+            }
         }
-        if (changed) applyPowerTransition(sleeping = true)
+        AppEventLog.record("PWR", "onExternalSleep action=${action?.substringAfterLast('.') ?: "null"} changed=$changed (${powerState.statusSummary()})")
+        if (changed) applyPowerTransition(sleeping = powerState.isSleeping)
     }
 
     private fun applyPowerTransition(sleeping: Boolean) {
@@ -441,14 +522,17 @@ class ProximityService : Service() {
 
         mainHandler.removeCallbacks(readinessFallbackRunnable)
         mainHandler.removeCallbacks(bleWakeRunnable)
+        mainHandler.removeCallbacks(topwayPowerRecheckRunnable)
         mainHandler.removeCallbacks(reverseRepinRunnable)
         mainHandler.removeCallbacks(reverseExitRunnable)
+        AppEventLog.record("PWR", "applyPowerTransition sleeping=$sleeping (${powerState.statusSummary()})")
         if (sleeping) {
             expandedBeforeReverse = null
             reverseEdgeTracker.reset()
             monitorJob?.cancel()
             monitorJob = null
             stopActiveGpsUpdates()
+            app.router.ble.stopContinuousPresenceListener()
             app.router.ble.closeWarmSession()
             if (app.prefs.carModeEnabled) {
                 // Release any bound SoftAP network before MCU cuts power on sleep timeout.
@@ -591,6 +675,9 @@ class ProximityService : Service() {
         monitorJob?.cancel()
         monitorJob = null
         stopActiveGpsUpdates()
+        app.router.ble.stopContinuousPresenceListener()
+        prevGeoState = FunnelGeoState.UNKNOWN
+        lastContinuousBleHitElapsedMs = Long.MIN_VALUE / 4
         presenceTracker.reset()
         updateForegroundNotification(mode)
 
@@ -646,68 +733,94 @@ class ProximityService : Service() {
         val nowElapsed = SystemClock.elapsedRealtime()
         if (!powerState.shouldScanNow(nowElapsed)) return
         val dev = app.repo.getActiveDevice() ?: run {
-            applyPresence(ProximitySample.OUT_OF_RANGE, gpsConfirmedFar = false, dev = null)
+            app.router.ble.stopContinuousPresenceListener()
+            applyPresence(ProximitySample.OUT_OF_RANGE, gpsConfirmedFar = false, immediateFarHide = false, dev = null)
             return
         }
         val source = app.prefs.floatingTriggerSource
         val slot = RfScanCoordinator.pickSlot(scanTickIndex++)
-        var inRange = false
-        var geoZone = GeoZone.UNKNOWN
-        var wifiConnected = false
 
-        // 1. GPS Geofence check (safe on no-GPS head units: returns UNKNOWN; auto-activates if GPS added later)
-        if (source == AppPreferences.TRIGGER_ALL || source == AppPreferences.TRIGGER_GPS) {
-            geoZone = checkGpsZone(dev)
-            if (geoZone == GeoZone.NEAR) inRange = true
+        val geoZone = if (source == AppPreferences.TRIGGER_ALL || source == AppPreferences.TRIGGER_GPS) {
+            checkGpsZone(dev)
+        } else {
+            GeoZone.UNKNOWN
+        }
+        val geoState = when (geoZone) {
+            GeoZone.NEAR -> FunnelGeoState.NEAR
+            GeoZone.FAR -> FunnelGeoState.FAR
+            GeoZone.UNKNOWN -> FunnelGeoState.UNKNOWN
         }
 
-        // 2. Home Wi-Fi / SoftAP cached match (zero radio scan) + staggered startScan()
-        if (!inRange && (source == AppPreferences.TRIGGER_ALL || source == AppPreferences.TRIGGER_BLE_WIFI)) {
-            val rules = dev.homeWifis
-            val connected = app.router.softAp.currentWifiIdentity()
-            wifiConnected = connected != null && (connected.first.isNotEmpty() || connected.second.isNotEmpty())
-            if (connected != null && WifiProximityMatcher.matchesConnected(
-                    rules = rules,
-                    apSsid = dev.apSsid,
-                    connectedSsid = connected.first,
-                    connectedBssid = connected.second
-                )
-            ) {
-                inRange = true
-            } else {
-                if (app.router.softAp.hasFreshNearbyHomeWifi(rules, dev.apSsid)) {
-                    inRange = true
-                } else if (slot == ScanSlot.WIFI && RfScanCoordinator.canStartWifiScan()) {
-                    RfScanCoordinator.markWifiScanStarted()
-                    app.router.softAp.requestProximityScanIfDue(forceWakeBurst = false)
-                }
-            }
+        // Zero-radio connected Wi-Fi & zero-quota cached scan check (local physical hits beat GPS=FAR)
+        val rules = dev.homeWifis
+        val connected = if (source == AppPreferences.TRIGGER_GPS) null else app.router.softAp.currentWifiIdentity()
+        val localWifiConnectedHit = connected != null && WifiProximityMatcher.matchesConnected(
+            rules = rules,
+            apSsid = dev.apSsid,
+            connectedSsid = connected.first,
+            connectedBssid = connected.second
+        )
+        val localWifiScanHit = if (source == AppPreferences.TRIGGER_GPS || localWifiConnectedHit) {
+            false
+        } else {
+            app.router.softAp.hasFreshNearbyHomeWifi(rules, dev.apSsid)
+        }
+        val localBleHit = if (source == AppPreferences.TRIGGER_GPS) {
+            false
+        } else {
+            (nowElapsed - lastContinuousBleHitElapsedMs) <= BLE_PRESENCE_HOLD_MS
         }
 
-        // 3. BLE proximity scan (staggered against Wi-Fi startScan and paused during command TX)
-        if (!inRange && (source == AppPreferences.TRIGGER_ALL || source == AppPreferences.TRIGGER_BLE_WIFI)) {
-            val allowBleNow = (slot == ScanSlot.BLE || !app.router.softAp.isWifiEnabled()) &&
-                RfScanCoordinator.canStartBackgroundBleScan()
-            if (allowBleNow &&
-                app.router.ble.isHardwareSupported() &&
+        val decision = ProximityFunnelPolicy.evaluate(
+            triggerSource = source,
+            geoState = geoState,
+            prevGeoState = prevGeoState,
+            localWifiConnectedHit = localWifiConnectedHit,
+            localWifiScanHit = localWifiScanHit,
+            localBleHit = localBleHit
+        )
+        prevGeoState = geoState
+
+        if (decision.runLocalRadios) {
+            // Single-session continuous low-duty BLE listener (zero 5s start/stop throttling!)
+            if (app.router.ble.isHardwareSupported() &&
                 app.router.ble.hasBlePermissions() &&
-                app.router.ble.isAdapterEnabled()
+                app.router.ble.isAdapterEnabled() &&
+                !RfScanCoordinator.isScanPaused()
             ) {
-                RfScanCoordinator.markBleScanStarted()
-                val hit = app.router.ble.scanForDevice(dev.deviceId, 1800L)
-                if (hit != null && hit.second >= app.prefs.proximityRssiThreshold) {
-                    inRange = true
+                app.router.ble.startContinuousPresenceListener(
+                    targetDeviceId = dev.deviceId,
+                    rssiThreshold = app.prefs.proximityRssiThreshold,
+                    onHit = {
+                        lastContinuousBleHitElapsedMs = SystemClock.elapsedRealtime()
+                        scope.launch { evaluateOnce() }
+                    }
+                )
+            }
+            if (decision.triggerEdgeWifiScan && RfScanCoordinator.canStartWifiScan()) {
+                AppEventLog.record("PROX", "GPS 进入围栏边沿，触发 Wi-Fi 扫描与常驻 BLE 确认")
+                RfScanCoordinator.markWifiScanStarted()
+                app.router.softAp.requestProximityScanIfDue(forceWakeBurst = true)
+            } else if (!localWifiConnectedHit && !localWifiScanHit && slot == ScanSlot.WIFI && RfScanCoordinator.canStartWifiScan()) {
+                RfScanCoordinator.markWifiScanStarted()
+                app.router.softAp.requestProximityScanIfDue(forceWakeBurst = false)
+            }
+            if (decision.nudgeHomeWifi) {
+                app.router.softAp.nudgeHomeWifiIfDisconnected(rules) { entry ->
+                    app.prefs.getLocalHomeWifiPassword(entry)
                 }
             }
+        } else {
+            // GPS=FAR (no local override) or pure GPS mode: stop continuous BLE listener
+            app.router.ble.stopContinuousPresenceListener()
         }
 
-        val sample = when {
-            inRange -> ProximitySample.IN_RANGE
-            geoZone == GeoZone.FAR -> ProximitySample.OUT_OF_RANGE
-            !wifiConnected && geoZone == GeoZone.UNKNOWN -> ProximitySample.UNKNOWN
-            else -> ProximitySample.OUT_OF_RANGE
+        val logKey = "src=$source,gps=$geoState,wc=$localWifiConnectedHit,ws=$localWifiScanHit,ble=$localBleHit,out=${decision.sample}"
+        if (logKey != lastPresenceLogKey) {
+            lastPresenceLogKey = logKey
+            AppEventLog.record("PROX", logKey)
         }
-        applyPresence(sample, gpsConfirmedFar = (geoZone == GeoZone.FAR), dev = dev)
+        applyPresence(decision.sample, decision.gpsConfirmedFar, decision.immediateFarHide, dev)
     }
 
     private fun checkGpsZone(dev: GateDeviceProfile): GeoZone {
@@ -730,15 +843,22 @@ class ProximityService : Service() {
         return app.router.getLastGeoCheck(dev).zone
     }
 
-    private fun applyPresence(sample: ProximitySample, gpsConfirmedFar: Boolean, dev: GateDeviceProfile?) {
+    private fun applyPresence(
+        sample: ProximitySample,
+        gpsConfirmedFar: Boolean,
+        immediateFarHide: Boolean,
+        dev: GateDeviceProfile?
+    ) {
         val wasVisible = presenceTracker.isVisible()
         val shouldShow = presenceTracker.update(
             sample = sample,
             nowMs = SystemClock.elapsedRealtime(),
-            gpsConfirmedFar = gpsConfirmedFar
+            gpsConfirmedFar = gpsConfirmedFar,
+            immediateFarHide = immediateFarHide
         )
         if (shouldShow != wasVisible) {
             app.prefs.lastProximityInRange = shouldShow
+            AppEventLog.record("PROX", "浮窗状态切换 visible=$shouldShow (sample=$sample, immediateFar=$immediateFarHide)")
         }
         val inRange = (sample == ProximitySample.IN_RANGE)
         mainHandler.post {
@@ -819,14 +939,22 @@ class ProximityService : Service() {
                 )
                 val label = if (ch == 1) dev.ch1Label else dev.ch2Label
                 app.repo.setLastEventText("最近：悬浮球 · $label · ${res.link.shortCode} · ${res.latencyMs}ms")
+                AppEventLog.record("CMD", "悬浮球 CH$ch 成功 link=${res.link.shortCode} rtt=${res.latencyMs}ms")
                 mainHandler.post {
-                    overlay.showTriggerResult(ch, true, "✓ $label · ${res.link.shortCode} ${res.latencyMs}ms")
+                    overlay.showTriggerResult(
+                        ch = ch,
+                        ok = true,
+                        msg = "✓ $label · ${res.link.shortCode} ${res.latencyMs}ms",
+                        link = res.link
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                val fe = ErrorMessageFormatter.format(e)
+                AppEventLog.record("CMD", "悬浮球 CH$ch 失败 code=${fe.code} raw=${e.message.orEmpty()}")
                 mainHandler.post {
-                    overlay.showTriggerResult(ch, false, "失败：${e.message?.take(18) ?: "未连接"}")
+                    overlay.showTriggerResult(ch, false, fe.shortLine, link = null)
                 }
             }
         }
@@ -885,7 +1013,7 @@ class ProximityService : Service() {
             else -> "MJGate 靠近自动浮现运行中"
         }
         val text = when {
-            carMode && powerState.isSleeping -> if (powerState.isFytMode) {
+            carMode && powerState.isSleeping -> if (powerState.isCarHardwarePowerMode) {
                 "ACC 熄火 / 休眠期间已停止扫描与连接"
             } else {
                 "息屏休眠期间已暂停扫描"
@@ -978,7 +1106,20 @@ class ProximityService : Service() {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                AppEventLog.record("WIFI", "网络已连接，触发就绪检查")
                 mainHandler.post { handlePeripheralReady(forceBurst = false) }
+            }
+
+            override fun onLost(network: Network) {
+                AppEventLog.record("WIFI", "网络已断开，刷新探测与靠近判定")
+                mainHandler.post {
+                    app.repo.getActiveDevice()?.let { app.router.invalidateProbes(it.id) }
+                    if (app.prefs.floatingOverlayMode == AppPreferences.OVERLAY_PROXIMITY &&
+                        !powerState.isSleeping
+                    ) {
+                        scope.launch { evaluateOnce() }
+                    }
+                }
             }
         }
         try {
@@ -1010,6 +1151,7 @@ class ProximityService : Service() {
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_SHUTDOWN)
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION)
             addAction(LocationManager.PROVIDERS_CHANGED_ACTION)
         }
         try {
@@ -1105,6 +1247,7 @@ class ProximityService : Service() {
         private const val WATCHDOG_ALARM_REQ_CODE = 7101
         private const val WATCHDOG_RESTART_DELAY_MS = 2_000L
         private const val POLL_INTERVAL_MS = 5000L
+        private const val BLE_PRESENCE_HOLD_MS = 15_000L
         private const val GPS_MIN_TIME_MS = 3000L
         private const val GPS_MIN_DISTANCE_M = 10f
 
@@ -1120,9 +1263,9 @@ class ProximityService : Service() {
         @Volatile
         private var instance: ProximityService? = null
 
-        fun notifyExternalSleep() {
+        fun notifyExternalSleep(action: String? = null) {
             val svc = instance ?: return
-            svc.mainHandler.post { svc.onExternalSleepSignal() }
+            svc.mainHandler.post { svc.onExternalSleepSignal(action) }
         }
 
         fun start(context: Context, fromBoot: Boolean = false) {

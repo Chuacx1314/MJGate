@@ -56,11 +56,14 @@ class ProximityPresenceTracker(
 
     /**
      * Returns updated visibility state after one tri-state proximity evaluation.
+     * When [gpsConfirmedFar] && [immediateFarHide], hides immediately with zero debounce
+     * (used only when no local Wi-Fi/BLE signal overrides GPS=FAR).
      */
     fun update(
         sample: ProximitySample,
         nowMs: Long,
-        gpsConfirmedFar: Boolean = false
+        gpsConfirmedFar: Boolean = false,
+        immediateFarHide: Boolean = false
     ): Boolean {
         if (sample == ProximitySample.IN_RANGE) {
             consecutiveMisses = 0
@@ -70,6 +73,13 @@ class ProximityPresenceTracker(
         }
 
         if (!visible) {
+            return false
+        }
+
+        if (gpsConfirmedFar && immediateFarHide) {
+            graceUntilMs = 0L
+            consecutiveMisses = 0
+            visible = false
             return false
         }
 
@@ -97,5 +107,120 @@ class ProximityPresenceTracker(
 
     companion object {
         const val DEFAULT_WAKE_GRACE_MS = 45_000L
+    }
+}
+
+enum class FunnelGeoState {
+    NEAR,
+    FAR,
+    UNKNOWN
+}
+
+data class FunnelDecision(
+    val sample: ProximitySample,
+    val gpsConfirmedFar: Boolean,
+    val immediateFarHide: Boolean,
+    val runLocalRadios: Boolean,
+    val nudgeHomeWifi: Boolean,
+    val triggerEdgeWifiScan: Boolean
+)
+
+/**
+ * Pure-Kotlin dual-layer proximity funnel policy (unit-testable):
+ * - TRIGGER_GPS: pure GPS behavior (GPS=NEAR shows immediately; GPS=FAR hides immediately).
+ * - TRIGGER_BLE_WIFI: ignores GPS; Wi-Fi/BLE decide directly.
+ * - TRIGGER_ALL (dual-layer funnel):
+ *     * Local physical hit (connected home Wi-Fi / passive scan / continuous BLE) ALWAYS wins,
+ *       even if GPS reports FAR (stale/drifting fix).
+ *     * GPS=FAR (with no local hit): stops active Wi-Fi/BLE scans and hides immediately (0 debounce).
+ *     * GPS=NEAR (with no local hit): wakes Wi-Fi scan (on edge) + continuous BLE listener + optional
+ *       Wi-Fi nudge; does NOT show the floating overlay until Wi-Fi or BLE confirms.
+ *     * GPS=UNKNOWN (no GPS hardware / garage): never blocks; Wi-Fi + BLE run normally.
+ */
+object ProximityFunnelPolicy {
+    fun evaluate(
+        triggerSource: String,
+        geoState: FunnelGeoState,
+        prevGeoState: FunnelGeoState,
+        localWifiConnectedHit: Boolean,
+        localWifiScanHit: Boolean,
+        localBleHit: Boolean
+    ): FunnelDecision {
+        val localConfirmed = localWifiConnectedHit || localWifiScanHit || localBleHit
+
+        return when (triggerSource) {
+            "GPS" -> when (geoState) {
+                FunnelGeoState.NEAR -> FunnelDecision(
+                    sample = ProximitySample.IN_RANGE,
+                    gpsConfirmedFar = false,
+                    immediateFarHide = false,
+                    runLocalRadios = false,
+                    nudgeHomeWifi = false,
+                    triggerEdgeWifiScan = false
+                )
+                FunnelGeoState.FAR -> FunnelDecision(
+                    sample = ProximitySample.OUT_OF_RANGE,
+                    gpsConfirmedFar = true,
+                    immediateFarHide = true,
+                    runLocalRadios = false,
+                    nudgeHomeWifi = false,
+                    triggerEdgeWifiScan = false
+                )
+                FunnelGeoState.UNKNOWN -> FunnelDecision(
+                    sample = ProximitySample.UNKNOWN,
+                    gpsConfirmedFar = false,
+                    immediateFarHide = false,
+                    runLocalRadios = false,
+                    nudgeHomeWifi = false,
+                    triggerEdgeWifiScan = false
+                )
+            }
+            "BLE_WIFI" -> FunnelDecision(
+                sample = if (localConfirmed) ProximitySample.IN_RANGE else ProximitySample.OUT_OF_RANGE,
+                gpsConfirmedFar = false,
+                immediateFarHide = false,
+                runLocalRadios = true,
+                nudgeHomeWifi = !localConfirmed,
+                triggerEdgeWifiScan = false
+            )
+            else -> {
+                // TRIGGER_ALL: GPS coarse geofence + Wi-Fi/BLE near-field confirmation (local hit wins over GPS=FAR)
+                when {
+                    localConfirmed -> FunnelDecision(
+                        sample = ProximitySample.IN_RANGE,
+                        gpsConfirmedFar = false,
+                        immediateFarHide = false,
+                        runLocalRadios = true,
+                        nudgeHomeWifi = false,
+                        triggerEdgeWifiScan = false
+                    )
+                    geoState == FunnelGeoState.FAR -> FunnelDecision(
+                        sample = ProximitySample.OUT_OF_RANGE,
+                        gpsConfirmedFar = true,
+                        immediateFarHide = true,
+                        runLocalRadios = false,
+                        nudgeHomeWifi = false,
+                        triggerEdgeWifiScan = false
+                    )
+                    geoState == FunnelGeoState.NEAR -> FunnelDecision(
+                        sample = ProximitySample.OUT_OF_RANGE,
+                        gpsConfirmedFar = false,
+                        immediateFarHide = false,
+                        runLocalRadios = true,
+                        nudgeHomeWifi = true,
+                        triggerEdgeWifiScan = (prevGeoState != FunnelGeoState.NEAR)
+                    )
+                    else -> FunnelDecision(
+                        // No GPS hardware / garage / expired fix: keep Wi-Fi + BLE running normally
+                        sample = ProximitySample.UNKNOWN,
+                        gpsConfirmedFar = false,
+                        immediateFarHide = false,
+                        runLocalRadios = true,
+                        nudgeHomeWifi = true,
+                        triggerEdgeWifiScan = false
+                    )
+                }
+            }
+        }
     }
 }

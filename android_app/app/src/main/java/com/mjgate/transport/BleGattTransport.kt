@@ -24,6 +24,7 @@ import com.mjgate.crypto.GateCrypto
 import com.mjgate.model.BleAdParser
 import com.mjgate.model.GateApiException
 import com.mjgate.service.RfScanCoordinator
+import com.mjgate.util.AppEventLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -178,6 +179,17 @@ class BleGattTransport(private val context: Context) {
     @Volatile
     private var lastGattCloseAtMs: Long = 0L
 
+    private val contLock = Any()
+    private var contScanCallback: ScanCallback? = null
+    @Suppress("DEPRECATION")
+    private var contLegacyCallback: BluetoothAdapter.LeScanCallback? = null
+    private var contTargetMac: String? = null
+    private var contRssiThreshold: Int = -95
+    private var contOnHit: ((Int) -> Unit)? = null
+    private var contBackoffUntilMs: Long = 0L
+    private var contLastStartMs: Long = 0L
+    private var contLastHitLogMs: Long = 0L
+
     @Volatile
     var lastMtu: Int = 23
         private set
@@ -199,6 +211,188 @@ class BleGattTransport(private val context: Context) {
 
     fun setTopwayQuirkEnabled(enabled: Boolean) {
         topwayQuirkEnabled = enabled
+    }
+
+    fun isContinuousPresenceListenerActive(): Boolean = synchronized(contLock) {
+        contScanCallback != null || contLegacyCallback != null
+    }
+
+    /**
+     * Single-session continuous low-duty BLE listener (SCAN_MODE_LOW_POWER) for car proximity.
+     * Avoids periodic start/stop scanning so Android 12 never hits the 5 scans / 30s throttle,
+     * while refreshing cachedDevices/lastBroadcastSeenMs so interactive gate open skips scanning.
+     */
+    @SuppressLint("MissingPermission")
+    fun startContinuousPresenceListener(
+        targetDeviceId: String?,
+        rssiThreshold: Int,
+        onHit: (rssi: Int) -> Unit,
+        onError: ((String) -> Unit)? = null
+    ): Boolean {
+        if (!isHardwareSupported() || !hasBlePermissions() || !isAdapterEnabled()) return false
+        val targetClean = normalizeMac(targetDeviceId).ifBlank { null }
+        val now = System.currentTimeMillis()
+        synchronized(contLock) {
+            contRssiThreshold = rssiThreshold
+            contOnHit = onHit
+            if ((contScanCallback != null || contLegacyCallback != null) && contTargetMac == targetClean) {
+                return true
+            }
+            if (now < contBackoffUntilMs) return false
+            if (contLastStartMs > 0L && (now - contLastStartMs) < MIN_CONT_RESTART_GAP_MS) return false
+        }
+        stopContinuousPresenceListener()
+
+        val adapter = getAdapter() ?: return false
+        val scanner = try { adapter.bluetoothLeScanner } catch (_: Exception) { null }
+        if (scanner != null) {
+            val cb = object : ScanCallback() {
+                override fun onScanResult(callbackType: Int, result: ScanResult) {
+                    val dev = result.device ?: return
+                    val devAddr = try { normalizeMac(dev.address) } catch (_: Exception) { "" }
+                    val record = result.scanRecord
+                    val rawAd = BleAdParser.parse(record?.bytes)
+                    val mfrData = record?.getManufacturerSpecificData(0xFFFF)
+                    val mfrMac = if (mfrData != null && mfrData.size >= 6) {
+                        GateCrypto.bytesToHex(mfrData.copyOfRange(0, 6)).uppercase()
+                    } else {
+                        rawAd.mfrMacHex
+                    }
+                    val hasSvcUuid = (record?.serviceUuids?.any { it.uuid == SVC_UUID } == true) ||
+                        rawAd.serviceUuids128.contains(SVC_UUID)
+                    val curTarget = synchronized(contLock) { contTargetMac }
+                    val matches = if (curTarget == null) {
+                        hasSvcUuid
+                    } else {
+                        (mfrMac == curTarget) || (devAddr == curTarget) || (hasSvcUuid && mfrMac == null)
+                    }
+                    if (!matches) return
+                    val flags = extractStatusFlagsFromScanRecord(result) ?: rawAd.statusFlags
+                    lastRssi = result.rssi
+                    if (flags != null) lastStatusFlags = flags
+                    cacheDevice(curTarget, mfrMac, dev)
+                    val threshold = synchronized(contLock) { contRssiThreshold }
+                    if (result.rssi >= threshold) {
+                        val hitCb = synchronized(contLock) {
+                            val t = System.currentTimeMillis()
+                            if (t - contLastHitLogMs > 15_000L) {
+                                contLastHitLogMs = t
+                                AppEventLog.record("BLE", "常驻命中 rssi=${result.rssi}dBm")
+                            }
+                            contOnHit
+                        }
+                        hitCb?.invoke(result.rssi)
+                    }
+                }
+
+                override fun onScanFailed(errorCode: Int) {
+                    val msg = formatScanError(errorCode)
+                    AppEventLog.record("BLE", "常驻监听失败: $msg")
+                    synchronized(contLock) {
+                        contScanCallback = null
+                        contBackoffUntilMs = System.currentTimeMillis() + if (errorCode == 6) 30_000L else 10_000L
+                    }
+                    onError?.invoke(msg)
+                }
+            }
+            return try {
+                val settings = ScanSettings.Builder()
+                    .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
+                    .build()
+                RfScanCoordinator.recordBleScanStarted()
+                scanner.startScan(null, settings, cb)
+                synchronized(contLock) {
+                    contScanCallback = cb
+                    contTargetMac = targetClean
+                    contLastStartMs = System.currentTimeMillis()
+                }
+                AppEventLog.record("BLE", "启动常驻低占空比监听 (LOW_POWER)")
+                true
+            } catch (e: Exception) {
+                AppEventLog.record("BLE", "常驻 startScan 异常，回退 legacy: ${e.message}")
+                startLegacyContinuousListener(adapter, targetClean, rssiThreshold, onHit)
+            }
+        }
+        return startLegacyContinuousListener(adapter, targetClean, rssiThreshold, onHit)
+    }
+
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    private fun startLegacyContinuousListener(
+        adapter: BluetoothAdapter,
+        targetClean: String?,
+        rssiThreshold: Int,
+        onHit: (rssi: Int) -> Unit
+    ): Boolean {
+        val leCb = BluetoothAdapter.LeScanCallback { dev, rssi, scanRecord ->
+            if (dev == null) return@LeScanCallback
+            val devAddr = try { normalizeMac(dev.address) } catch (_: Exception) { "" }
+            val ad = BleAdParser.parse(scanRecord)
+            val mfrMac = ad.mfrMacHex
+            val hasSvcUuid = ad.serviceUuids128.contains(SVC_UUID)
+            val curTarget = synchronized(contLock) { contTargetMac }
+            val matches = if (curTarget == null) {
+                hasSvcUuid
+            } else {
+                (mfrMac == curTarget) || (devAddr == curTarget) || (hasSvcUuid && mfrMac == null)
+            }
+            if (!matches) return@LeScanCallback
+            lastRssi = rssi
+            if (ad.statusFlags != null) lastStatusFlags = ad.statusFlags
+            cacheDevice(curTarget, mfrMac, dev)
+            val threshold = synchronized(contLock) { contRssiThreshold }
+            if (rssi >= threshold) {
+                val cb = synchronized(contLock) { contOnHit }
+                cb?.invoke(rssi)
+            }
+        }
+        return try {
+            RfScanCoordinator.recordBleScanStarted()
+            val ok = adapter.startLeScan(leCb)
+            if (ok) {
+                synchronized(contLock) {
+                    contLegacyCallback = leCb
+                    contTargetMac = targetClean
+                    contLastStartMs = System.currentTimeMillis()
+                    contRssiThreshold = rssiThreshold
+                    contOnHit = onHit
+                }
+                AppEventLog.record("BLE", "启动常驻 legacy 监听")
+            }
+            ok
+        } catch (e: Exception) {
+            AppEventLog.record("BLE", "legacy 常驻监听失败: ${e.message}")
+            false
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun stopContinuousPresenceListener() {
+        val modern: ScanCallback?
+        val legacy: BluetoothAdapter.LeScanCallback?
+        synchronized(contLock) {
+            modern = contScanCallback
+            legacy = contLegacyCallback
+            contScanCallback = null
+            contLegacyCallback = null
+            contTargetMac = null
+        }
+        if (modern == null && legacy == null) return
+        val adapter = getAdapter()
+        if (modern != null) {
+            try {
+                adapter?.bluetoothLeScanner?.stopScan(modern)
+            } catch (_: Exception) {
+            }
+        }
+        if (legacy != null) {
+            try {
+                @Suppress("DEPRECATION")
+                adapter?.stopLeScan(legacy)
+            } catch (_: Exception) {
+            }
+        }
+        AppEventLog.record("BLE", "停止常驻监听")
     }
 
     fun closeWarmSession() {
@@ -646,6 +840,17 @@ class BleGattTransport(private val context: Context) {
         val sinceClose = System.currentTimeMillis() - lastGattCloseAtMs
         if (lastGattCloseAtMs > 0L && sinceClose in 0L until timing.interOpGapMs) {
             delay(timing.interOpGapMs - sinceClose)
+        }
+
+        // Pause continuous listener only on single-chip API < 26 during GATT TX to avoid 2.4GHz collision
+        val pausedLegacyCont = if (timing.skipMtuNegotiation && isContinuousPresenceListenerActive()) {
+            stopContinuousPresenceListener()
+            true
+        } else {
+            false
+        }
+        if (pausedLegacyCont && timing.postScanDelayMs > 0L) {
+            delay(timing.postScanDelayMs)
         }
 
         val cached = getCachedDevice(targetDeviceId)
@@ -1202,6 +1407,7 @@ class BleGattTransport(private val context: Context) {
         private const val INTER_OP_GAP_MS = 120L
         const val FRESH_BROADCAST_TTL_MS = 12_000L
         const val WARM_REUSE_TTL_MS = 12_000L
+        const val MIN_CONT_RESTART_GAP_MS = 10_000L
 
         fun formatFlagsShort(flags: Int): String {
             val parts = ArrayList<String>(4)

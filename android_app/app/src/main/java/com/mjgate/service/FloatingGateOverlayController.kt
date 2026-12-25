@@ -31,6 +31,7 @@ import com.mjgate.data.AppPreferences
 import com.mjgate.model.ButtonCircleStyle
 import com.mjgate.model.GateDeviceProfile
 import com.mjgate.model.GateIconCatalog
+import com.mjgate.model.TransportLink
 import com.mjgate.util.GateButtonFeedback
 import com.mjgate.util.UiHelpers
 import kotlin.math.hypot
@@ -46,7 +47,8 @@ import kotlin.math.hypot
 class FloatingGateOverlayController(
     private val context: Context,
     private val prefs: AppPreferences,
-    private val onTriggerChannel: (ch: Int) -> Unit
+    private val onTriggerChannel: (ch: Int) -> Unit,
+    private val onStatusClick: (() -> Unit)? = null
 ) {
     private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -181,6 +183,10 @@ class FloatingGateOverlayController(
             UiHelpers.hapticTap(it)
             setExpanded(false)
         }
+        view.findViewById<View>(R.id.tvSysFloatStatus).setOnClickListener {
+            UiHelpers.hapticTap(it)
+            onStatusClick?.invoke()
+        }
 
         val clickCh1 = View.OnClickListener {
             UiHelpers.hapticTap(it)
@@ -284,19 +290,26 @@ class FloatingGateOverlayController(
             )
         }
 
-    fun showTriggerResult(ch: Int, ok: Boolean, msg: String) {
+    fun showTriggerResult(ch: Int, ok: Boolean, msg: String, link: TransportLink? = null) {
         val v = rootView ?: return
         val style = if (ch == 1) activeProfile?.ch1Style ?: ButtonCircleStyle.WHITE
         else activeProfile?.ch2Style ?: ButtonCircleStyle.WHITE
         channelTargets(v, ch).forEach { (bg, iv) ->
-            if (ok) GateButtonFeedback.showSuccess(bg, iv, style)
+            if (ok) GateButtonFeedback.showSuccess(bg, iv, style, link = link)
             else GateButtonFeedback.showError(bg, iv, style)
         }
-        val colorRes = if (ok) R.color.mj_dot_online else R.color.mj_danger_coral
-        showStatus(msg, colorRes)
+        val colorRes = if (ok) linkSuccessColorRes(link) else R.color.mj_danger_coral
+        showStatus(msg, colorRes, durationMs = if (ok) 2200L else 4200L)
         if (expanded) {
             scheduleAutoCollapseIfEnabled(if (ok) POST_TRIGGER_COLLAPSE_MS else IDLE_COLLAPSE_MS)
         }
+    }
+
+    private fun linkSuccessColorRes(link: TransportLink?): Int = when (link) {
+        TransportLink.BLE -> R.color.mj_ha_blue
+        TransportLink.AP -> R.color.mj_ap_cyan
+        TransportLink.REMOTE -> R.color.mj_remote_lavender
+        else -> R.color.mj_dot_online
     }
 
     fun showProgressStatus(msg: String) {
@@ -526,13 +539,13 @@ class FloatingGateOverlayController(
         }
     }
 
-    private fun showStatus(msg: String, colorRes: Int) {
+    private fun showStatus(msg: String, colorRes: Int, durationMs: Long = 2200L) {
         val tv = rootView?.findViewById<TextView>(R.id.tvSysFloatStatus) ?: return
         mainHandler.removeCallbacks(hideStatusRunnable)
         tv.text = msg
         tv.setTextColor(ContextCompat.getColor(context, colorRes))
         tv.visibility = View.VISIBLE
-        mainHandler.postDelayed(hideStatusRunnable, 2200L)
+        mainHandler.postDelayed(hideStatusRunnable, durationMs)
     }
 
     private fun applyProfile(dev: GateDeviceProfile?) {

@@ -80,12 +80,17 @@ object TopwayCarPowerHelper {
         false
     }
 
-    /** Asks TWService to immediately echo current sleep/ACC and mute/reverse states. */
-    fun requestInitialSync(context: Context) {
+    /** Asks TWService to immediately echo current sleep/ACC state (DO_SLEEP/DO_WAKEUP + ACC_ON/ACC_OFF). */
+    fun requestPowerSync(context: Context) {
         try {
             context.sendBroadcast(Intent(ACTION_GET_POWER))
         } catch (_: Exception) {
         }
+    }
+
+    /** Asks TWService to immediately echo current sleep/ACC and mute/reverse states. */
+    fun requestInitialSync(context: Context) {
+        requestPowerSync(context)
         try {
             context.sendBroadcast(Intent(ACTION_GET_MUTE))
         } catch (_: Exception) {

@@ -210,6 +210,27 @@ class AppPreferences(context: Context) {
                 .apply()
         }
 
+    /**
+     * Local-only optional home Wi-Fi password for disconnected-only reconnect nudges
+     * (Android 12+ WifiNetworkSuggestion). NEVER exported into ShareToken, backups, or logs.
+     */
+    fun getLocalHomeWifiPassword(entry: com.mjgate.model.HomeWifiEntry): String =
+        prefs.getString(localWifiPasswordKey(entry), "").orEmpty()
+
+    fun setLocalHomeWifiPassword(entry: com.mjgate.model.HomeWifiEntry, password: String) {
+        val k = localWifiPasswordKey(entry)
+        val clean = password.trim()
+        if (clean.isEmpty()) {
+            prefs.edit().remove(k).apply()
+        } else {
+            prefs.edit().putString(k, clean).apply()
+        }
+    }
+
+    fun removeLocalHomeWifiPassword(entry: com.mjgate.model.HomeWifiEntry) {
+        prefs.edit().remove(localWifiPasswordKey(entry)).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "mjgate_prefs"
 
@@ -249,6 +270,15 @@ class AppPreferences(context: Context) {
         const val MAX_COLLAPSE_GAP_DP = 28
 
         const val DEFAULT_UPDATE_URL = "https://github.com/Chuacx1314/MJGate"
+
+        private const val PREFIX_LOCAL_WIFI_PASS = "local_home_wifi_pass_"
+
+        fun localWifiPasswordKey(entry: com.mjgate.model.HomeWifiEntry): String =
+            PREFIX_LOCAL_WIFI_PASS + if (entry.bssid.isNotEmpty()) {
+                "b_${entry.bssid.uppercase()}"
+            } else {
+                "s_${entry.ssid.trim().lowercase()}"
+            }
 
         private fun normalizeExpandStyle(raw: String): String = when (raw.trim().uppercase()) {
             EXPAND_CAPSULE -> EXPAND_CAPSULE

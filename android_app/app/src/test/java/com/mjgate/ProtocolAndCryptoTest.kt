@@ -1930,4 +1930,144 @@ class ProtocolAndCryptoTest {
         assertEquals(false, tw.parseReverseExtra(tw.ACTION_DO_UNMUTE, hasReverseExtra = false, reverseValue = 0))
         assertEquals(null, tw.parseReverseExtra(tw.ACTION_DO_MUTE, hasReverseExtra = false, reverseValue = 0))
     }
+
+    @Test
+    fun v2310_topwayPowerStateMachine_noStickySleepLock() {
+        val tw = com.mjgate.service.TopwayCarPowerHelper
+        val sm = com.mjgate.service.CarPowerStateMachine(isFytMode = false, isTopwayMode = true)
+        assertFalse(sm.onAccChanged(true, 1000L))
+        assertFalse(sm.isSleeping)
+
+        // Normal sleep: DO_SLEEP while accOn==true sleeps immediately
+        assertTrue(sm.onArmWakeChanged(false, 2000L))
+        assertTrue(sm.isSleeping)
+        assertEquals(true, sm.accOn)
+
+        // ACC_OFF sets accOn=false while staying asleep
+        assertFalse(sm.onAccChanged(false, 2100L))
+        assertEquals(false, sm.accOn)
+
+        // Recovery edge: even if DO_WAKEUP is missed, fresh ACC_ON rising edge clears stale armAwake=false
+        assertTrue(sm.onAccChanged(true, 5000L))
+        assertFalse(sm.isSleeping)
+        assertEquals(null, sm.armAwake)
+
+        // ZLINK_POWER_OFF stays in SLEEP_ACTIONS for BootAutoStartReceiver routing to notifyExternalSleep(action)
+        assertEquals(
+            BootActionDecision.NOTIFY_SLEEP,
+            BootAutoStartPolicy.decide(tw.ACTION_ZLINK_POWER_OFF, carModeEnabled = true, autoStartOnBoot = true, overlayMode = "PROXIMITY")
+        )
+    }
+
+    @Test
+    fun v2310_dualLayerProximityFunnel_priorityAndImmediateFarHide() {
+        val funnel = com.mjgate.service.ProximityFunnelPolicy
+        val near = com.mjgate.service.FunnelGeoState.NEAR
+        val far = com.mjgate.service.FunnelGeoState.FAR
+        val unknown = com.mjgate.service.FunnelGeoState.UNKNOWN
+
+        // TRIGGER_ALL: GPS=NEAR only wakes local radios (does NOT show overlay by itself)
+        val nearUnconfirmed = funnel.evaluate(
+            triggerSource = "ALL",
+            geoState = near,
+            prevGeoState = far,
+            localWifiConnectedHit = false,
+            localWifiScanHit = false,
+            localBleHit = false
+        )
+        assertEquals(com.mjgate.service.ProximitySample.OUT_OF_RANGE, nearUnconfirmed.sample)
+        assertTrue(nearUnconfirmed.runLocalRadios)
+        assertTrue(nearUnconfirmed.triggerEdgeWifiScan)
+        assertTrue(nearUnconfirmed.nudgeHomeWifi)
+
+        // Staying inside GPS=NEAR does not re-fire edge Wi-Fi burst
+        val nearStay = funnel.evaluate("ALL", near, near, false, false, false)
+        assertFalse(nearStay.triggerEdgeWifiScan)
+
+        // Local Wi-Fi/BLE hit ALWAYS overrides GPS=FAR
+        val wifiOverride = funnel.evaluate("ALL", far, far, true, false, false)
+        assertEquals(com.mjgate.service.ProximitySample.IN_RANGE, wifiOverride.sample)
+        assertFalse(wifiOverride.gpsConfirmedFar)
+        assertFalse(wifiOverride.immediateFarHide)
+        assertTrue(wifiOverride.runLocalRadios)
+
+        val bleOverride = funnel.evaluate("ALL", far, far, false, false, true)
+        assertEquals(com.mjgate.service.ProximitySample.IN_RANGE, bleOverride.sample)
+
+        // GPS=FAR without local hit stops radios and hides immediately (0 debounce)
+        val farStop = funnel.evaluate("ALL", far, near, false, false, false)
+        assertEquals(com.mjgate.service.ProximitySample.OUT_OF_RANGE, farStop.sample)
+        assertTrue(farStop.gpsConfirmedFar)
+        assertTrue(farStop.immediateFarHide)
+        assertFalse(farStop.runLocalRadios)
+
+        // Immediate far hide bypasses wake grace & hideAfterMisses=2
+        val tracker = com.mjgate.service.ProximityPresenceTracker(hideAfterMisses = 2, wakeGraceMs = 45_000L)
+        tracker.initFromPersistedHome(wasAtHome = true, nowMs = 1000L, startGrace = true)
+        assertTrue(tracker.isVisible())
+        assertFalse(tracker.update(com.mjgate.service.ProximitySample.OUT_OF_RANGE, nowMs = 1500L, gpsConfirmedFar = true, immediateFarHide = true))
+        assertFalse(tracker.isVisible())
+
+        // No GPS / UNKNOWN never blocks Wi-Fi + BLE
+        val noGps = funnel.evaluate("ALL", unknown, unknown, false, false, false)
+        assertEquals(com.mjgate.service.ProximitySample.UNKNOWN, noGps.sample)
+        assertTrue(noGps.runLocalRadios)
+
+        // Pure TRIGGER_GPS stays pure GPS
+        val pureGps = funnel.evaluate("GPS", near, far, false, false, false)
+        assertEquals(com.mjgate.service.ProximitySample.IN_RANGE, pureGps.sample)
+        assertFalse(pureGps.runLocalRadios)
+    }
+
+    @Test
+    fun v2310_errorFormatter_andLogRedaction() {
+        val fmt = com.mjgate.util.ErrorMessageFormatter
+        val e401 = fmt.formatCode("ERR_AUTH_FAILED", "HTTP 401")
+        assertTrue(e401.shortLine.contains("吊销") || e401.shortLine.contains("重置"))
+        assertTrue(e401.shortLine.contains("ERR_AUTH_FAILED"))
+
+        val eThrottle = fmt.formatCode("ERR_BLE_SCAN", "30 秒内扫描过于频繁被系统限流 (code=6)")
+        assertTrue(eThrottle.shortLine.contains("code=6"))
+
+        val eTimeout = fmt.format(java.net.SocketTimeoutException("read timed out"))
+        assertEquals("ERR_TIMEOUT", eTimeout.code)
+
+        val eTls = fmt.format(javax.net.ssl.SSLHandshakeException("cert expired"))
+        assertEquals("ERR_TLS", eTls.code)
+
+        val eDns = fmt.format(java.net.UnknownHostException("gate.example.com"))
+        assertEquals("ERR_DNS", eDns.code)
+
+        // AppEventLog.redact removes sensitive tokens/passwords/hex keys while keeping error codes
+        val raw = "token=MJG1:abcdef123456 password=MySuperSecret! X-Gate-Key: superkey999 key_hex=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ERR_AUTH_FAILED"
+        val clean = com.mjgate.util.AppEventLog.redact(raw)
+        assertFalse(clean.contains("abcdef123456"))
+        assertFalse(clean.contains("MySuperSecret"))
+        assertFalse(clean.contains("superkey999"))
+        assertFalse(clean.contains("0123456789abcdef0123456789abcdef"))
+        assertTrue(clean.contains("ERR_AUTH_FAILED"))
+    }
+
+    @Test
+    fun v2310_linkSuccessPalette_andContrast() {
+        val pal = com.mjgate.util.GateFeedbackPalette
+        assertEquals(0xFF6DD58C.toInt(), pal.successFor(com.mjgate.model.TransportLink.LAN).bgColor)
+        assertEquals(0xFF7FB2D4.toInt(), pal.successFor(com.mjgate.model.TransportLink.BLE).bgColor)
+        assertEquals(0xFF5EC4C4.toInt(), pal.successFor(com.mjgate.model.TransportLink.AP).bgColor)
+        assertEquals(0xFFB497F0.toInt(), pal.successFor(com.mjgate.model.TransportLink.REMOTE).bgColor)
+        assertEquals(0xFFE56B6F.toInt(), pal.ERROR.bgColor)
+        assertEquals(0xFFFFFFFF.toInt(), pal.ERROR.iconColor)
+
+        for (link in listOf(
+            com.mjgate.model.TransportLink.LAN,
+            com.mjgate.model.TransportLink.BLE,
+            com.mjgate.model.TransportLink.AP,
+            com.mjgate.model.TransportLink.REMOTE
+        )) {
+            val c = pal.successFor(link)
+            assertEquals(0xFF131314.toInt(), c.iconColor)
+            val ratio = pal.contrastRatio(c.iconColor, c.bgColor)
+            assertTrue("contrast for $link too low: $ratio", ratio >= 7.0)
+        }
+    }
 }

@@ -287,32 +287,34 @@ class CarDashboardActivity : AppCompatActivity() {
                 val rssiPart = if (res.link == TransportLink.BLE && res.rssi != null) " · ${res.rssi} dBm" else ""
                 val apPart = if (res.link == TransportLink.AP && app.router.softAp.isActive()) " · 保持中" else ""
                 binding.tvCarLink.text = "${res.link.shortCode}$rssiPart$apPart"
+                val linkColorRes = when (res.link) {
+                    TransportLink.LAN -> R.color.mj_dot_online
+                    TransportLink.BLE -> R.color.mj_ha_blue
+                    TransportLink.AP -> R.color.mj_ap_cyan
+                    TransportLink.REMOTE -> R.color.mj_remote_lavender
+                    TransportLink.OFFLINE -> R.color.mj_text_muted
+                }
                 binding.vCarDot.backgroundTintList = ColorStateList.valueOf(
-                    ContextCompat.getColor(
-                        this@CarDashboardActivity,
-                        when (res.link) {
-                            TransportLink.LAN, TransportLink.BLE -> R.color.mj_dot_online
-                            TransportLink.AP -> R.color.mj_warn_amber
-                            TransportLink.REMOTE -> R.color.mj_ha_blue
-                            TransportLink.OFFLINE -> R.color.mj_text_muted
-                        }
-                    )
+                    ContextCompat.getColor(this@CarDashboardActivity, linkColorRes)
                 )
-                GateButtonFeedback.showSuccess(circle, icon, style)
+                GateButtonFeedback.showSuccess(circle, icon, style, link = res.link)
                 UiHelpers.crossfadeText(
                     binding.tvCarFeedback,
                     "✓ $label · ${res.link.shortCode} ${res.latencyMs}ms",
-                    R.color.mj_dot_online
+                    linkColorRes
                 )
                 scheduleCarFeedbackClear(1500L)
+                com.mjgate.util.AppEventLog.record("CMD", "车机看板 CH$ch 成功 link=${res.link.shortCode} rtt=${res.latencyMs}ms")
                 app.repo.setLastEventText("最近：${dev.keyLabel} · $label · ${res.link.shortCode} · ${res.latencyMs}ms")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                val fe = com.mjgate.util.ErrorMessageFormatter.format(e)
+                com.mjgate.util.AppEventLog.record("CMD", "车机看板 CH$ch 失败 code=${fe.code} raw=${e.message.orEmpty()}")
                 UiHelpers.hapticReject(panel)
                 GateButtonFeedback.showError(circle, icon, style)
-                UiHelpers.crossfadeText(binding.tvCarFeedback, "触发失败：${e.message ?: "未连接"}", R.color.mj_danger_coral)
-                scheduleCarFeedbackClear(3000L)
+                UiHelpers.crossfadeText(binding.tvCarFeedback, fe.shortLine, R.color.mj_danger_coral)
+                scheduleCarFeedbackClear(3600L)
             } finally {
                 inFlightChannels.remove(ch)
             }

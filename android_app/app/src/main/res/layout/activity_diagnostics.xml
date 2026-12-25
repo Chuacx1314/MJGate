@@ -245,6 +245,76 @@
                     <TextView android:id="@+id/tvInfoLock" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="—" android:textColor="@color/mj_text_primary" android:textSize="13sp" />
                 </LinearLayout>
             </LinearLayout>
+
+            <!-- Section 5: Pure-Local Redacted Ring Log -->
+            <TextView style="@style/MJGate.SectionTitle" android:text="本地运行日志（自动脱敏）" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_card_md"
+                android:orientation="vertical"
+                android:padding="18dp">
+
+                <TextView
+                    android:id="@+id/tvLocalLogSummary"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="—"
+                    android:textColor="@color/mj_text_secondary"
+                    android:textSize="12sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/btnViewLog"
+                        android:layout_width="0dp"
+                        android:layout_height="42dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_pill_white"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="查看"
+                        android:textColor="@color/mj_on_white"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <Space android:layout_width="8dp" android:layout_height="1dp" />
+
+                    <TextView
+                        android:id="@+id/btnCopyLog"
+                        android:layout_width="0dp"
+                        android:layout_height="42dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_pill_tonal"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="复制"
+                        android:textColor="@color/mj_text_primary"
+                        android:textSize="13sp" />
+
+                    <Space android:layout_width="8dp" android:layout_height="1dp" />
+
+                    <TextView
+                        android:id="@+id/btnClearLog"
+                        android:layout_width="0dp"
+                        android:layout_height="42dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_pill_tonal"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="清空"
+                        android:textColor="@color/mj_danger_coral"
+                        android:textSize="13sp" />
+                </LinearLayout>
+            </LinearLayout>
         </LinearLayout>
     </ScrollView>
     </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>

@@ -815,9 +815,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun dotColorFor(link: TransportLink): Int = when (link) {
-        TransportLink.LAN, TransportLink.BLE -> R.color.mj_dot_online
-        TransportLink.AP -> R.color.mj_warn_amber
-        TransportLink.REMOTE -> R.color.mj_ha_blue
+        TransportLink.LAN -> R.color.mj_dot_online
+        TransportLink.BLE -> R.color.mj_ha_blue
+        TransportLink.AP -> R.color.mj_ap_cyan
+        TransportLink.REMOTE -> R.color.mj_remote_lavender
         TransportLink.OFFLINE -> R.color.mj_text_muted
     }
 
@@ -1069,11 +1070,12 @@ class MainActivity : AppCompatActivity() {
 
                 val summary = "最近：${dev.keyLabel} · $label · ${res.link.shortCode} · ${res.latencyMs}ms"
                 app.repo.setLastEventText(summary)
-                buttons.forEach { (btn, icon) -> GateButtonFeedback.showSuccess(btn, icon, style) }
+                com.mjgate.util.AppEventLog.record("CMD", "主页 CH$ch 成功 link=${res.link.shortCode} rtt=${res.latencyMs}ms")
+                buttons.forEach { (btn, icon) -> GateButtonFeedback.showSuccess(btn, icon, style, link = res.link) }
                 UiHelpers.crossfadeText(
                     binding.tvFooterWhisper,
                     "✓ $label · ${res.link.shortCode} ${res.latencyMs}ms",
-                    R.color.mj_dot_online
+                    dotColorFor(res.link)
                 )
                 scheduleFooterRestore(1500L)
 
@@ -1111,18 +1113,22 @@ class MainActivity : AppCompatActivity() {
                         startCooldownHint(ch, cd)
                     }
                     else -> {
+                        val fe = com.mjgate.util.ErrorMessageFormatter.format(e)
+                        com.mjgate.util.AppEventLog.record("CMD", "主页 CH$ch 失败 code=${fe.code} raw=${e.message.orEmpty()}")
                         buttons.forEach { (btn, icon) -> GateButtonFeedback.showError(btn, icon, style) }
-                        UiHelpers.crossfadeText(binding.tvFooterWhisper, "触发失败：${e.detail}", R.color.mj_danger_coral)
-                        scheduleFooterRestore(3000L)
+                        UiHelpers.crossfadeText(binding.tvFooterWhisper, fe.shortLine, R.color.mj_danger_coral)
+                        scheduleFooterRestore(3600L)
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                val fe = com.mjgate.util.ErrorMessageFormatter.format(e)
+                com.mjgate.util.AppEventLog.record("CMD", "主页 CH$ch 异常 code=${fe.code} raw=${e.message.orEmpty()}")
                 UiHelpers.hapticReject(anchor)
                 buttons.forEach { (btn, icon) -> GateButtonFeedback.showError(btn, icon, style) }
-                UiHelpers.crossfadeText(binding.tvFooterWhisper, "连接失败，请检查蓝牙或网络", R.color.mj_danger_coral)
-                scheduleFooterRestore(3000L)
+                UiHelpers.crossfadeText(binding.tvFooterWhisper, fe.shortLine, R.color.mj_danger_coral)
+                scheduleFooterRestore(3600L)
             } finally {
                 inFlightChannels.remove(ch)
             }

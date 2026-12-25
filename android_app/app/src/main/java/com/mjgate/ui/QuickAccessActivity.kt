@@ -493,13 +493,69 @@ class QuickAccessActivity : AppCompatActivity() {
                     }
                     else -> {
                         val target = rules.getOrNull(which - 3) ?: return@setItems
-                        app.repo.removeHomeWifiEntry(dev.id, target)
-                        UiHelpers.showFeedback(this, "已移除：${target.toDisplayLabel()}", FeedbackKind.INFO)
-                        refreshUi()
+                        showHomeWifiEntryActions(dev.id, target)
                     }
                 }
             }
             .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    private fun showHomeWifiEntryActions(devId: String, target: HomeWifiEntry) {
+        val hasPass = app.prefs.getLocalHomeWifiPassword(target).isNotEmpty()
+        val options = buildList {
+            if (target.ssid.isNotEmpty()) {
+                add(if (hasPass) "修改本机自动重连密码（已设置）" else "设置本机自动重连密码（可选 · 仅本机）")
+            }
+            if (hasPass) add("清除本机自动重连密码")
+            add("移除该家庭 Wi-Fi 规则")
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(target.toDisplayLabel())
+            .setItems(options.toTypedArray()) { _, idx ->
+                val chosen = options[idx]
+                when {
+                    chosen.startsWith("修改") || chosen.startsWith("设置") -> {
+                        UiHelpers.showTextInputDialog(
+                            context = this,
+                            title = "本机自动重连密码（可选）",
+                            initial = "",
+                            hint = "仅本机保存用于未连 Wi-Fi 时催连（不进分享口令/日志）",
+                            password = true
+                        ) { pass ->
+                            val clean = pass.trim()
+                            if (clean.length in 1..7) {
+                                UiHelpers.showFeedback(this, "WPA2 密码至少 8 位", FeedbackKind.WARN)
+                            } else {
+                                app.prefs.setLocalHomeWifiPassword(target, clean)
+                                app.router.softAp.clearHomeWifiSuggestions()
+                                UiHelpers.showFeedback(
+                                    this,
+                                    if (clean.isEmpty()) "已清除本机密码" else "已保存到本机（不外传）",
+                                    FeedbackKind.SUCCESS
+                                )
+                                ProximityService.refreshIfActive(this)
+                                refreshUi()
+                            }
+                        }
+                    }
+                    chosen.startsWith("清除") -> {
+                        app.prefs.removeLocalHomeWifiPassword(target)
+                        app.router.softAp.clearHomeWifiSuggestions()
+                        UiHelpers.showFeedback(this, "已清除本机密码", FeedbackKind.INFO)
+                        refreshUi()
+                    }
+                    else -> {
+                        app.prefs.removeLocalHomeWifiPassword(target)
+                        app.router.softAp.clearHomeWifiSuggestions()
+                        app.repo.removeHomeWifiEntry(devId, target)
+                        UiHelpers.showFeedback(this, "已移除：${target.toDisplayLabel()}", FeedbackKind.INFO)
+                        ProximityService.refreshIfActive(this)
+                        refreshUi()
+                    }
+                }
+            }
+            .setNegativeButton("取消", null)
             .show()
     }
 

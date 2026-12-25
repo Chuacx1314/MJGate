@@ -212,6 +212,7 @@ class MJGateApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.mjgate.util.AppEventLog.init(this)
         repo = DeviceRepository.get(this)
         prefs = AppPreferences.get(this)
         router = TransportRouter(this)

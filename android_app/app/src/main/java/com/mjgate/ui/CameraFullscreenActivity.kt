@@ -1013,15 +1013,24 @@ class CameraFullscreenActivity : AppCompatActivity() {
                     allowRemote = true
                 )
                 UiHelpers.hapticConfirm(anchor)
-                GateButtonFeedback.showSuccess(circle, icon, style)
+                GateButtonFeedback.showSuccess(circle, icon, style, link = res.link)
+                com.mjgate.util.AppEventLog.record("CMD", "全屏监控 CH$ch 成功 link=${res.link.shortCode} rtt=${res.latencyMs}ms")
                 app.repo.setLastEventText("最近：${dev.keyLabel} · $label · ${res.link.shortCode} · ${res.latencyMs}ms")
-                showTriggerToast("✓ ${label}已触发 · ${res.link.shortCode} ${res.latencyMs}ms", R.color.mj_dot_online)
+                val linkColorRes = when (res.link) {
+                    com.mjgate.model.TransportLink.BLE -> R.color.mj_ha_blue
+                    com.mjgate.model.TransportLink.AP -> R.color.mj_ap_cyan
+                    com.mjgate.model.TransportLink.REMOTE -> R.color.mj_remote_lavender
+                    else -> R.color.mj_dot_online
+                }
+                showTriggerToast("✓ ${label}已触发 · ${res.link.shortCode} ${res.latencyMs}ms", linkColorRes)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                val fe = com.mjgate.util.ErrorMessageFormatter.format(e)
+                com.mjgate.util.AppEventLog.record("CMD", "全屏监控 CH$ch 失败 code=${fe.code} raw=${e.message.orEmpty()}")
                 UiHelpers.hapticReject(anchor)
                 GateButtonFeedback.showError(circle, icon, style)
-                showTriggerToast("触发失败：${e.message ?: "请检查连接"}", R.color.mj_danger_coral)
+                showTriggerToast(fe.shortLine, R.color.mj_danger_coral)
             } finally {
                 inFlightChannels.remove(ch)
             }

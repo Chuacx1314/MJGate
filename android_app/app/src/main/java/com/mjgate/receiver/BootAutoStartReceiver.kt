@@ -9,6 +9,7 @@ import com.mjgate.service.FytKeepAliveController
 import com.mjgate.service.ProximityService
 import com.mjgate.service.SyuCarPowerBridge
 import com.mjgate.service.TopwayCarPowerHelper
+import com.mjgate.util.AppEventLog
 
 enum class BootActionDecision {
     IGNORE,
@@ -85,15 +86,21 @@ class BootAutoStartReceiver : BroadcastReceiver() {
                 )
             ) {
                 BootActionDecision.RESTORE_UPGRADE -> {
+                    AppEventLog.init(context)
+                    AppEventLog.record("BOOT", "RESTORE_UPGRADE action=$action")
                     if (prefs.carModeEnabled) CarKeepAliveJobService.schedule(context)
                     ProximityService.start(context, fromBoot = true)
                 }
                 BootActionDecision.RESTORE_BOOT_OR_WAKE -> {
+                    AppEventLog.init(context)
+                    AppEventLog.record("BOOT", "RESTORE_WAKE action=$action")
                     if (prefs.carModeEnabled) CarKeepAliveJobService.schedule(context)
                     ProximityService.start(context, fromBoot = true)
                 }
                 BootActionDecision.NOTIFY_SLEEP -> {
-                    ProximityService.notifyExternalSleep()
+                    AppEventLog.init(context)
+                    AppEventLog.record("PWR", "BootReceiver sleep action=$action")
+                    ProximityService.notifyExternalSleep(action)
                 }
                 BootActionDecision.IGNORE -> Unit
             }

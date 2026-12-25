@@ -19,5 +19,7 @@
     <color name="mj_warn_amber">#E2A03F</color>
     <color name="mj_danger_coral">#E56B6F</color>
     <color name="mj_ha_blue">#7FB2D4</color>
+    <color name="mj_ap_cyan">#5EC4C4</color>
+    <color name="mj_remote_lavender">#B497F0</color>
     <color name="mj_switch_off">#3C3F43</color>
 </resources>

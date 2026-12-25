@@ -55,9 +55,18 @@ class CarPowerStateMachine(
 
     /** Returns true if sleeping state changed. */
     fun onAccChanged(on: Boolean, nowMs: Long): Boolean {
+        val prevAcc = accOn
         accOn = on
+        // On Topway TS10S, a fresh rising ACC_ON edge clears any stale armAwake=false latch
+        // so missing DO_WAKEUP can never keep the head unit stuck in sleep forever.
+        if (isTopwayMode && on && prevAcc != true && armAwake == false) {
+            armAwake = null
+        }
         return recompute(nowMs, isInitial = false)
     }
+
+    fun statusSummary(): String =
+        "acc=${accOn ?: "?"},arm=${armAwake ?: "?"},scr=$screenOn,sleep=$isSleeping,wait=$waitingReadiness"
 
     /** Returns true if sleeping state changed. */
     fun onArmWakeChanged(awake: Boolean, nowMs: Long): Boolean {
