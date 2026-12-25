@@ -103,6 +103,43 @@ object WifiSsidStatusHelper {
 }
 
 /**
+ * Pure-Kotlin backoff policy for disconnected-only home Wi-Fi nudges.
+ * Allows up to 2 attempts at 30s spacing when the home Wi-Fi is actually visible in scans,
+ * then backs off exponentially (2m -> 5m -> 15m) until Wi-Fi connects or wake/screen-on resets it.
+ */
+class HomeWifiNudgePolicy(
+    private val baseIntervalMs: Long = 30_000L,
+    private val maxFastAttempts: Int = 2,
+    private val backoffScheduleMs: LongArray = longArrayOf(120_000L, 300_000L, 900_000L)
+) {
+    private var consecutiveAttempts = 0
+    private var lastAttemptElapsedMs = Long.MIN_VALUE / 4
+
+    fun requiredCooldownMs(): Long {
+        if (consecutiveAttempts < maxFastAttempts) return baseIntervalMs
+        val idx = (consecutiveAttempts - maxFastAttempts).coerceIn(0, backoffScheduleMs.lastIndex)
+        return backoffScheduleMs[idx]
+    }
+
+    fun canAttempt(nowElapsedMs: Long): Boolean {
+        if (lastAttemptElapsedMs <= 0L && consecutiveAttempts == 0) return true
+        return (nowElapsedMs - lastAttemptElapsedMs) >= requiredCooldownMs()
+    }
+
+    fun recordAttempt(nowElapsedMs: Long) {
+        lastAttemptElapsedMs = nowElapsedMs
+        consecutiveAttempts++
+    }
+
+    fun reset() {
+        consecutiveAttempts = 0
+        lastAttemptElapsedMs = Long.MIN_VALUE / 4
+    }
+
+    fun attemptCount(): Int = consecutiveAttempts
+}
+
+/**
  * Dual-track persistent encrypted SoftAP connector:
  * - Android 6.0.1–9 (API 23–28): silent WifiManager WPA2 connect + bind Wi-Fi Network
  * - Android 10+ (API 29+): WifiNetworkSpecifier + ConnectivityManager.requestNetwork bound SocketFactory
@@ -120,7 +157,7 @@ class SoftApHelper(context: Context) {
 
     @Volatile
     private var activeSession: ActiveSoftAp? = null
-    private var lastNudgeMs: Long = Long.MIN_VALUE / 4
+    private val homeWifiNudgePolicy = HomeWifiNudgePolicy()
     private var registeredSuggestionHash: Int = 0
     private var registeredSuggestions: List<WifiNetworkSuggestion> = emptyList()
 
@@ -514,27 +551,50 @@ class SoftApHelper(context: Context) {
         )
     }
 
+    fun resetHomeWifiNudgeBackoff() {
+        homeWifiNudgePolicy.reset()
+    }
+
     /**
      * Disconnected-only nudge toward saved home Wi-Fi (NEVER fights an active phone hotspot or Wi-Fi).
-     * - API < 29 (Android 6.0.1): matches configuredNetworks by BSSID/SSID and calls enableNetwork + reconnect.
+     * Requires fresh scan visibility ([hasFreshNearbyHomeWifi]) AND obeys [HomeWifiNudgePolicy] backoff.
+     * - API < 29 (Android 6.0.1): matches configuredNetworks strictly against actually-scanned rules
+     *   and calls enableNetwork + reconnect.
      * - API 29+ (Android 12 TS10S): registers high-priority WifiNetworkSuggestion ONLY for rules with a
      *   local-only password (never synced or logged).
      */
     @SuppressLint("MissingPermission")
     fun nudgeHomeWifiIfDisconnected(
         rules: List<HomeWifiEntry>,
+        apSsid: String = "",
         passwordLookup: (HomeWifiEntry) -> String
     ): String? {
         if (rules.isEmpty() || !isWifiEnabled()) return null
-        if (currentWifiIdentity() != null) return null
+        if (currentWifiIdentity() != null) {
+            homeWifiNudgePolicy.reset()
+            return null
+        }
+        val policy = WifiProximityMatcher.scanPolicyForSdk(Build.VERSION.SDK_INT)
         val now = SystemClock.elapsedRealtime()
-        if ((now - lastNudgeMs) < HOME_WIFI_NUDGE_INTERVAL_MS) return null
+        val obs = getNearbyWifiObservations()
+        val visibleRules = rules.filter { rule ->
+            WifiProximityMatcher.matchesFreshScan(
+                rules = listOf(rule),
+                apSsid = "",
+                observations = obs,
+                nowElapsedMs = now,
+                maxAgeMs = policy.maxResultAgeMs,
+                minRssiDbm = policy.minRssiDbm
+            )
+        }
+        if (visibleRules.isEmpty()) return null
+        if (!homeWifiNudgePolicy.canAttempt(now)) return null
         val wm = wifiManager ?: return null
 
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             nudgeApi29Suggestions(wm, rules, passwordLookup, now)
         } else {
-            nudgeLegacyConfigured(wm, rules, now)
+            nudgeLegacyConfigured(wm, visibleRules, now)
         }
     }
 
@@ -542,24 +602,25 @@ class SoftApHelper(context: Context) {
     @SuppressLint("MissingPermission")
     private fun nudgeLegacyConfigured(
         wm: WifiManager,
-        rules: List<HomeWifiEntry>,
+        visibleRules: List<HomeWifiEntry>,
         nowElapsed: Long
     ): String? {
         val configured = try { wm.configuredNetworks.orEmpty() } catch (_: Exception) { return null }
         val match = configured.firstOrNull { cfg ->
             val ssid = HomeWifiEntry.normalizeSsid(cfg.SSID)
             val bssid = HomeWifiEntry.normalizeBssid(cfg.BSSID)
-            rules.any { r ->
+            visibleRules.any { r ->
                 (r.bssid.isNotEmpty() && bssid == r.bssid) ||
                     (r.ssid.isNotEmpty() && ssid == r.ssid)
             }
         } ?: return null
-        lastNudgeMs = nowElapsed
+        homeWifiNudgePolicy.recordAttempt(nowElapsed)
         return try {
             wm.enableNetwork(match.networkId, false)
             wm.reconnect()
             val label = HomeWifiEntry.normalizeSsid(match.SSID).ifBlank { "id=${match.networkId}" }
-            AppEventLog.record("WIFI", "催连已存家庭网络: $label")
+            val nextSec = homeWifiNudgePolicy.requiredCooldownMs() / 1000L
+            AppEventLog.record("WIFI", "催连已存家庭网络: $label (#${homeWifiNudgePolicy.attemptCount()}, 下次间隔 ${nextSec}s)")
             label
         } catch (_: Exception) {
             null
@@ -582,7 +643,7 @@ class SoftApHelper(context: Context) {
         if (digest == registeredSuggestionHash && registeredSuggestions.isNotEmpty()) {
             return null
         }
-        lastNudgeMs = nowElapsed
+        homeWifiNudgePolicy.recordAttempt(nowElapsed)
         clearHomeWifiSuggestions()
         val built = candidates.mapNotNull { (e, pass) ->
             try {
@@ -916,6 +977,5 @@ class SoftApHelper(context: Context) {
 
     companion object {
         const val DEFAULT_AP_IP = "192.168.4.1"
-        private const val HOME_WIFI_NUDGE_INTERVAL_MS = 30_000L
     }
 }

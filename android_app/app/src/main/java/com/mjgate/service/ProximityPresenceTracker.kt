@@ -180,7 +180,8 @@ object ProximityFunnelPolicy {
                 gpsConfirmedFar = false,
                 immediateFarHide = false,
                 runLocalRadios = true,
-                nudgeHomeWifi = !localConfirmed,
+                // Only nudge when home Wi-Fi is actually visible in fresh scans and not yet connected
+                nudgeHomeWifi = !localWifiConnectedHit && localWifiScanHit,
                 triggerEdgeWifiScan = false
             )
             else -> {
@@ -191,7 +192,9 @@ object ProximityFunnelPolicy {
                         gpsConfirmedFar = false,
                         immediateFarHide = false,
                         runLocalRadios = true,
-                        nudgeHomeWifi = false,
+                        // If home Wi-Fi is seen in fresh scan but NOT connected yet, allow backoff-gated nudge
+                        // so LAN comes up quickly instead of staying stuck on slow BLE.
+                        nudgeHomeWifi = !localWifiConnectedHit && localWifiScanHit,
                         triggerEdgeWifiScan = false
                     )
                     geoState == FunnelGeoState.FAR -> FunnelDecision(
@@ -207,16 +210,17 @@ object ProximityFunnelPolicy {
                         gpsConfirmedFar = false,
                         immediateFarHide = false,
                         runLocalRadios = true,
-                        nudgeHomeWifi = true,
+                        nudgeHomeWifi = !localWifiConnectedHit && localWifiScanHit,
                         triggerEdgeWifiScan = (prevGeoState != FunnelGeoState.NEAR)
                     )
                     else -> FunnelDecision(
-                        // No GPS hardware / garage / expired fix: keep Wi-Fi + BLE running normally
+                        // No GPS hardware / garage / expired fix: keep Wi-Fi + BLE running normally,
+                        // but NEVER blindly nudge saved home Wi-Fi when not detected nearby.
                         sample = ProximitySample.UNKNOWN,
                         gpsConfirmedFar = false,
                         immediateFarHide = false,
                         runLocalRadios = true,
-                        nudgeHomeWifi = true,
+                        nudgeHomeWifi = !localWifiConnectedHit && localWifiScanHit,
                         triggerEdgeWifiScan = false
                     )
                 }

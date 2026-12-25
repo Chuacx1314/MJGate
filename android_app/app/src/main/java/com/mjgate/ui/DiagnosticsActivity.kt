@@ -1,21 +1,36 @@
 package com.mjgate.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.view.Gravity
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.mjgate.MJGateApp
 import com.mjgate.R
 import com.mjgate.databinding.ActivityDiagnosticsBinding
 import com.mjgate.model.GateApiException
 import com.mjgate.transport.BleGattTransport
 import com.mjgate.transport.GeoZone
+import com.mjgate.transport.LogShareBleTransport
+import com.mjgate.transport.LogShareLanServer
 import com.mjgate.transport.TlsCompat
 import com.mjgate.transport.WifiSsidStatusHelper
+import com.mjgate.util.AppEventLog
 import com.mjgate.util.FeedbackKind
+import com.mjgate.util.QrUtils
 import com.mjgate.util.UiHelpers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -23,12 +38,41 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class DiagnosticsActivity : AppCompatActivity() {
     private lateinit var binding: ActivityDiagnosticsBinding
     private val app by lazy { application as MJGateApp }
 
     private var gpsWarmJob: Job? = null
+    private var logLanServer: LogShareLanServer? = null
+    private var bleLogReceiver: LogShareBleTransport.ReceiverSession? = null
+    private var pendingSaveLogText: String? = null
+    private val bleLogTransport by lazy { LogShareBleTransport(this) }
+
+    private val saveLogTxtLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        val content = pendingSaveLogText
+        pendingSaveLogText = null
+        if (uri == null || content == null) return@registerForActivityResult
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(content.toByteArray(Charsets.UTF_8))
+                } ?: throw IllegalStateException("无法写入目标文件")
+                withContext(Dispatchers.Main) {
+                    UiHelpers.showFeedback(this@DiagnosticsActivity, "已保存 .txt 日志", FeedbackKind.SUCCESS)
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    UiHelpers.showFeedback(this@DiagnosticsActivity, "保存失败：${e.message}", FeedbackKind.ERROR)
+                }
+            }
+        }
+    }
 
     private val softApListener: (Boolean, String?) -> Unit = { _, _ ->
         runOnUiThread { renderPhoneNetwork() }
@@ -68,6 +112,18 @@ class DiagnosticsActivity : AppCompatActivity() {
             com.mjgate.util.AppEventLog.clear()
             renderLocalLogSummary()
             UiHelpers.showFeedback(this, "已清空本地运行日志", FeedbackKind.INFO)
+        }
+        binding.btnQrExportLog.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            showQrLogExportDialog()
+        }
+        binding.btnBleTransferLog.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            showBleLogTransferMenu()
+        }
+        binding.btnShareLogTxt.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            showShareOrSaveLogDialog(AppEventLog.snapshotText())
         }
         binding.rowSoftApState.setOnClickListener {
             if (app.router.softAp.isActive()) {
@@ -154,6 +210,299 @@ class DiagnosticsActivity : AppCompatActivity() {
         gpsWarmJob?.cancel()
         gpsWarmJob = null
         app.router.softAp.removeSessionListener(softApListener)
+    }
+
+    override fun onDestroy() {
+        logLanServer?.close()
+        logLanServer = null
+        bleLogReceiver?.stop()
+        bleLogReceiver = null
+        super.onDestroy()
+    }
+
+    private fun shareLogText(text: String, title: String = "导出 MJGate 日志") {
+        try {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "MJGate 运行日志")
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            startActivity(Intent.createChooser(send, title))
+        } catch (e: Exception) {
+            UiHelpers.showFeedback(this, "无法调起系统分享：${e.message}", FeedbackKind.ERROR)
+        }
+    }
+
+    private fun saveLogTextAsFile(text: String) {
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+        pendingSaveLogText = text
+        try {
+            saveLogTxtLauncher.launch("mjgate-log-$stamp.txt")
+        } catch (e: Exception) {
+            pendingSaveLogText = null
+            UiHelpers.showFeedback(this, "无法打开文件选择器：${e.message}", FeedbackKind.ERROR)
+        }
+    }
+
+    private fun showShareOrSaveLogDialog(text: String) {
+        val options = arrayOf("系统分享文本 (.txt)", "保存到本地文件 (.txt)")
+        MaterialAlertDialogBuilder(this)
+            .setTitle("导出脱敏日志")
+            .setItems(options) { _, which ->
+                if (which == 0) shareLogText(text) else saveLogTextAsFile(text)
+            }
+            .show()
+    }
+
+    private fun showQrLogExportDialog() {
+        logLanServer?.close()
+        val logText = AppEventLog.snapshotText()
+        val server = try {
+            LogShareLanServer.startNew(logText)
+        } catch (e: Exception) {
+            UiHelpers.showFeedback(this, "启动局域网日志服务失败：${e.message}", FeedbackKind.ERROR)
+            return
+        }
+        logLanServer = server
+        val ips = server.candidateIps
+        if (ips.isEmpty()) {
+            server.close()
+            logLanServer = null
+            UiHelpers.showFeedback(this, "当前未连 Wi-Fi 或热点，可改用「蓝牙传日志」或「分享 .txt」", FeedbackKind.WARN)
+            return
+        }
+        var ipIdx = 0
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(UiHelpers.dp(context, 20), UiHelpers.dp(context, 12), UiHelpers.dp(context, 20), UiHelpers.dp(context, 4))
+        }
+        val ivQr = ImageView(this).apply {
+            val sz = UiHelpers.dp(context, 220)
+            layoutParams = LinearLayout.LayoutParams(sz, sz)
+        }
+        val tvUrl = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+            setTextIsSelectable(true)
+            setTextColor(ContextCompat.getColor(context, R.color.mj_text_primary))
+            setPadding(0, UiHelpers.dp(context, 12), 0, 0)
+        }
+        val tvHint = TextView(this).apply {
+            this.text = "手机/电脑连同一 Wi-Fi（或手机开热点连车机）后扫码浏览与下载 .txt；关闭弹窗即停止服务。"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(ContextCompat.getColor(context, R.color.mj_text_secondary))
+            setPadding(0, UiHelpers.dp(context, 8), 0, 0)
+        }
+        fun renderCurrentIp() {
+            val url = server.buildUrl(ips[ipIdx])
+            tvUrl.text = if (ips.size > 1) "$url\n（当前网卡 ${ipIdx + 1}/${ips.size}）" else url
+            val bmp = QrUtils.encodeQrBitmap(url, 840)
+            QrUtils.bindCrispQr(ivQr, bmp)
+        }
+        renderCurrentIp()
+        root.addView(ivQr)
+        root.addView(tvUrl)
+        root.addView(tvHint)
+
+        val builder = MaterialAlertDialogBuilder(this)
+            .setTitle("扫码导出运行日志")
+            .setView(root)
+            .setNegativeButton("关闭", null)
+            .setOnDismissListener {
+                server.close()
+                if (logLanServer === server) logLanServer = null
+            }
+        if (ips.size > 1) {
+            builder.setNeutralButton("切换网卡") { _, _ ->
+                // Re-open keeps server alive until explicit close; simpler: update via click listener after show
+            }
+        }
+        val dlg = builder.show()
+        if (ips.size > 1) {
+            dlg.getButton(android.content.DialogInterface.BUTTON_NEUTRAL)?.setOnClickListener {
+                ipIdx = (ipIdx + 1) % ips.size
+                renderCurrentIp()
+            }
+        }
+    }
+
+    private fun showBleLogTransferMenu() {
+        val options = arrayOf(
+            "发送本机日志（车机 → 手机）",
+            "接收车机日志（手机展示 6 位码）"
+        )
+        MaterialAlertDialogBuilder(this)
+            .setTitle("蓝牙传日志（GZIP + 6 位配对码）")
+            .setItems(options) { _, which ->
+                if (which == 0) startBleLogSendFlow() else startBleLogReceiveFlow()
+            }
+            .show()
+    }
+
+    private fun startBleLogReceiveFlow() {
+        bleLogReceiver?.stop()
+        val tvPin = TextView(this).apply {
+            textSize = 32f
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+            setTextColor(ContextCompat.getColor(context, R.color.mj_text_primary))
+            setPadding(0, UiHelpers.dp(context, 10), 0, UiHelpers.dp(context, 6))
+        }
+        val tvStatus = TextView(this).apply {
+            this.text = "正在启动蓝牙接收..."
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(ContextCompat.getColor(context, R.color.mj_text_secondary))
+        }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(UiHelpers.dp(context, 20), UiHelpers.dp(context, 12), UiHelpers.dp(context, 20), UiHelpers.dp(context, 8))
+            addView(tvPin)
+            addView(tvStatus)
+        }
+        val dlg = MaterialAlertDialogBuilder(this)
+            .setTitle("等待车机发送日志")
+            .setMessage("请在车机打开「硬件连接诊断 → 蓝牙传日志 → 发送本机日志」，选择本手机并输入下方 6 位一次性配对码。")
+            .setView(root)
+            .setNegativeButton("停止", null)
+            .setOnDismissListener {
+                bleLogReceiver?.stop()
+                bleLogReceiver = null
+            }
+            .show()
+
+        val (session, err) = bleLogTransport.startReceiverSession(
+            onStatus = { msg -> runOnUiThread { tvStatus.text = msg } },
+            onLogReceived = { text ->
+                runOnUiThread {
+                    if (dlg.isShowing) dlg.dismiss()
+                    showReceivedLogDialog(text)
+                }
+            },
+            onError = { msg ->
+                runOnUiThread {
+                    tvStatus.text = msg
+                    tvStatus.setTextColor(ContextCompat.getColor(this@DiagnosticsActivity, R.color.mj_danger_coral))
+                }
+            }
+        )
+        if (session == null) {
+            dlg.dismiss()
+            UiHelpers.showFeedback(this, err ?: "无法开启蓝牙接收", FeedbackKind.ERROR)
+            return
+        }
+        bleLogReceiver = session
+        tvPin.text = session.sessionPin
+    }
+
+    private fun showReceivedLogDialog(text: String) {
+        val tv = TextView(this).apply {
+            this.text = text
+            typeface = Typeface.MONOSPACE
+            textSize = 11f
+            setTextColor(ContextCompat.getColor(this@DiagnosticsActivity, R.color.mj_text_primary))
+            setTextIsSelectable(true)
+            setPadding(
+                UiHelpers.dp(this@DiagnosticsActivity, 18),
+                UiHelpers.dp(this@DiagnosticsActivity, 12),
+                UiHelpers.dp(this@DiagnosticsActivity, 18),
+                UiHelpers.dp(this@DiagnosticsActivity, 12)
+            )
+        }
+        val scroll = ScrollView(this).apply { addView(tv) }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("已收到车机日志（${text.length} 字符）")
+            .setView(scroll)
+            .setPositiveButton("复制全部") { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("MJGate Car Log", text))
+                UiHelpers.showFeedback(this, "已复制车机日志", FeedbackKind.SUCCESS)
+            }
+            .setNeutralButton("分享/保存") { _, _ -> showShareOrSaveLogDialog(text) }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    private fun startBleLogSendFlow() {
+        bleLogTransport.canSend()?.let { err ->
+            UiHelpers.showFeedback(this, err, FeedbackKind.ERROR)
+            return
+        }
+        UiHelpers.showFeedback(this, "正在扫描附近的接收手机...", FeedbackKind.INFO)
+        lifecycleScope.launch {
+            try {
+                val receivers = bleLogTransport.scanForReceivers(5000L)
+                if (receivers.isEmpty()) {
+                    UiHelpers.showFeedback(
+                        this@DiagnosticsActivity,
+                        "未扫描到接收手机，请确认手机已打开「接收车机日志」",
+                        FeedbackKind.WARN
+                    )
+                    return@launch
+                }
+                val labels = receivers.map { "${it.label} (${it.rssi} dBm)" }.toTypedArray()
+                MaterialAlertDialogBuilder(this@DiagnosticsActivity)
+                    .setTitle("选择接收手机")
+                    .setItems(labels) { _, idx ->
+                        val target = receivers[idx]
+                        UiHelpers.showTextInputDialog(
+                            context = this@DiagnosticsActivity,
+                            title = "输入 6 位一次性配对码",
+                            initial = "",
+                            hint = "查看接收手机屏幕上的 6 位数字"
+                        ) { pin ->
+                            if (pin.trim().length != 6) {
+                                UiHelpers.showFeedback(this@DiagnosticsActivity, "请输入 6 位数字配对码", FeedbackKind.WARN)
+                                return@showTextInputDialog
+                            }
+                            pushLogOverBle(target.device, pin.trim())
+                        }
+                    }
+                    .show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                UiHelpers.showFeedback(this@DiagnosticsActivity, "扫描失败：${e.message}", FeedbackKind.ERROR)
+            }
+        }
+    }
+
+    private fun pushLogOverBle(device: android.bluetooth.BluetoothDevice, pin: String) {
+        val text = AppEventLog.snapshotText()
+        val tv = TextView(this).apply {
+            this.text = "正在准备推送..."
+            setTextColor(ContextCompat.getColor(context, R.color.mj_text_primary))
+            textSize = 13f
+            setPadding(UiHelpers.dp(context, 22), UiHelpers.dp(context, 14), UiHelpers.dp(context, 22), UiHelpers.dp(context, 8))
+        }
+        val dlg = MaterialAlertDialogBuilder(this)
+            .setTitle("蓝牙发送日志")
+            .setView(tv)
+            .setCancelable(false)
+            .show()
+        lifecycleScope.launch {
+            try {
+                val chars = bleLogTransport.pushLog(
+                    device = device,
+                    pin = pin,
+                    logText = text,
+                    bleGattForPause = app.router.ble,
+                    onProgress = { msg -> runOnUiThread { tv.text = msg } }
+                )
+                dlg.dismiss()
+                UiHelpers.showFeedback(this@DiagnosticsActivity, "已发送日志至手机（$chars 字符）", FeedbackKind.SUCCESS)
+            } catch (e: CancellationException) {
+                dlg.dismiss()
+                throw e
+            } catch (e: Exception) {
+                dlg.dismiss()
+                UiHelpers.showFeedback(this@DiagnosticsActivity, "发送失败：${e.message}", FeedbackKind.ERROR)
+            }
+        }
     }
 
     private fun renderPhoneNetwork() {

@@ -4,8 +4,10 @@ import android.content.Context
 import android.os.Build
 import com.mjgate.R
 import okhttp3.ConnectionSpec
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.TlsVersion
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.Socket
 import java.security.KeyStore
@@ -83,12 +85,35 @@ object TlsCompat {
 
     fun isBundledCertReadable(context: Context): Boolean = bundledCertCount(context) >= 6
 
+    /**
+     * IPv4-first DNS resolver to prevent Cloudflare / dual-stack tunnels from stalling
+     * on unroutable IPv6 addresses (e.g. 3500ms connect timeout on car head units),
+     * while preserving IPv6 untouched on IPv6-only / NAT64 networks.
+     */
+    object Ipv4FirstDns : Dns {
+        override fun lookup(hostname: String): List<InetAddress> =
+            sortAddresses(Dns.SYSTEM.lookup(hostname))
+
+        fun sortAddresses(addresses: List<InetAddress>): List<InetAddress> {
+            if (addresses.size <= 1) return addresses
+            val v4 = ArrayList<InetAddress>(addresses.size)
+            val v6 = ArrayList<InetAddress>(addresses.size)
+            for (addr in addresses) {
+                if (addr is Inet4Address) v4.add(addr) else v6.add(addr)
+            }
+            if (v4.isEmpty() || v6.isEmpty()) return addresses
+            v4.addAll(v6)
+            return v4
+        }
+    }
+
     fun createClient(
         context: Context,
         probeOnly: Boolean = false,
         ota: Boolean = false
     ): OkHttpClient {
         val builder = OkHttpClient.Builder()
+            .dns(Ipv4FirstDns)
             .followRedirects(false)
             .followSslRedirects(false)
             .retryOnConnectionFailure(false)

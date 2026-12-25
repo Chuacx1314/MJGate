@@ -234,6 +234,17 @@ class LinkProbeManager(
         }
     }
 
+    fun getMissingErrorSummaries(
+        profileId: String,
+        existingErrors: List<String>,
+        allowRemote: Boolean
+    ): List<String> {
+        val snapshot = synchronized(cacheLock) {
+            results[profileId]?.toMap().orEmpty()
+        }
+        return formatMissingProbeReasons(snapshot, existingErrors, allowRemote)
+    }
+
     fun markFailed(profileId: String, link: TransportLink, detail: String = "发送前不可达") {
         val now = System.currentTimeMillis()
         synchronized(cacheLock) {
@@ -546,5 +557,38 @@ class LinkProbeManager(
         // Passive scan finds adv in ~100-300ms without connecting; reflect realistic cold GATT handshake (~1.8s)
         // so diagnostics and latency displays match real-world BLE execution speed.
         private const val BLE_HANDSHAKE_ESTIMATE_MS = 1800L
+
+        /**
+         * Pure-Kotlin helper that surfaces probe FAILED / SKIPPED reasons for LAN / REM / BLE
+         * when AUTO mode exhausts all links without an explicit runtime error for that link.
+         */
+        fun formatMissingProbeReasons(
+            probeResults: Map<TransportLink, ProbedLink>,
+            existingErrors: List<String>,
+            allowRemote: Boolean
+        ): List<String> {
+            val ordered = buildList {
+                add(TransportLink.LAN)
+                if (allowRemote) add(TransportLink.REMOTE)
+                add(TransportLink.BLE)
+            }
+            val missing = ArrayList<String>(3)
+            for (link in ordered) {
+                val prefix = "${link.shortCode}:"
+                val alreadyListed = existingErrors.any {
+                    it.startsWith(prefix, ignoreCase = true) ||
+                        it.startsWith("${link.shortCode}(", ignoreCase = true)
+                }
+                if (alreadyListed) continue
+                val probed = probeResults[link] ?: continue
+                if (probed.state == LinkProbeState.FAILED || probed.state == LinkProbeState.SKIPPED) {
+                    val detail = probed.detail.ifBlank {
+                        if (probed.state == LinkProbeState.SKIPPED) "已跳过" else "探测未响应"
+                    }
+                    missing.add("${link.shortCode}: $detail")
+                }
+            }
+            return missing
+        }
     }
 }

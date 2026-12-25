@@ -241,7 +241,7 @@ class BleGattTransport(private val context: Context) {
             if (now < contBackoffUntilMs) return false
             if (contLastStartMs > 0L && (now - contLastStartMs) < MIN_CONT_RESTART_GAP_MS) return false
         }
-        stopContinuousPresenceListener()
+        stopContinuousPresenceListener("restart")
 
         val adapter = getAdapter() ?: return false
         val scanner = try { adapter.bluetoothLeScanner } catch (_: Exception) { null }
@@ -367,7 +367,7 @@ class BleGattTransport(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    fun stopContinuousPresenceListener() {
+    fun stopContinuousPresenceListener(reason: String = "manual") {
         val modern: ScanCallback?
         val legacy: BluetoothAdapter.LeScanCallback?
         synchronized(contLock) {
@@ -392,7 +392,7 @@ class BleGattTransport(private val context: Context) {
             } catch (_: Exception) {
             }
         }
-        AppEventLog.record("BLE", "停止常驻监听")
+        AppEventLog.record("BLE", "停止常驻监听 (reason=$reason)")
     }
 
     fun closeWarmSession() {
@@ -844,7 +844,7 @@ class BleGattTransport(private val context: Context) {
 
         // Pause continuous listener only on single-chip API < 26 during GATT TX to avoid 2.4GHz collision
         val pausedLegacyCont = if (timing.skipMtuNegotiation && isContinuousPresenceListenerActive()) {
-            stopContinuousPresenceListener()
+            stopContinuousPresenceListener("tx_pause")
             true
         } else {
             false

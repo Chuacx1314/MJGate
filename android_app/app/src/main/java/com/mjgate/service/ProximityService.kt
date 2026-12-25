@@ -84,6 +84,7 @@ class ProximityService : Service() {
     private var prevGeoState: FunnelGeoState = FunnelGeoState.UNKNOWN
     @Volatile
     private var lastContinuousBleHitElapsedMs: Long = Long.MIN_VALUE / 4
+    private var lastLegacyBleScanElapsedMs: Long = Long.MIN_VALUE / 4
     private var lastPresenceLogKey: String = ""
 
     private var monitorJob: Job? = null
@@ -164,6 +165,7 @@ class ProximityService : Service() {
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     val changed = powerState.onScreenChanged(true, SystemClock.elapsedRealtime())
+                    app.router.softAp.resetHomeWifiNudgeBackoff()
                     if (powerState.isTopwayMode) {
                         AppEventLog.record("PWR", "亮屏 ${intent.action} -> GET_POWER (${powerState.statusSummary()})")
                         TopwayCarPowerHelper.requestPowerSync(this@ProximityService)
@@ -181,7 +183,7 @@ class ProximityService : Service() {
                 BluetoothAdapter.ACTION_STATE_CHANGED -> {
                     val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
                     if (state == BluetoothAdapter.STATE_OFF || state == BluetoothAdapter.STATE_TURNING_OFF) {
-                        app.router.ble.stopContinuousPresenceListener()
+                        app.router.ble.stopContinuousPresenceListener("bt_off")
                     } else if (state == BluetoothAdapter.STATE_ON) {
                         mainHandler.removeCallbacks(bleWakeRunnable)
                         if (powerState.isTopwayMode) {
@@ -421,7 +423,7 @@ class ProximityService : Service() {
         monitorJob?.cancel()
         monitorJob = null
         stopActiveGpsUpdates()
-        app.router.ble.stopContinuousPresenceListener()
+        app.router.ble.stopContinuousPresenceListener("destroy")
         app.router.ble.closeWarmSession()
         unregisterNetworkCallback()
         unregisterSystemReceiver()
@@ -532,7 +534,7 @@ class ProximityService : Service() {
             monitorJob?.cancel()
             monitorJob = null
             stopActiveGpsUpdates()
-            app.router.ble.stopContinuousPresenceListener()
+            app.router.ble.stopContinuousPresenceListener("sleep")
             app.router.ble.closeWarmSession()
             if (app.prefs.carModeEnabled) {
                 // Release any bound SoftAP network before MCU cuts power on sleep timeout.
@@ -548,6 +550,7 @@ class ProximityService : Service() {
         }
 
         // Transitioned from sleep -> awake
+        app.router.softAp.resetHomeWifiNudgeBackoff()
         app.repo.getActiveDevice()?.let { app.router.invalidateProbes(it.id) }
         val dev = app.repo.getActiveDevice()
         if (mode == AppPreferences.OVERLAY_ALWAYS) {
@@ -675,9 +678,10 @@ class ProximityService : Service() {
         monitorJob?.cancel()
         monitorJob = null
         stopActiveGpsUpdates()
-        app.router.ble.stopContinuousPresenceListener()
+        app.router.ble.stopContinuousPresenceListener("reconfigure")
         prevGeoState = FunnelGeoState.UNKNOWN
         lastContinuousBleHitElapsedMs = Long.MIN_VALUE / 4
+        lastLegacyBleScanElapsedMs = Long.MIN_VALUE / 4
         presenceTracker.reset()
         updateForegroundNotification(mode)
 
@@ -733,7 +737,7 @@ class ProximityService : Service() {
         val nowElapsed = SystemClock.elapsedRealtime()
         if (!powerState.shouldScanNow(nowElapsed)) return
         val dev = app.repo.getActiveDevice() ?: run {
-            app.router.ble.stopContinuousPresenceListener()
+            app.router.ble.stopContinuousPresenceListener("no_device")
             applyPresence(ProximitySample.OUT_OF_RANGE, gpsConfirmedFar = false, immediateFarHide = false, dev = null)
             return
         }
@@ -781,24 +785,44 @@ class ProximityService : Service() {
         )
         prevGeoState = geoState
 
+        if (localWifiConnectedHit) {
+            app.router.softAp.resetHomeWifiNudgeBackoff()
+        }
         if (decision.runLocalRadios) {
-            // Single-session continuous low-duty BLE listener (zero 5s start/stop throttling!)
             if (app.router.ble.isHardwareSupported() &&
                 app.router.ble.hasBlePermissions() &&
                 app.router.ble.isAdapterEnabled() &&
                 !RfScanCoordinator.isScanPaused()
             ) {
-                app.router.ble.startContinuousPresenceListener(
-                    targetDeviceId = dev.deviceId,
-                    rssiThreshold = app.prefs.proximityRssiThreshold,
-                    onHit = {
-                        lastContinuousBleHitElapsedMs = SystemClock.elapsedRealtime()
-                        scope.launch { evaluateOnce() }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    // Android 8+ (incl. TS10S Android 12): single-session continuous LOW_POWER avoids 30s/5 throttle
+                    app.router.ble.startContinuousPresenceListener(
+                        targetDeviceId = dev.deviceId,
+                        rssiThreshold = app.prefs.proximityRssiThreshold,
+                        onHit = {
+                            lastContinuousBleHitElapsedMs = SystemClock.elapsedRealtime()
+                            scope.launch { evaluateOnce() }
+                        }
+                    )
+                } else {
+                    // Android 6.0.1 (single-chip 2.4GHz Wi-Fi/BT): gentle staggered short scan (2s / 15s)
+                    if (!localWifiConnectedHit &&
+                        slot == ScanSlot.BLE &&
+                        (nowElapsed - lastLegacyBleScanElapsedMs) >= LEGACY_BLE_SCAN_INTERVAL_MS &&
+                        RfScanCoordinator.canStartBleScan()
+                    ) {
+                        lastLegacyBleScanElapsedMs = nowElapsed
+                        RfScanCoordinator.markBleScanStarted()
+                        val probe = app.router.ble.probeDevice(dev.deviceId, LEGACY_BLE_SCAN_WINDOW_MS)
+                        if (probe.found && (probe.rssi ?: -127) >= app.prefs.proximityRssiThreshold) {
+                            lastContinuousBleHitElapsedMs = SystemClock.elapsedRealtime()
+                            AppEventLog.record("BLE", "错峰短扫命中 rssi=${probe.rssi}dBm")
+                        }
                     }
-                )
+                }
             }
             if (decision.triggerEdgeWifiScan && RfScanCoordinator.canStartWifiScan()) {
-                AppEventLog.record("PROX", "GPS 进入围栏边沿，触发 Wi-Fi 扫描与常驻 BLE 确认")
+                AppEventLog.record("PROX", "GPS 进入围栏边沿，触发 Wi-Fi 扫描与 BLE 确认")
                 RfScanCoordinator.markWifiScanStarted()
                 app.router.softAp.requestProximityScanIfDue(forceWakeBurst = true)
             } else if (!localWifiConnectedHit && !localWifiScanHit && slot == ScanSlot.WIFI && RfScanCoordinator.canStartWifiScan()) {
@@ -806,13 +830,15 @@ class ProximityService : Service() {
                 app.router.softAp.requestProximityScanIfDue(forceWakeBurst = false)
             }
             if (decision.nudgeHomeWifi) {
-                app.router.softAp.nudgeHomeWifiIfDisconnected(rules) { entry ->
+                app.router.softAp.nudgeHomeWifiIfDisconnected(rules, dev.apSsid) { entry ->
                     app.prefs.getLocalHomeWifiPassword(entry)
                 }
             }
         } else {
             // GPS=FAR (no local override) or pure GPS mode: stop continuous BLE listener
-            app.router.ble.stopContinuousPresenceListener()
+            app.router.ble.stopContinuousPresenceListener(
+                if (source == AppPreferences.TRIGGER_GPS) "gps_only" else "gps_far"
+            )
         }
 
         val logKey = "src=$source,gps=$geoState,wc=$localWifiConnectedHit,ws=$localWifiScanHit,ble=$localBleHit,out=${decision.sample}"
@@ -1248,6 +1274,8 @@ class ProximityService : Service() {
         private const val WATCHDOG_RESTART_DELAY_MS = 2_000L
         private const val POLL_INTERVAL_MS = 5000L
         private const val BLE_PRESENCE_HOLD_MS = 15_000L
+        private const val LEGACY_BLE_SCAN_INTERVAL_MS = 15_000L
+        private const val LEGACY_BLE_SCAN_WINDOW_MS = 2_000L
         private const val GPS_MIN_TIME_MS = 3000L
         private const val GPS_MIN_DISTANCE_M = 10f
 

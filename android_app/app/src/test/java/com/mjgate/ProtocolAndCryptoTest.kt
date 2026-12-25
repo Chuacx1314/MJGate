@@ -1978,7 +1978,8 @@ class ProtocolAndCryptoTest {
         assertEquals(com.mjgate.service.ProximitySample.OUT_OF_RANGE, nearUnconfirmed.sample)
         assertTrue(nearUnconfirmed.runLocalRadios)
         assertTrue(nearUnconfirmed.triggerEdgeWifiScan)
-        assertTrue(nearUnconfirmed.nudgeHomeWifi)
+        // v2.3.17: never nudge saved home Wi-Fi until actually seen in fresh Wi-Fi scan results
+        assertFalse(nearUnconfirmed.nudgeHomeWifi)
 
         // Staying inside GPS=NEAR does not re-fire edge Wi-Fi burst
         val nearStay = funnel.evaluate("ALL", near, near, false, false, false)
@@ -2266,5 +2267,100 @@ class ProtocolAndCryptoTest {
         assertTrue(com.mjgate.transport.CamProxyAdminClient.findLinkedViewerTokensForSlot(tokens, 0).isEmpty())
         assertTrue(com.mjgate.transport.CamProxyAdminClient.findLinkedViewerTokensForSlot(tokens, 16).isEmpty())
         assertEquals(listOf("t4"), com.mjgate.transport.CamProxyAdminClient.findLinkedViewerTokensForSlot(tokens, 3).map { it.id })
+    }
+
+    @Test
+    fun v2317_homeWifiNudge_backoffAndScanGating() {
+        val funnel = com.mjgate.service.ProximityFunnelPolicy
+        val near = com.mjgate.service.FunnelGeoState.NEAR
+        val unknown = com.mjgate.service.FunnelGeoState.UNKNOWN
+        // Without a fresh Wi-Fi scan hit, NEVER nudge in TRIGGER_ALL (UNKNOWN/NEAR) or BLE_WIFI
+        assertFalse(funnel.evaluate("ALL", unknown, unknown, false, false, false).nudgeHomeWifi)
+        assertFalse(funnel.evaluate("ALL", near, near, false, false, false).nudgeHomeWifi)
+        assertFalse(funnel.evaluate("BLE_WIFI", unknown, unknown, false, false, false).nudgeHomeWifi)
+        // Only when fresh scan sees home Wi-Fi AND currently disconnected
+        assertTrue(funnel.evaluate("ALL", unknown, unknown, false, true, false).nudgeHomeWifi)
+        assertTrue(funnel.evaluate("ALL", near, near, false, true, false).nudgeHomeWifi)
+        assertTrue(funnel.evaluate("BLE_WIFI", unknown, unknown, false, true, false).nudgeHomeWifi)
+        assertFalse(funnel.evaluate("ALL", unknown, unknown, true, true, false).nudgeHomeWifi)
+
+        val policy = com.mjgate.transport.HomeWifiNudgePolicy(
+            baseIntervalMs = 30_000L,
+            maxFastAttempts = 2,
+            backoffScheduleMs = longArrayOf(120_000L, 300_000L, 900_000L)
+        )
+        assertTrue(policy.canAttempt(1_000L))
+        policy.recordAttempt(1_000L) // #1 -> cooldown 30s
+        assertFalse(policy.canAttempt(30_999L))
+        assertTrue(policy.canAttempt(31_000L))
+        policy.recordAttempt(31_000L) // #2 -> backoff 120s
+        assertFalse(policy.canAttempt(150_999L))
+        assertTrue(policy.canAttempt(151_000L))
+        policy.recordAttempt(151_000L) // #3 -> backoff 300s
+        assertEquals(300_000L, policy.requiredCooldownMs())
+        policy.recordAttempt(451_000L) // #4 -> backoff 900s (capped)
+        assertEquals(900_000L, policy.requiredCooldownMs())
+        policy.recordAttempt(1_400_000L)
+        assertEquals(900_000L, policy.requiredCooldownMs())
+        policy.reset()
+        assertEquals(0, policy.attemptCount())
+        assertTrue(policy.canAttempt(1_400_001L))
+    }
+
+    @Test
+    fun v2317_ipv4FirstDns_andMissingProbeReasons() {
+        val v6a = java.net.InetAddress.getByAddress(ByteArray(16) { if (it == 15) 1 else 0 })
+        val v4a = java.net.InetAddress.getByAddress(byteArrayOf(104, 21, 36, 48))
+        val v6b = java.net.InetAddress.getByAddress(ByteArray(16) { if (it == 15) 2 else 0 })
+        val v4b = java.net.InetAddress.getByAddress(byteArrayOf(172.toByte(), 67, 1, 2))
+        val sorted = com.mjgate.transport.TlsCompat.Ipv4FirstDns.sortAddresses(listOf(v6a, v4a, v6b, v4b))
+        assertEquals(listOf(v4a, v4b, v6a, v6b), sorted)
+        // IPv6-only list is preserved untouched
+        assertEquals(listOf(v6a, v6b), com.mjgate.transport.TlsCompat.Ipv4FirstDns.sortAddresses(listOf(v6a, v6b)))
+
+        val probes = mapOf(
+            com.mjgate.model.TransportLink.LAN to com.mjgate.transport.ProbedLink(
+                com.mjgate.model.TransportLink.LAN, com.mjgate.transport.LinkProbeState.FAILED, Long.MAX_VALUE, 0L, detail = "超时"
+            ),
+            com.mjgate.model.TransportLink.REMOTE to com.mjgate.transport.ProbedLink(
+                com.mjgate.model.TransportLink.REMOTE, com.mjgate.transport.LinkProbeState.FAILED, Long.MAX_VALUE, 0L, detail = "无路由"
+            ),
+            com.mjgate.model.TransportLink.BLE to com.mjgate.transport.ProbedLink(
+                com.mjgate.model.TransportLink.BLE, com.mjgate.transport.LinkProbeState.FAILED, Long.MAX_VALUE, 0L, detail = "未扫到广播"
+            )
+        )
+        val missing = com.mjgate.transport.LinkProbeManager.formatMissingProbeReasons(
+            probeResults = probes,
+            existingErrors = listOf("LAN: 192.168.0.254 超时"),
+            allowRemote = true
+        )
+        assertEquals(listOf("REM: 无路由", "BLE: 未扫到广播"), missing)
+        val noRemote = com.mjgate.transport.LinkProbeManager.formatMissingProbeReasons(
+            probeResults = probes,
+            existingErrors = listOf("LAN: 超时"),
+            allowRemote = false
+        )
+        assertEquals(listOf("BLE: 未扫到广播"), noRemote)
+    }
+
+    @Test
+    fun v2317_bleLogTransferProtocol_gzipPinRoundTripAndRejects() {
+        val sample = (1..120).joinToString("\n") { "12-25 18:47:${String.format("%02d", it % 60)}.100 [PROX] src=ALL,gps=UNKNOWN,wc=false,ws=false,ble=false #$it" }
+        val gz = com.mjgate.model.BleLogTransferProtocol.gzipCompress(sample)
+        assertTrue(gz.size < sample.toByteArray(Charsets.UTF_8).size / 2)
+        assertEquals(sample, com.mjgate.model.BleLogTransferProtocol.gzipDecompress(gz))
+
+        val pin = "482913"
+        val nonce = com.mjgate.model.BleShareProtocol.generateNonce()
+        val frame = com.mjgate.model.BleLogTransferProtocol.sealLogPush(pin, nonce, sample)
+        assertEquals(sample, com.mjgate.model.BleLogTransferProtocol.openLogPush(pin, nonce, frame))
+        // Wrong PIN & wrong nonce rejected cleanly
+        assertNull(com.mjgate.model.BleLogTransferProtocol.openLogPush("000000", nonce, frame))
+        val otherNonce = ByteArray(nonce.size) { (nonce[it].toInt() xor 0xFF).toByte() }
+        assertNull(com.mjgate.model.BleLogTransferProtocol.openLogPush(pin, otherNonce, frame))
+
+        // ACK round-trip
+        val ack = com.mjgate.model.BleLogTransferProtocol.sealAck(pin, nonce, sample.length)
+        assertEquals(sample.length, com.mjgate.model.BleLogTransferProtocol.openVerifiedAck(pin, nonce, ack))
     }
 }

@@ -136,9 +136,14 @@ object GateCrypto {
         return frame
     }
 
-    fun openFrame(key: ByteArray, frame: ByteArray): Pair<EnvelopeHeader, ByteArray> {
+    fun openFrame(
+        key: ByteArray,
+        frame: ByteArray,
+        maxFrameLen: Int = MAX_RESP_FRAME_LEN
+    ): Pair<EnvelopeHeader, ByteArray> {
         require(key.size == KEY_LEN) { "Key must be $KEY_LEN bytes" }
-        val hdr = parseHeader(frame) ?: throw SecurityException("Invalid MJGate frame header (len=${frame.size})")
+        val hdr = parseHeader(frame, maxFrameLen = maxFrameLen)
+            ?: throw SecurityException("Invalid MJGate frame header (len=${frame.size})")
         val header = frame.copyOfRange(0, HDR_LEN)
         val ctAndTag = frame.copyOfRange(HDR_LEN, frame.size)
 

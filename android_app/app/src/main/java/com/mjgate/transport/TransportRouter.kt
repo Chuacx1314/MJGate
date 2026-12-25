@@ -572,6 +572,8 @@ class TransportRouter(context: Context) {
                     }
                 }
 
+                val missingProbes = probeManager.getMissingErrorSummaries(profile.id, errors, allowRemote)
+                errors.addAll(missingProbes)
                 val ex = GateApiException("ERR_UNREACHABLE", errors.joinToString("; ").ifBlank { "无法连接门控设备" })
                 logCmdFailure(ex)
                 throw ex
