@@ -70,8 +70,8 @@
 
                     <ImageView
                         android:id="@+id/ivSysFloatCh1Icon"
-                        android:layout_width="22dp"
-                        android:layout_height="22dp"
+                        android:layout_width="26dp"
+                        android:layout_height="26dp"
                         android:layout_gravity="center"
                         android:src="@drawable/ic_gate_double"
                         app:tint="@color/mj_on_white" />
@@ -116,8 +116,8 @@
 
                     <ImageView
                         android:id="@+id/ivSysFloatCh2Icon"
-                        android:layout_width="22dp"
-                        android:layout_height="22dp"
+                        android:layout_width="26dp"
+                        android:layout_height="26dp"
                         android:layout_gravity="center"
                         android:src="@drawable/ic_gate_single"
                         app:tint="@color/mj_on_white" />
@@ -201,8 +201,8 @@
 
                     <ImageView
                         android:id="@+id/ivIslandCh1Icon"
-                        android:layout_width="26dp"
-                        android:layout_height="26dp"
+                        android:layout_width="32dp"
+                        android:layout_height="32dp"
                         android:layout_gravity="center"
                         android:src="@drawable/ic_gate_double"
                         app:tint="@color/mj_on_white" />
@@ -251,8 +251,8 @@
 
                     <ImageView
                         android:id="@+id/ivIslandCh2Icon"
-                        android:layout_width="26dp"
-                        android:layout_height="26dp"
+                        android:layout_width="32dp"
+                        android:layout_height="32dp"
                         android:layout_gravity="center"
                         android:src="@drawable/ic_gate_single"
                         app:tint="@color/mj_on_white" />

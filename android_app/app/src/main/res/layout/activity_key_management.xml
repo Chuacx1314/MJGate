@@ -30,6 +30,19 @@
             android:textColor="@color/mj_text_primary"
             android:textSize="17sp"
             android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnResetAllCounts"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="end|center_vertical"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:clickable="true"
+            android:focusable="true"
+            android:padding="8dp"
+            android:text="清零"
+            android:textColor="@color/mj_text_secondary"
+            android:textSize="14sp" />
     </FrameLayout>
 
     <include

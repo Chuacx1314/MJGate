@@ -166,9 +166,10 @@
                 android:background="@drawable/bg_card_md"
                 android:orientation="vertical">
 
-                <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="14dp">
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="内网地址" android:textColor="@color/mj_text_primary" android:textSize="14sp" />
-                    <EditText android:id="@+id/etCamLanUrl" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="16dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="http://192.168.0.250:1984" android:inputType="textUri" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="13sp" />
+                    <EditText android:id="@+id/etCamLanUrl" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="12dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="http://192.168.0.250:1986" android:inputType="textUri" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="13sp" />
+                    <TextView android:id="@+id/btnSwitchPort1986" android:layout_width="wrap_content" android:layout_height="30dp" android:layout_marginStart="8dp" android:background="@drawable/bg_pill_tonal" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingStart="10dp" android:paddingEnd="10dp" android:text=":1986" android:textColor="@color/mj_text_primary" android:textSize="11sp" />
                 </LinearLayout>
                 <View style="@style/MJGate.RowDivider" />
 
@@ -245,6 +246,39 @@
                         <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Basic 密码" android:textColor="@color/mj_text_primary" android:textSize="13sp" />
                         <EditText android:id="@+id/etCamBasicPass" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="16dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="可选" android:inputType="textPassword" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="13sp" />
                     </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- Section 3B: MJCamProxy (:1986) Admin Token Management (LAN-only, local-only admin token) -->
+            <TextView style="@style/MJGate.SectionTitle" android:text="MJCamProxy 鉴权代理 (:1986)" />
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_card_md"
+                android:orientation="vertical">
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="本机 Admin 令牌" android:textColor="@color/mj_text_primary" android:textSize="13sp" />
+                    <EditText android:id="@+id/etCamAdminToken" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="12dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="仅本机保存，不外传" android:inputType="textPassword" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="13sp" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
+                <LinearLayout
+                    android:id="@+id/rowManageCamTokens"
+                    android:layout_width="match_parent"
+                    android:layout_height="54dp"
+                    android:background="?attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingStart="18dp"
+                    android:paddingEnd="14dp">
+
+                    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="管理监控令牌（内网直连）" android:textColor="@color/mj_text_primary" android:textSize="14sp" />
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="1dp" android:text="查看 / 签发 / 吊销秒断流 / 删除" android:textColor="@color/mj_text_secondary" android:textSize="11sp" />
+                    </LinearLayout>
+                    <ImageView android:layout_width="16dp" android:layout_height="16dp" android:src="@drawable/ic_chevron_right" />
                 </LinearLayout>
             </LinearLayout>
 

@@ -219,8 +219,8 @@
 
                                 <ImageView
                                     android:id="@+id/ivCh1Icon"
-                                    android:layout_width="28dp"
-                                    android:layout_height="28dp"
+                                    android:layout_width="40dp"
+                                    android:layout_height="40dp"
                                     android:layout_gravity="center"
                                     android:src="@drawable/ic_gate_double"
                                     app:tint="@color/mj_on_white" />
@@ -290,8 +290,8 @@
 
                                 <ImageView
                                     android:id="@+id/ivCh2Icon"
-                                    android:layout_width="28dp"
-                                    android:layout_height="28dp"
+                                    android:layout_width="40dp"
+                                    android:layout_height="40dp"
                                     android:layout_gravity="center"
                                     android:src="@drawable/ic_gate_single"
                                     app:tint="@color/mj_on_white" />

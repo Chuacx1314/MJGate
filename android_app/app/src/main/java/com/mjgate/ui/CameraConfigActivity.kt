@@ -12,6 +12,7 @@ import com.mjgate.MJGateApp
 import com.mjgate.R
 import com.mjgate.databinding.ActivityCameraConfigBinding
 import com.mjgate.model.GateDeviceProfile
+import com.mjgate.transport.CamProxyAdminClient
 import com.mjgate.transport.Go2RtcClient
 import com.mjgate.util.FeedbackKind
 import com.mjgate.util.SaveButtonState
@@ -25,6 +26,7 @@ class CameraConfigActivity : AppCompatActivity() {
     private val app by lazy { application as MJGateApp }
 
     private var initialProfile: GateDeviceProfile? = null
+    private var initialAdminCamToken = ""
     private var initialPreviewEnabled = false
     private var initialDefaultHd = false
     private var selectedDefaultHd = false
@@ -43,6 +45,7 @@ class CameraConfigActivity : AppCompatActivity() {
             return
         }
         initialProfile = dev
+        initialAdminCamToken = app.prefs.getLocalCamAdminToken(dev.deviceId)
         initialPreviewEnabled = app.prefs.cameraPreviewEnabled
         initialDefaultHd = app.prefs.cameraDefaultHd
         selectedDefaultHd = initialDefaultHd
@@ -87,6 +90,21 @@ class CameraConfigActivity : AppCompatActivity() {
             UiHelpers.hapticTap(it)
             fetchLanStreamsInto(binding.etCamStreamHd)
         }
+        binding.btnSwitchPort1986.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            val converted = CamProxyAdminClient.replacePortWith1986(binding.etCamLanUrl.text.toString())
+            binding.etCamLanUrl.setText(converted)
+            binding.swCamReuseGateAuth.isChecked = false
+            binding.etCamHeaderName.setText(CamProxyAdminClient.HEADER_CAM_TOKEN)
+            advExpanded = true
+            binding.groupCamAdvAuth.visibility = View.VISIBLE
+            binding.tvCamAdvAuthState.text = "收起"
+            UiHelpers.showFeedback(this, "已填入 :1986 与 X-Cam-Token（保存后生效）", FeedbackKind.INFO)
+        }
+        binding.rowManageCamTokens.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            openCamTokenManager()
+        }
         binding.btnTestCamSnap.setOnClickListener {
             UiHelpers.hapticTap(it)
             testSnapshot()
@@ -100,6 +118,9 @@ class CameraConfigActivity : AppCompatActivity() {
         binding.etCamHeaderValue.hint = if (dev.camHeaderValue.isNotBlank()) "已保存（留空则不修改）" else "关闭复用时生效"
         binding.etCamBasicPass.setText("")
         binding.etCamBasicPass.hint = if (dev.camBasicPass.isNotBlank()) "已保存（留空则不修改）" else "可选"
+        val hasAdminTok = app.prefs.getLocalCamAdminToken(dev.deviceId).isNotBlank()
+        binding.etCamAdminToken.setText("")
+        binding.etCamAdminToken.hint = if (hasAdminTok) "已保存（留空则不修改）" else "仅本机保存，不外传"
     }
 
     private fun renderDefaultQualityPills() {
@@ -153,6 +174,7 @@ class CameraConfigActivity : AppCompatActivity() {
             candidate.camHeaderValue != base.camHeaderValue ||
             candidate.camBasicUser != base.camBasicUser ||
             candidate.camBasicPass != base.camBasicPass ||
+            binding.etCamAdminToken.text.toString().trim().isNotEmpty() ||
             binding.swCamPreviewEnabled.isChecked != initialPreviewEnabled ||
             selectedDefaultHd != initialDefaultHd
     }
@@ -199,11 +221,24 @@ class CameraConfigActivity : AppCompatActivity() {
                 throw e
             } catch (e: Exception) {
                 UiHelpers.hapticReject(target)
-                UiHelpers.showFeedback(
-                    this@CameraConfigActivity,
-                    "读取失败：请在家庭 Wi-Fi 下使用内网地址读取，或手动填写流名（${e.message}）",
-                    FeedbackKind.ERROR
-                )
+                val msg = e.message.orEmpty()
+                if (msg.contains("403") || msg.contains("1986")) {
+                    val presets = arrayOf("cw500_sub（流畅 SD）", "cw500（高清 HD）")
+                    MaterialAlertDialogBuilder(this@CameraConfigActivity)
+                        .setTitle("proxy :1986 已禁用流列表")
+                        .setItems(presets) { _, which ->
+                            target.setText(if (which == 0) "cw500_sub" else "cw500")
+                            UiHelpers.hapticConfirm(target)
+                        }
+                        .setNegativeButton("手动填写", null)
+                        .show()
+                } else {
+                    UiHelpers.showFeedback(
+                        this@CameraConfigActivity,
+                        "读取失败：请在家庭 Wi-Fi 下使用内网地址读取，或手动填写流名（$msg）",
+                        FeedbackKind.ERROR
+                    )
+                }
             }
         }
     }
@@ -260,6 +295,11 @@ class CameraConfigActivity : AppCompatActivity() {
         UiHelpers.hapticTap(binding.btnSave)
         app.repo.upsertDevice(updated)
         app.snapshotCache.clearDevice(updated.id)
+        val adminTokInput = binding.etCamAdminToken.text.toString().trim()
+        if (adminTokInput.isNotEmpty()) {
+            app.prefs.setLocalCamAdminToken(updated.deviceId, adminTokInput)
+            initialAdminCamToken = adminTokInput
+        }
         app.prefs.cameraPreviewEnabled = previewEnabled
         app.prefs.cameraDefaultHd = selectedDefaultHd
 
@@ -273,5 +313,107 @@ class CameraConfigActivity : AppCompatActivity() {
         saveResetJob = UiHelpers.setSaveButtonState(binding.btnSave, SaveButtonState.SAVED, lifecycleScope)
         UiHelpers.hapticConfirm(binding.btnSave)
         UiHelpers.showFeedback(this, "摄像头配置已保存", FeedbackKind.SUCCESS)
+    }
+
+    private fun openCamTokenManager() {
+        val base = initialProfile ?: return
+        val candidate = buildCandidateProfile(base)
+        val adminToken = binding.etCamAdminToken.text.toString().trim()
+            .ifBlank { app.prefs.getLocalCamAdminToken(base.deviceId) }
+        val lanUrl = candidate.camLanUrl.ifBlank { CamProxyAdminClient.replacePortWith1986("") }
+        if (adminToken.isBlank()) {
+            UiHelpers.showFeedback(this, "请先在上方填写本机 Admin cam_token（role=admin）", FeedbackKind.WARN)
+            return
+        }
+        val adminClient = CamProxyAdminClient(this)
+        lifecycleScope.launch {
+            try {
+                val list = adminClient.listTokens(lanUrl, adminToken)
+                val labels = ArrayList<String>(list.size + 1)
+                labels.add("+ 新建 viewer 监控令牌")
+                list.forEach { t ->
+                    val status = if (t.revoked) "已吊销" else "有效"
+                    val slot = t.slotHint?.let { " · Slot $it" }.orEmpty()
+                    labels.add("${t.name} [${t.role}$slot] · $status")
+                }
+                MaterialAlertDialogBuilder(this@CameraConfigActivity)
+                    .setTitle("MJCamProxy 令牌管理 (${list.size})")
+                    .setItems(labels.toTypedArray()) { _, which ->
+                        if (which == 0) {
+                            promptIssueCamToken(adminClient, lanUrl, adminToken)
+                        } else {
+                            val target = list.getOrNull(which - 1) ?: return@setItems
+                            promptCamTokenAction(adminClient, lanUrl, adminToken, target)
+                        }
+                    }
+                    .setNegativeButton("关闭", null)
+                    .show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                UiHelpers.hapticReject(binding.rowManageCamTokens)
+                UiHelpers.showFeedback(this@CameraConfigActivity, "读取令牌失败：${e.message}", FeedbackKind.ERROR)
+            }
+        }
+    }
+
+    private fun promptIssueCamToken(adminClient: CamProxyAdminClient, lanUrl: String, adminToken: String) {
+        UiHelpers.showTextInputDialog(
+            context = this,
+            title = "签发 viewer 监控令牌",
+            initial = "",
+            hint = "备注名称（例如 车机主屏 / 妈妈手机）"
+        ) { name ->
+            lifecycleScope.launch {
+                try {
+                    val issued = adminClient.issueToken(lanUrl, adminToken, name, role = "viewer", slotHint = null)
+                    val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                    MaterialAlertDialogBuilder(this@CameraConfigActivity)
+                        .setTitle("已签发（仅此一次显示）")
+                        .setMessage("名称：${issued.name}\n请立即复制交给对方或填入分享页（关闭后不再回显）：")
+                        .setPositiveButton("复制令牌") { _, _ ->
+                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("MJCam Token", issued.token))
+                            UiHelpers.showFeedback(this@CameraConfigActivity, "已复制 viewer 令牌", FeedbackKind.SUCCESS)
+                        }
+                        .setNegativeButton("关闭", null)
+                        .show()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    UiHelpers.showFeedback(this@CameraConfigActivity, "签发失败：${e.message}", FeedbackKind.ERROR)
+                }
+            }
+        }
+    }
+
+    private fun promptCamTokenAction(
+        adminClient: CamProxyAdminClient,
+        lanUrl: String,
+        adminToken: String,
+        target: com.mjgate.transport.CamTokenInfo
+    ) {
+        val actions = if (target.revoked) arrayOf("删除记录") else arrayOf("立即吊销（秒断直播）", "删除记录")
+        MaterialAlertDialogBuilder(this)
+            .setTitle("${target.name} (${target.role})")
+            .setItems(actions) { _, idx ->
+                lifecycleScope.launch {
+                    try {
+                        if (!target.revoked && idx == 0) {
+                            adminClient.revokeToken(lanUrl, adminToken, target.id)
+                            UiHelpers.showFeedback(this@CameraConfigActivity, "已吊销并断开该令牌直播", FeedbackKind.SUCCESS)
+                        } else {
+                            adminClient.deleteToken(lanUrl, adminToken, target.id)
+                            UiHelpers.showFeedback(this@CameraConfigActivity, "已删除令牌", FeedbackKind.INFO)
+                        }
+                        openCamTokenManager()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        UiHelpers.showFeedback(this@CameraConfigActivity, "操作失败：${e.message}", FeedbackKind.ERROR)
+                    }
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 }

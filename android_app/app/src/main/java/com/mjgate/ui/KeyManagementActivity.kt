@@ -47,6 +47,7 @@ class KeyManagementActivity : AppCompatActivity() {
 
         binding.btnBack.setOnClickListener { finish() }
         binding.btnIssueKey.setOnClickListener { showIssueKeyDialog() }
+        binding.btnResetAllCounts.setOnClickListener { confirmResetCounts(slot = null) }
     }
 
     override fun onResume() {
@@ -219,13 +220,11 @@ class KeyManagementActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(sz, sz)
                 val p = UiHelpers.dp(context, 8)
                 setPadding(p, p, p, p)
-                setImageResource(if (slot.slotId == 0) R.drawable.ic_lock else R.drawable.ic_more)
+                setImageResource(R.drawable.ic_more)
                 imageTintList = ContextCompat.getColorStateList(context, R.color.mj_text_secondary)
-                if (slot.slotId > 0) {
-                    isClickable = true
-                    isFocusable = true
-                    setOnClickListener { showSlotMenu(slot) }
-                }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { showSlotMenu(slot) }
             }
 
             row.addView(iconWrap)
@@ -236,57 +235,101 @@ class KeyManagementActivity : AppCompatActivity() {
     }
 
     private fun showSlotMenu(slot: KeySlotInfo) {
-        val actions = arrayOf("重命名", "吊销此钥匙")
+        val actions = if (slot.slotId == 0) {
+            arrayOf("清零使用次数")
+        } else {
+            arrayOf("重命名", "清零使用次数", "吊销此钥匙")
+        }
         MaterialAlertDialogBuilder(this)
             .setTitle("${slot.name} (Slot ${slot.slotId})")
             .setItems(actions) { _, which ->
                 val dev = app.repo.getActiveDevice() ?: return@setItems
-                if (which == 0) {
-                    UiHelpers.showTextInputDialog(this, "重命名钥匙", slot.name) { newName ->
-                        if (newName.isBlank()) return@showTextInputDialog
-                        lifecycleScope.launch {
-                            try {
-                                app.router.executeCommand(
-                                    dev, "key_rename",
-                                    JSONObject().put("slot_id", slot.slotId).put("name", newName),
-                                    allowSoftAp = false
-                                )
-                                UiHelpers.hapticConfirm(binding.keyListContainer)
-                                UiHelpers.showFeedback(this@KeyManagementActivity, "钥匙已重命名", FeedbackKind.SUCCESS)
-                                loadKeys(fromPull = false)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                UiHelpers.hapticReject(binding.keyListContainer)
-                                UiHelpers.showFeedback(this@KeyManagementActivity, "重命名失败：${e.message}", FeedbackKind.ERROR)
-                            }
-                        }
-                    }
-                } else {
-                    MaterialAlertDialogBuilder(this)
-                        .setTitle("吊销钥匙")
-                        .setMessage("确认吊销「${slot.name} (Slot ${slot.slotId})」？对应设备将立即失效。")
-                        .setNegativeButton("取消", null)
-                        .setPositiveButton("吊销") { _, _ ->
+                val chosen = actions[which]
+                when (chosen) {
+                    "清零使用次数" -> confirmResetCounts(slot)
+                    "重命名" -> {
+                        UiHelpers.showTextInputDialog(this, "重命名钥匙", slot.name) { newName ->
+                            if (newName.isBlank()) return@showTextInputDialog
                             lifecycleScope.launch {
                                 try {
                                     app.router.executeCommand(
-                                        dev, "key_del",
-                                        JSONObject().put("slot_id", slot.slotId),
+                                        dev, "key_rename",
+                                        JSONObject().put("slot_id", slot.slotId).put("name", newName),
                                         allowSoftAp = false
                                     )
                                     UiHelpers.hapticConfirm(binding.keyListContainer)
-                                    UiHelpers.showFeedback(this@KeyManagementActivity, "已吊销 Slot ${slot.slotId}", FeedbackKind.SUCCESS)
+                                    UiHelpers.showFeedback(this@KeyManagementActivity, "钥匙已重命名", FeedbackKind.SUCCESS)
                                     loadKeys(fromPull = false)
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
                                     UiHelpers.hapticReject(binding.keyListContainer)
-                                    UiHelpers.showFeedback(this@KeyManagementActivity, "吊销失败：${e.message}", FeedbackKind.ERROR)
+                                    UiHelpers.showFeedback(this@KeyManagementActivity, "重命名失败：${e.message}", FeedbackKind.ERROR)
                                 }
                             }
                         }
-                        .show()
+                    }
+                    else -> {
+                        MaterialAlertDialogBuilder(this)
+                            .setTitle("吊销钥匙")
+                            .setMessage("确认吊销「${slot.name} (Slot ${slot.slotId})」？对应设备将立即失效。")
+                            .setNegativeButton("取消", null)
+                            .setPositiveButton("吊销") { _, _ ->
+                                lifecycleScope.launch {
+                                    try {
+                                        app.router.executeCommand(
+                                            dev, "key_del",
+                                            JSONObject().put("slot_id", slot.slotId),
+                                            allowSoftAp = false
+                                        )
+                                        UiHelpers.hapticConfirm(binding.keyListContainer)
+                                        UiHelpers.showFeedback(this@KeyManagementActivity, "已吊销 Slot ${slot.slotId}", FeedbackKind.SUCCESS)
+                                        loadKeys(fromPull = false)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        UiHelpers.hapticReject(binding.keyListContainer)
+                                        UiHelpers.showFeedback(this@KeyManagementActivity, "吊销失败：${e.message}", FeedbackKind.ERROR)
+                                    }
+                                }
+                            }
+                            .show()
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun confirmResetCounts(slot: KeySlotInfo?) {
+        val dev = app.repo.getActiveDevice() ?: return
+        val title = if (slot == null) "清零全部使用次数" else "清零 Slot ${slot.slotId} 使用次数"
+        val msg = if (slot == null) {
+            "仅将所有已用槽位的使用次数归零，不影响密钥与防重放计数器（固件仅统计成功执行的继电器控制）。"
+        } else {
+            "仅将「${slot.name}」的使用次数归零，不影响密钥与防重放计数器。"
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(title)
+            .setMessage(msg)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("确认清零") { _, _ ->
+                lifecycleScope.launch {
+                    try {
+                        val args = slot?.let { JSONObject().put("slot_id", it.slotId) }
+                        app.router.executeCommand(dev, "key_reset_counts", args, allowSoftAp = false)
+                        UiHelpers.hapticConfirm(binding.keyListContainer)
+                        UiHelpers.showFeedback(
+                            this@KeyManagementActivity,
+                            if (slot == null) "已清零全部使用次数" else "已清零 Slot ${slot.slotId} 使用次数",
+                            FeedbackKind.SUCCESS
+                        )
+                        loadKeys(fromPull = false)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        UiHelpers.hapticReject(binding.keyListContainer)
+                        UiHelpers.showFeedback(this@KeyManagementActivity, "清零失败：${e.message}", FeedbackKind.ERROR)
+                    }
                 }
             }
             .show()

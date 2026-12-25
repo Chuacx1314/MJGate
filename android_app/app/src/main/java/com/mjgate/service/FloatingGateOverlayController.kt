@@ -622,7 +622,7 @@ class FloatingGateOverlayController(
 
         // 2. Button circles & icons (scaled cleanly for both Capsule & Dynamic Island)
         val capCirclePx = UiHelpers.dp(context, (btnDp * 0.85f).toInt().coerceIn(36, 80))
-        val capIconPx = (capCirclePx * 0.50f).toInt().coerceAtLeast(UiHelpers.dp(context, 16))
+        val capIconPx = (capCirclePx * 0.60f).toInt().coerceAtLeast(UiHelpers.dp(context, 20))
         val capTextSp = (11f * (0.75f + 0.25f * scale)).coerceIn(10f, 16f)
 
         listOf(
@@ -640,7 +640,7 @@ class FloatingGateOverlayController(
 
         // Vertical centered Island slots: large icon circle on top, smaller label below, equal symmetrical widths
         val islCirclePx = UiHelpers.dp(context, (btnDp * (0.82f + 0.22f * scale)).toInt().coerceIn(42, 100))
-        val islIconPx = (islCirclePx * 0.52f).toInt().coerceAtLeast(UiHelpers.dp(context, 20))
+        val islIconPx = (islCirclePx * 0.62f).toInt().coerceAtLeast(UiHelpers.dp(context, 24))
         val islTextSp = (13f * (0.80f + 0.20f * scale)).coerceIn(11f, 18f)
         val islPadH = UiHelpers.dp(context, (14 * scale).toInt().coerceIn(10, 26))
         val islPadTop = UiHelpers.dp(context, (12 * scale).toInt().coerceIn(8, 22))

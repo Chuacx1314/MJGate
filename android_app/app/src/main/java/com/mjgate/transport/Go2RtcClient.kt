@@ -96,13 +96,14 @@ class Go2RtcClient(
             return@withContext ResolvedCamEndpoint(remBase, isRemote = true, buildHeaders(profile, isRemote = true))
         }
 
-        // Probe lightweight /api/streams (<20ms on LAN, never wakes sleeping camera!)
+        // Probe lightweight /api/streams (<20ms on LAN, never wakes sleeping camera!).
+        // MJCamProxy (:1986) intentionally responds 403 on /api/streams, which still confirms LAN is alive.
         val lanHeaders = buildHeaders(profile, isRemote = false)
         val lanAlive = try {
             val reqB = Request.Builder().url(buildStreamsListUrl(lanBase)).get()
             lanHeaders.forEach { (k, v) -> reqB.addHeader(k, v) }
             lanProbeClient.newCall(reqB.build()).execute().use { resp ->
-                resp.code == 200 || resp.code == 401
+                resp.code == 200 || resp.code == 401 || resp.code == 403
             }
         } catch (_: Exception) {
             false
@@ -206,8 +207,8 @@ class Go2RtcClient(
         val cause = e.cause
         if (cause is HttpDataSource.InvalidResponseCodeException) {
             return when (cause.responseCode) {
-                401 -> "go2rtc 账号或密码错误 (401)"
-                403 -> "远程 WAF / X-Gate-Key 校验未通过 (403)"
+                401 -> "监控令牌或账号无效/已吊销 (401)"
+                403 -> "监控令牌被拒或 WAF / X-Gate-Key 校验未通过 (403)"
                 404 -> "流名不存在，请检查流畅/高清流名 (404)"
                 in 301..308 -> "被 Cloudflare Access 拦截 (${cause.responseCode})"
                 502, 522, 524, 530 -> "远程隧道在线，但 go2rtc 离线或超时 (${cause.responseCode})"
@@ -228,8 +229,15 @@ class Go2RtcClient(
     }
 
     private fun mapHttpStatus(code: Int, streamName: String): GateApiException = when (code) {
-        401 -> GateApiException("ERR_CAM_AUTH", "go2rtc 账号或密码错误 (HTTP 401)")
-        403 -> GateApiException("ERR_CAM_FORBIDDEN", "被 WAF 拦截 (HTTP 403)；远程流列表默认关闭，请改在家庭 Wi-Fi 下读取或手动填写")
+        401 -> GateApiException("ERR_CAM_AUTH", "监控令牌或账号无效/已吊销 (HTTP 401)")
+        403 -> GateApiException(
+            "ERR_CAM_FORBIDDEN",
+            if (streamName.isBlank()) {
+                "鉴权代理 (:1986) 已禁用 /api/streams 以防泄露凭据 (HTTP 403)，请直接填写 cw500_sub / cw500"
+            } else {
+                "被 WAF 拦截或监控令牌无效/已吊销 (HTTP 403)"
+            }
+        )
         404 -> GateApiException("ERR_CAM_NOT_FOUND", if (streamName.isNotBlank()) "流名「$streamName」不存在 (404)" else "接口不存在 (404)")
         502, 522, 524, 530 -> GateApiException("ERR_CAM_OFFLINE", "远程隧道在线，但 go2rtc 离线或超时 (HTTP $code)")
         else -> GateApiException("ERR_CAM_HTTP", "HTTP $code")
@@ -259,37 +267,43 @@ class Go2RtcClient(
 
         fun buildHeaders(profile: GateDeviceProfile, isRemote: Boolean): Map<String, String> {
             val out = LinkedHashMap<String, String>()
+            fun putHeaderIgnoreCase(name: String, value: String) {
+                val cleanName = name.trim()
+                val cleanVal = value.trim()
+                if (cleanName.isEmpty() || cleanVal.isEmpty()) return
+                val existingKey = out.keys.firstOrNull { it.equals(cleanName, ignoreCase = true) }
+                if (existingKey != null) out.remove(existingKey)
+                out[cleanName] = cleanVal
+            }
+
             if (isRemote) {
-                if (profile.camReuseGateAuth) {
-                    val hdrVal = profile.remoteHeaderValue.trim()
-                    if (hdrVal.isNotEmpty()) {
-                        val hdrName = profile.remoteHeaderName.trim()
-                            .ifBlank { GateDeviceProfile.DEFAULT_REMOTE_HEADER }
-                        out[hdrName] = hdrVal
-                    }
-                    val cfId = profile.cfAccessClientId.trim()
-                    val cfSecret = profile.cfAccessClientSecret.trim()
-                    if (cfId.isNotEmpty() && cfSecret.isNotEmpty()) {
-                        out["CF-Access-Client-Id"] = cfId
-                        out["CF-Access-Client-Secret"] = cfSecret
-                    }
-                } else {
-                    val hdrVal = profile.camHeaderValue.trim()
-                    if (hdrVal.isNotEmpty()) {
-                        val hdrName = profile.camHeaderName.trim()
-                            .ifBlank { GateDeviceProfile.DEFAULT_REMOTE_HEADER }
-                        out[hdrName] = hdrVal
-                    }
+                // Always keep Cloudflare WAF edge key + Access Service Auth headers on remote HTTPS
+                // when configured so MJCamProxy (:1986) X-Cam-Token works seamlessly behind WAF.
+                val gateHdrVal = profile.remoteHeaderValue.trim()
+                if (gateHdrVal.isNotEmpty()) {
+                    val gateHdrName = profile.remoteHeaderName.trim()
+                        .ifBlank { GateDeviceProfile.DEFAULT_REMOTE_HEADER }
+                    putHeaderIgnoreCase(gateHdrName, gateHdrVal)
                 }
-            } else if (!profile.camReuseGateAuth && profile.camHeaderValue.trim().isNotEmpty()) {
-                val hdrName = profile.camHeaderName.trim()
-                    .ifBlank { GateDeviceProfile.DEFAULT_REMOTE_HEADER }
-                out[hdrName] = profile.camHeaderValue.trim()
+                val cfId = profile.cfAccessClientId.trim()
+                val cfSecret = profile.cfAccessClientSecret.trim()
+                if (cfId.isNotEmpty() && cfSecret.isNotEmpty()) {
+                    putHeaderIgnoreCase("CF-Access-Client-Id", cfId)
+                    putHeaderIgnoreCase("CF-Access-Client-Secret", cfSecret)
+                }
+            }
+
+            // Attach independent MJCamProxy / custom camera header (e.g. X-Cam-Token) on BOTH LAN & remote
+            // whenever configured (or overriding when reusing is disabled).
+            if (!profile.camReuseGateAuth && profile.camHeaderValue.trim().isNotEmpty()) {
+                val camHdrName = profile.camHeaderName.trim()
+                    .ifBlank { CamProxyAdminClient.HEADER_CAM_TOKEN }
+                putHeaderIgnoreCase(camHdrName, profile.camHeaderValue)
             }
 
             if (profile.camBasicUser.trim().isNotEmpty()) {
                 val cred = "${profile.camBasicUser.trim()}:${profile.camBasicPass}".toByteArray(Charsets.UTF_8)
-                out["Authorization"] = "Basic ${Base64Codec.encode(cred)}"
+                putHeaderIgnoreCase("Authorization", "Basic ${Base64Codec.encode(cred)}")
             }
             return out
         }

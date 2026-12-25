@@ -803,7 +803,7 @@ class ProtocolAndCryptoTest {
         )
         val customHeaders = Go2RtcClient.buildHeaders(profileCustom, isRemote = true)
         assertEquals("cam-secret-32", customHeaders["X-Cam-Key"])
-        assertNull(customHeaders["X-Gate-Key"])
+        assertEquals("gate-secret-32", customHeaders["X-Gate-Key"])
         val expectedBasic = "Basic " + Base64Codec.encode("viewer:pass123".toByteArray(Charsets.UTF_8))
         assertEquals(expectedBasic, customHeaders["Authorization"])
     }
@@ -2081,5 +2081,76 @@ class ProtocolAndCryptoTest {
         assertEquals("gate_courtyard", catalog.normalize(" GATE_COURTYARD "))
         assertEquals("庭院大门", catalog.labelOf("gate_courtyard"))
         assertTrue(catalog.resolveResId("gate_courtyard") != 0)
+    }
+
+    @Test
+    fun v2312_camProxyHeaders_adminParsing_andRbac() {
+        // 1. Go2RtcClient.buildHeaders: remote keeps WAF X-Gate-Key + CF-Access + independent X-Cam-Token
+        val profile = GateDeviceProfile(
+            id = "p1",
+            deviceId = "844693E6F7E0",
+            displayName = "大门",
+            slotId = 0,
+            role = KeyRole.ADMIN,
+            keyLabel = "Admin",
+            keyB64 = Base64Codec.encode(ByteArray(16) { it.toByte() }),
+            remoteUrl = "https://mj.example.com",
+            remoteHeaderName = "X-Gate-Key",
+            remoteHeaderValue = "waf-edge-key-value",
+            cfAccessClientId = "cf-id",
+            cfAccessClientSecret = "cf-secret",
+            camLanUrl = "http://192.168.0.250:1986",
+            camRemoteUrl = "https://cam.example.com",
+            camStreamSd = "cw500_sub",
+            camStreamHd = "cw500",
+            camReuseGateAuth = false,
+            camHeaderName = "X-Cam-Token",
+            camHeaderValue = "viewer-tok-123"
+        )
+        val remHdrs = com.mjgate.transport.Go2RtcClient.buildHeaders(profile, isRemote = true)
+        assertEquals("waf-edge-key-value", remHdrs["X-Gate-Key"])
+        assertEquals("cf-id", remHdrs["CF-Access-Client-Id"])
+        assertEquals("cf-secret", remHdrs["CF-Access-Client-Secret"])
+        assertEquals("viewer-tok-123", remHdrs["X-Cam-Token"])
+        assertEquals(4, remHdrs.size)
+
+        val lanHdrs = com.mjgate.transport.Go2RtcClient.buildHeaders(profile, isRemote = false)
+        assertEquals("viewer-tok-123", lanHdrs["X-Cam-Token"])
+        assertNull(lanHdrs["X-Gate-Key"])
+        assertNull(lanHdrs["CF-Access-Client-Id"])
+
+        // Same header name override replaces cleanly without duplicate keys
+        val overrideProfile = profile.copy(camHeaderName = "x-gate-key", camHeaderValue = "cam-override")
+        val ovHdrs = com.mjgate.transport.Go2RtcClient.buildHeaders(overrideProfile, isRemote = true)
+        assertEquals(1, ovHdrs.keys.count { it.equals("X-Gate-Key", ignoreCase = true) })
+        assertEquals("cam-override", ovHdrs["x-gate-key"])
+
+        // 2. CamProxyAdminClient helpers
+        assertEquals("http://192.168.0.250:1986", com.mjgate.transport.CamProxyAdminClient.replacePortWith1986("http://192.168.0.250:1984"))
+        assertEquals("http://192.168.0.250:1986", com.mjgate.transport.CamProxyAdminClient.replacePortWith1986("192.168.0.250:1984/"))
+        val parsedList = com.mjgate.transport.CamProxyAdminClient.parseTokenList(
+            """{"tokens":[{"id":"t1","name":"Car","role":"viewer","slot_hint":2,"revoked":false},{"id":"t2","name":"Admin","role":"admin","revoked":true}]}"""
+        )
+        assertEquals(2, parsedList.size)
+        assertEquals(2, parsedList[0].slotHint)
+        assertFalse(parsedList[0].revoked)
+        assertTrue(parsedList[1].revoked)
+        assertNull(parsedList[1].slotHint)
+
+        val issued = com.mjgate.transport.CamProxyAdminClient.parseIssuedToken(
+            """{"id":"t3","token":"tok_abc","name":"Mom","role":"viewer","slot_hint":3}"""
+        )
+        assertEquals("t3", issued.id)
+        assertEquals("tok_abc", issued.token)
+        assertEquals(3, issued.slotHint)
+
+        // 3. v1.0.11 key_reset_counts RBAC guard
+        assertTrue(RbacGuard.isAdminCommand("key_reset_counts"))
+        try {
+            RbacGuard.requireAdmin(KeyRole.USER, "key_reset_counts")
+            fail("USER must not invoke key_reset_counts")
+        } catch (e: GateApiException) {
+            assertEquals("ERR_FORBIDDEN", e.code)
+        }
     }
 }

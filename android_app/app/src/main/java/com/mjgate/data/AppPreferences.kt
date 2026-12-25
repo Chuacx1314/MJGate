@@ -231,6 +231,23 @@ class AppPreferences(context: Context) {
         prefs.edit().remove(localWifiPasswordKey(entry)).apply()
     }
 
+    /**
+     * Local-only MJCamProxy (:1986) Admin cam_token keyed by deviceId.
+     * NEVER written into ShareToken, backups, remote payloads, or AppEventLog.
+     */
+    fun getLocalCamAdminToken(deviceId: String): String =
+        prefs.getString(PREFIX_LOCAL_CAM_ADMIN_TOKEN + deviceId.trim().uppercase(), "").orEmpty()
+
+    fun setLocalCamAdminToken(deviceId: String, token: String) {
+        val k = PREFIX_LOCAL_CAM_ADMIN_TOKEN + deviceId.trim().uppercase()
+        val clean = token.trim()
+        if (clean.isEmpty()) {
+            prefs.edit().remove(k).apply()
+        } else {
+            prefs.edit().putString(k, clean).apply()
+        }
+    }
+
     companion object {
         private const val PREFS_NAME = "mjgate_prefs"
 
@@ -272,6 +289,7 @@ class AppPreferences(context: Context) {
         const val DEFAULT_UPDATE_URL = "https://github.com/Chuacx1314/MJGate"
 
         private const val PREFIX_LOCAL_WIFI_PASS = "local_home_wifi_pass_"
+        private const val PREFIX_LOCAL_CAM_ADMIN_TOKEN = "local_cam_admin_token_"
 
         fun localWifiPasswordKey(entry: com.mjgate.model.HomeWifiEntry): String =
             PREFIX_LOCAL_WIFI_PASS + if (entry.bssid.isNotEmpty()) {

@@ -75,7 +75,7 @@ object RbacGuard {
         "net_get", "net_set",
         "mqtt_get", "mqtt_set",
         "periph_get", "periph_set",
-        "key_list", "key_add", "key_del", "key_rename",
+        "key_list", "key_add", "key_del", "key_rename", "key_reset_counts",
         "logs_get",
         "ota_status", "ota_url", "ota_confirm", "ota_upload",
         "reboot", "factory_reset"

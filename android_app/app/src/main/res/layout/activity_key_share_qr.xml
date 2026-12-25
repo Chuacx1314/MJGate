@@ -176,6 +176,52 @@
                     </LinearLayout>
                     <androidx.appcompat.widget.SwitchCompat android:id="@+id/swIncludeCam" android:layout_width="wrap_content" android:layout_height="wrap_content" android:checked="false" android:thumb="@drawable/switch_thumb" app:track="@drawable/switch_track" />
                 </LinearLayout>
+                <LinearLayout
+                    android:id="@+id/rowCamProxyViewerMint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:paddingStart="18dp"
+                    android:paddingEnd="14dp"
+                    android:paddingBottom="12dp"
+                    android:visibility="gone">
+                    <TextView
+                        android:id="@+id/tvCamViewerTokenState"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="独立监控令牌：未签发"
+                        android:textColor="@color/mj_text_secondary"
+                        android:textSize="11sp" />
+                    <TextView
+                        android:id="@+id/btnMintCamViewer"
+                        android:layout_width="wrap_content"
+                        android:layout_height="28dp"
+                        android:background="@drawable/bg_pill_white"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="10dp"
+                        android:text="自动签发"
+                        android:textColor="@color/mj_on_white"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+                    <Space android:layout_width="6dp" android:layout_height="1dp" />
+                    <TextView
+                        android:id="@+id/btnPasteCamViewer"
+                        android:layout_width="wrap_content"
+                        android:layout_height="28dp"
+                        android:background="@drawable/bg_pill_tonal"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="10dp"
+                        android:text="手动填写"
+                        android:textColor="@color/mj_text_primary"
+                        android:textSize="11sp" />
+                </LinearLayout>
                 <View style="@style/MJGate.RowDivider" />
 
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingTop="14dp" android:paddingEnd="18dp" android:paddingBottom="14dp">

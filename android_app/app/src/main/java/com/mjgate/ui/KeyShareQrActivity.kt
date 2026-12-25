@@ -14,13 +14,16 @@ import android.os.Environment
 import android.os.PersistableBundle
 import android.provider.MediaStore
 import android.view.Gravity
+import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.launch
 import com.mjgate.R
 import com.mjgate.databinding.ActivityKeyShareQrBinding
 import com.mjgate.model.BleShareProtocol
@@ -79,6 +82,7 @@ class KeyShareQrActivity : AppCompatActivity() {
     private var camReuseGateAuth = true
     private var camBasicUser = ""
     private var camBasicPass = ""
+    private var issuedViewerCamToken = ""
     private var homeWifis: List<HomeWifiEntry> = emptyList()
     private var updateUrl: String? = null
     private var currentToken = ""
@@ -209,8 +213,30 @@ class KeyShareQrActivity : AppCompatActivity() {
         binding.swIncludeAp.setOnCheckedChangeListener { _, _ -> rebuildToken() }
         binding.swIncludeRemote.setOnCheckedChangeListener { _, _ -> rebuildToken() }
         binding.swIncludeGeo.setOnCheckedChangeListener { _, _ -> rebuildToken() }
-        binding.swIncludeCam.setOnCheckedChangeListener { _, _ -> rebuildToken() }
+        binding.swIncludeCam.setOnCheckedChangeListener { _, _ ->
+            updateCamViewerMintUi()
+            rebuildToken()
+        }
         binding.swIncludeHomeWifi.setOnCheckedChangeListener { _, _ -> rebuildToken() }
+        binding.btnMintCamViewer.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            mintViewerCamToken()
+        }
+        binding.btnPasteCamViewer.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            UiHelpers.showTextInputDialog(
+                context = this,
+                title = "填写 viewer 监控令牌",
+                initial = "",
+                hint = "粘贴从 :1986 签发的独立 viewer cam_token",
+                password = true
+            ) { raw ->
+                issuedViewerCamToken = raw.trim()
+                updateCamViewerMintUi()
+                rebuildToken()
+            }
+        }
+        updateCamViewerMintUi()
 
         binding.btnCopyToken.setOnClickListener {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -422,9 +448,17 @@ class KeyShareQrActivity : AppCompatActivity() {
             camRemoteUrl = if (binding.swIncludeCam.isChecked) camRemoteUrl.ifBlank { null } else null,
             camStreamSd = if (binding.swIncludeCam.isChecked) camStreamSd.ifBlank { null } else null,
             camStreamHd = if (binding.swIncludeCam.isChecked) camStreamHd.ifBlank { null } else null,
-            camHeaderName = if (binding.swIncludeCam.isChecked) camHeaderName.ifBlank { null } else null,
-            camHeaderValue = if (binding.swIncludeCam.isChecked) camHeaderValue.ifBlank { null } else null,
-            camReuseGateAuth = if (binding.swIncludeCam.isChecked) camReuseGateAuth else true,
+            camHeaderName = if (binding.swIncludeCam.isChecked) {
+                if (issuedViewerCamToken.isNotBlank()) com.mjgate.transport.CamProxyAdminClient.HEADER_CAM_TOKEN
+                else camHeaderName.ifBlank { null }
+            } else null,
+            camHeaderValue = if (binding.swIncludeCam.isChecked) {
+                if (issuedViewerCamToken.isNotBlank()) issuedViewerCamToken
+                else camHeaderValue.ifBlank { null }
+            } else null,
+            camReuseGateAuth = if (binding.swIncludeCam.isChecked) {
+                if (issuedViewerCamToken.isNotBlank()) false else camReuseGateAuth
+            } else true,
             camBasicUser = if (binding.swIncludeCam.isChecked) camBasicUser.ifBlank { null } else null,
             camBasicPass = if (binding.swIncludeCam.isChecked) camBasicPass.ifBlank { null } else null,
             homeWifis = if (binding.swIncludeHomeWifi.isChecked && homeWifis.isNotEmpty()) homeWifis else null,
@@ -440,6 +474,68 @@ class KeyShareQrActivity : AppCompatActivity() {
             "内容较长，建议点击放大高亮或改用蓝牙/扫车机码直传"
         } else {
             "点击二维码可全屏高亮放大（便于 20–30cm 对焦）"
+        }
+    }
+
+    private fun updateCamViewerMintUi() {
+        val show = binding.swIncludeCam.isChecked
+        binding.rowCamProxyViewerMint.visibility = if (show) View.VISIBLE else View.GONE
+        if (!show) return
+        binding.tvCamViewerTokenState.text = when {
+            issuedViewerCamToken.isNotBlank() -> "● 已绑定独立 viewer 令牌（cra=false · X-Cam-Token）"
+            camLanUrl.contains(":1986") && camReuseGateAuth -> "建议点「自动签发」独立 viewer 令牌（:1986）"
+            !camReuseGateAuth && camHeaderValue.isNotBlank() -> "将复用当前配置的独立监控令牌（建议重新签发）"
+            else -> "独立监控令牌：可选（:1986 代理需签发 viewer）"
+        }
+    }
+
+    private fun mintViewerCamToken() {
+        val app = application as com.mjgate.MJGateApp
+        val adminToken = app.prefs.getLocalCamAdminToken(deviceId)
+        val lanUrl = if (camLanUrl.isNotBlank()) {
+            com.mjgate.transport.CamProxyAdminClient.replacePortWith1986(camLanUrl)
+        } else {
+            com.mjgate.transport.CamProxyAdminClient.replacePortWith1986("")
+        }
+        if (adminToken.isBlank()) {
+            UiHelpers.showFeedback(
+                this,
+                "请先在「门控摄像头 → MJCamProxy (:1986)」填写本机 Admin 令牌",
+                com.mjgate.util.FeedbackKind.WARN
+            )
+            return
+        }
+        binding.btnMintCamViewer.isEnabled = false
+        lifecycleScope.launch {
+            try {
+                val issued = com.mjgate.transport.CamProxyAdminClient(this@KeyShareQrActivity).issueToken(
+                    lanBaseUrl = lanUrl,
+                    adminToken = adminToken,
+                    name = keyName,
+                    role = "viewer",
+                    slotHint = slotId
+                )
+                issuedViewerCamToken = issued.token
+                updateCamViewerMintUi()
+                rebuildToken()
+                UiHelpers.hapticConfirm(binding.btnMintCamViewer)
+                UiHelpers.showFeedback(
+                    this@KeyShareQrActivity,
+                    "已签发并写入独立 viewer 监控令牌",
+                    com.mjgate.util.FeedbackKind.SUCCESS
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                UiHelpers.hapticReject(binding.btnMintCamViewer)
+                UiHelpers.showFeedback(
+                    this@KeyShareQrActivity,
+                    "签发失败（需家庭内网直连 :1986）：${e.message}",
+                    com.mjgate.util.FeedbackKind.ERROR
+                )
+            } finally {
+                binding.btnMintCamViewer.isEnabled = true
+            }
         }
     }
 

@@ -3,44 +3,12 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- Ground baseline -->
+    <!-- Minimalist courtyard gate: twin flat-cap pillars + 4 wide breathable vertical openings + ground line -->
     <path
         android:fillColor="@android:color/transparent"
         android:strokeColor="#FFFFFF"
-        android:strokeWidth="1.5"
+        android:strokeWidth="1.75"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:pathData="M1.5,19.8h21" />
-    <!-- Left and right stepped flat-cap courtyard pillars -->
-    <path
-        android:fillColor="@android:color/transparent"
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="1.5"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M2.6,7.6v12.2M5.0,7.6v12.2M1.9,5.9h3.8v1.7h-3.8zM2.8,4.0h2.0v1.9h-2.0zM19.0,7.6v12.2M21.4,7.6v12.2M18.3,5.9h3.8v1.7h-3.8zM19.2,4.0h2.0v1.9h-2.0z" />
-    <!-- Sliding iron gate frame, middle horizontal rail, vertical bars (stops clean above motor) -->
-    <path
-        android:fillColor="@android:color/transparent"
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="1.5"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M5.0,8.2h14.0v10.2h-12.5M5.0,8.2v7.3M5.0,13.3h14.0M7.4,8.2v10.2M9.7,8.2v10.2M12.0,8.2v10.2M14.3,8.2v10.2M16.6,8.2v10.2" />
-    <!-- Bottom rollers -->
-    <path
-        android:fillColor="@android:color/transparent"
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="1.5"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M8.3,18.4h1.6v1.4h-1.6zM14.1,18.4h1.6v1.4h-1.6z" />
-    <!-- Left-bottom gate motor housing -->
-    <path
-        android:fillColor="@android:color/transparent"
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="1.5"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M4.2,15.5h2.3v4.3h-2.3z" />
+        android:pathData="M2,19.5h20M2.6,8v11.5M5.8,8v11.5M1.8,5.8h4.8v2.2h-4.8zM18.2,8v11.5M21.4,8v11.5M17.4,5.8h4.8v2.2h-4.8zM5.8,8.8h12.4M8.9,8.8v10.7M12,8.8v10.7M15.1,8.8v10.7" />
 </vector>
