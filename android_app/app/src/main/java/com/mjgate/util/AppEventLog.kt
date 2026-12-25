@@ -15,7 +15,7 @@ import java.util.concurrent.Executors
  * - Zero network upload; viewable/copyable/clearable from DiagnosticsActivity.
  */
 object AppEventLog {
-    const val MAX_ENTRIES = 250
+    const val MAX_ENTRIES = 800
     const val MAX_BYTES = 128 * 1024
     private const val FILE_NAME = "app_event_log.jsonl"
 

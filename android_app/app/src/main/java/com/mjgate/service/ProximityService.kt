@@ -185,6 +185,7 @@ class ProximityService : Service() {
                     if (state == BluetoothAdapter.STATE_OFF || state == BluetoothAdapter.STATE_TURNING_OFF) {
                         app.router.ble.stopContinuousPresenceListener("bt_off")
                     } else if (state == BluetoothAdapter.STATE_ON) {
+                        com.mjgate.transport.BleScanFallbackPolicy.reset()
                         mainHandler.removeCallbacks(bleWakeRunnable)
                         if (powerState.isTopwayMode) {
                             // Topway v85 disables BT on sleep and does not re-enable it itself;

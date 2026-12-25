@@ -27,6 +27,7 @@ import com.mjgate.model.RelayMode
 import com.mjgate.model.TransportLink
 import com.mjgate.model.TransportMode
 import com.mjgate.service.RfScanCoordinator
+import com.mjgate.util.AppEventLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -539,7 +540,13 @@ class TransportRouter(context: Context) {
                         return@withContext raced
                     }
                     tried.add(TransportLink.BLE)
-                    tried.add(TransportLink.LAN)
+                    // Only mark LAN already tried if Wi-Fi wasn't still coming up; if Wi-Fi just hit
+                    // HAS_IP/ACTIVE_LAN right as the race ended, allow an immediate fresh probe below!
+                    if (!TransitionalRacePolicy.isReadyForLanProbe(softAp.getWifiConnectStage())) {
+                        tried.add(TransportLink.LAN)
+                    } else {
+                        probeManager.invalidate(profile.id)
+                    }
                 }
 
                 // 1. Instant dispatch using fresh READY links (unified LAN > REMOTE > BLE > AP)
@@ -598,8 +605,25 @@ class TransportRouter(context: Context) {
         onProgress?.invoke("Wi-Fi 连接中 · 蓝牙并行尝试...")
 
         wifiJob = launch(Dispatchers.IO) {
-            val wifiReady = softAp.awaitWifiAvailable(TransitionalRacePolicy.TRANSITIONAL_WIFI_WAIT_MS)
-            if (!wifiReady || arbiter.isClaimed()) return@launch
+            val waitStartMs = System.currentTimeMillis()
+            var lastLoggedStage: WifiConnectStage? = null
+            val reachedStage = softAp.awaitWifiReadyOrHasIp { stage ->
+                if (stage != lastLoggedStage) {
+                    lastLoggedStage = stage
+                    AppEventLog.record("WIFI", "过渡等待阶段=${stage.name} (+${System.currentTimeMillis() - waitStartMs}ms)")
+                }
+                if (!arbiter.isClaimed()) {
+                    val label = if (TransitionalRacePolicy.isReadyForLanProbe(stage)) {
+                        TransitionalRacePolicy.stageLabel(stage)
+                    } else {
+                        "${TransitionalRacePolicy.stageLabel(stage)} · 蓝牙并行尝试..."
+                    }
+                    onProgress?.invoke(label)
+                }
+            }
+            val waitedMs = System.currentTimeMillis() - waitStartMs
+            AppEventLog.record("WIFI", "过渡等待结束 stage=${reachedStage.name} elapsed=${waitedMs}ms")
+            if (!TransitionalRacePolicy.isReadyForLanProbe(reachedStage) || arbiter.isClaimed()) return@launch
 
             val candidates = buildList {
                 if (profile.staticIp.isNotBlank()) add(profile.staticIp.trim())

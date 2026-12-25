@@ -297,23 +297,107 @@ class SoftApHelper(context: Context) {
     }
 
     /**
-     * Returns true when the OS Wi-Fi radio is actively authenticating / associating / completing
-     * the WPA handshake (meaning LAN is likely ~1-2s away from coming online).
+     * Accurately classifies current OS Wi-Fi sub-stage across Android 6.0.1–15:
+     * DISCONNECTED -> HANDSHAKING (WPA) -> DHCP (COMPLETED, ip==0) -> HAS_IP -> ACTIVE_LAN.
      */
-    fun isWifiActivelyConnecting(): Boolean {
-        val wm = wifiManager ?: return false
+    @Suppress("DEPRECATION")
+    fun getWifiConnectStage(): WifiConnectStage {
+        if (isWifiOrEthernetActive()) return WifiConnectStage.ACTIVE_LAN
+        val manager = cm
+        if (manager != null) {
+            try {
+                val anyWifiNet = manager.allNetworks.firstOrNull { net ->
+                    manager.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                }
+                if (anyWifiNet != null) {
+                    val hasIpv4 = manager.getLinkProperties(anyWifiNet)?.linkAddresses
+                        ?.any { la -> la.address is Inet4Address && !la.address.isLoopbackAddress } == true
+                    if (hasIpv4) return WifiConnectStage.HAS_IP
+                }
+            } catch (_: Exception) {
+            }
+        }
+        val wm = wifiManager ?: return WifiConnectStage.DISCONNECTED
         return try {
-            @Suppress("DEPRECATION")
-            when (wm.connectionInfo?.supplicantState) {
+            val info = wm.connectionInfo ?: return WifiConnectStage.DISCONNECTED
+            when (info.supplicantState) {
+                SupplicantState.COMPLETED -> if (info.ipAddress != 0) WifiConnectStage.HAS_IP else WifiConnectStage.DHCP
                 SupplicantState.AUTHENTICATING,
                 SupplicantState.ASSOCIATING,
                 SupplicantState.ASSOCIATED,
                 SupplicantState.FOUR_WAY_HANDSHAKE,
-                SupplicantState.GROUP_HANDSHAKE -> true
-                else -> false
+                SupplicantState.GROUP_HANDSHAKE -> WifiConnectStage.HANDSHAKING
+                else -> WifiConnectStage.DISCONNECTED
             }
         } catch (_: Exception) {
-            false
+            WifiConnectStage.DISCONNECTED
+        }
+    }
+
+    /**
+     * Returns true when the OS Wi-Fi radio is actively authenticating / associating / completing
+     * the WPA handshake OR obtaining a DHCP lease (meaning LAN is likely ~1-3s away).
+     */
+    fun isWifiActivelyConnecting(): Boolean =
+        TransitionalRacePolicy.isActivelyConnecting(getWifiConnectStage())
+
+    /**
+     * Stage-aware wait for Wi-Fi readiness:
+     * - Returns immediately on HAS_IP or ACTIVE_LAN (never stalls waiting for activeNetwork switch).
+     * - Dynamically extends wait deadline from 4.5s to 8.0s while in HANDSHAKING or DHCP.
+     * - Combines NetworkCallback.onAvailable with a lightweight 250ms stage poll for API 23 reliability.
+     */
+    suspend fun awaitWifiReadyOrHasIp(
+        onStageChanged: ((WifiConnectStage) -> Unit)? = null
+    ): WifiConnectStage {
+        var lastStage = getWifiConnectStage()
+        onStageChanged?.invoke(lastStage)
+        if (TransitionalRacePolicy.isReadyForLanProbe(lastStage)) return lastStage
+
+        val startMs = SystemClock.elapsedRealtime()
+        var deadlineMs = startMs + TransitionalRacePolicy.waitTimeoutForStage(lastStage)
+        val callbackReady = AtomicBoolean(false)
+        val manager = cm
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                callbackReady.set(true)
+            }
+        }
+        if (manager != null) {
+            try {
+                val request = NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .build()
+                manager.registerNetworkCallback(request, cb)
+            } catch (_: Exception) {
+            }
+        }
+        try {
+            while (true) {
+                val cur = getWifiConnectStage()
+                if (cur != lastStage) {
+                    lastStage = cur
+                    onStageChanged?.invoke(cur)
+                }
+                if (callbackReady.get()) {
+                    return WifiConnectStage.ACTIVE_LAN
+                }
+                if (TransitionalRacePolicy.isReadyForLanProbe(cur)) {
+                    return cur
+                }
+                val wantedDeadline = startMs + TransitionalRacePolicy.waitTimeoutForStage(cur)
+                if (wantedDeadline > deadlineMs) deadlineMs = wantedDeadline
+                val now = SystemClock.elapsedRealtime()
+                if (now >= deadlineMs) return cur
+                kotlinx.coroutines.delay(minOf(250L, deadlineMs - now))
+            }
+        } finally {
+            if (manager != null) {
+                try {
+                    manager.unregisterNetworkCallback(cb)
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 

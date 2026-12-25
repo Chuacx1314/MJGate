@@ -428,7 +428,7 @@ class LogShareBleTransport(context: Context) {
         val done = CompletableDeferred<Unit>()
         var scanErrorCode: Int? = null
 
-        if (scanner != null) {
+        if (scanner != null && !BleScanFallbackPolicy.shouldPreferLegacy()) {
             val cb = object : ScanCallback() {
                 override fun onScanResult(callbackType: Int, result: ScanResult) {
                     val dev = result.device ?: return
@@ -461,12 +461,20 @@ class LogShareBleTransport(context: Context) {
                 throw e
             } catch (_: Exception) {
             } finally {
-                try { scanner.stopScan(cb) } catch (_: Exception) {}
+                if (scanErrorCode == null) {
+                    try { scanner.stopScan(cb) } catch (_: Exception) {}
+                }
             }
-            scanErrorCode?.let {
-                throw GateApiException("ERR_BLE_SCAN", BleTimingProfile.formatScanError(it))
+            val err = scanErrorCode
+            if (err == null) {
+                return@withContext found.values.sortedByDescending { it.rssi }
             }
-            return@withContext found.values.sortedByDescending { it.rssi }
+            if (BleScanFallbackPolicy.shouldFallbackToLegacy(err)) {
+                BleScanFallbackPolicy.recordLegacyFallback(err)
+                AppEventLog.record("LOGTX", "日志扫描 code=$err，自动回退 legacy startLeScan")
+            } else {
+                throw GateApiException("ERR_BLE_SCAN", BleTimingProfile.formatScanError(err))
+            }
         }
 
         // Legacy API 23 fallback

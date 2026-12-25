@@ -401,7 +401,8 @@ class LinkProbeManager(
         val now = System.currentTimeMillis()
         val geoCheck = geo.evaluateCurrentZone(profile)
         val isFar = (geoCheck.zone == GeoZone.FAR)
-        val hasWifiOrEth = softAp.isWifiOrEthernetActive()
+        val hasWifiOrEth = softAp.isWifiOrEthernetActive() ||
+            TransitionalRacePolicy.isReadyForLanProbe(softAp.getWifiConnectStage())
         val hasVpn = softAp.isVpnActive()
         val hasInternet = softAp.hasInternetCapability()
 

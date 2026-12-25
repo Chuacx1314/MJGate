@@ -470,7 +470,7 @@ class KeyShareBleTransport(context: Context) {
         val scanner = try { adapter.bluetoothLeScanner } catch (_: Exception) { null }
         val found = LinkedHashMap<String, DiscoveredShareSender>()
 
-        if (scanner == null) {
+        if (scanner == null || BleScanFallbackPolicy.shouldPreferLegacy()) {
             return@withContext legacyScanSenders(adapter, timeoutMs, found, onFound)
         }
         val scanFailure = CompletableDeferred<Int>()
@@ -499,6 +499,7 @@ class KeyShareBleTransport(context: Context) {
             }
         }
 
+        var recordedScanErr: Int? = null
         try {
             val settings = ScanSettings.Builder()
                 .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
@@ -507,6 +508,12 @@ class KeyShareBleTransport(context: Context) {
             scanner.startScan(null, settings, cb)
             val errCode = withTimeoutOrNull(timeoutMs) { scanFailure.await() }
             if (errCode != null) {
+                recordedScanErr = errCode
+                if (BleScanFallbackPolicy.shouldFallbackToLegacy(errCode)) {
+                    BleScanFallbackPolicy.recordLegacyFallback(errCode)
+                    com.mjgate.util.AppEventLog.record("BLE", "传钥匙扫描 code=$errCode，自动回退 legacy startLeScan")
+                    return@withContext legacyScanSenders(adapter, timeoutMs, found, onFound)
+                }
                 throw GateApiException("ERR_BLE_SCAN", BleGattTransport.formatScanError(errCode))
             }
         } catch (e: CancellationException) {
@@ -517,9 +524,11 @@ class KeyShareBleTransport(context: Context) {
             try { scanner.stopScan(cb) } catch (_: Exception) {}
             return@withContext legacyScanSenders(adapter, timeoutMs, found, onFound)
         } finally {
-            try {
-                scanner.stopScan(cb)
-            } catch (_: Exception) {
+            if (recordedScanErr == null) {
+                try {
+                    scanner.stopScan(cb)
+                } catch (_: Exception) {
+                }
             }
         }
         synchronized(found) {

@@ -2363,4 +2363,58 @@ class ProtocolAndCryptoTest {
         val ack = com.mjgate.model.BleLogTransferProtocol.sealAck(pin, nonce, sample.length)
         assertEquals(sample.length, com.mjgate.model.BleLogTransferProtocol.openVerifiedAck(pin, nonce, ack))
     }
+
+    @Test
+    fun v2318_bleScanFallbackPolicy_wifiStages_andLogCapacity() {
+        var fakeNow = 100_000L
+        com.mjgate.transport.BleScanFallbackPolicy.clockMs = { fakeNow }
+        com.mjgate.transport.BleScanFallbackPolicy.reset()
+        try {
+            assertFalse(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacy())
+            assertTrue(com.mjgate.transport.BleScanFallbackPolicy.shouldFallbackToLegacy(2))
+            assertTrue(com.mjgate.transport.BleScanFallbackPolicy.shouldFallbackToLegacy(3))
+            assertTrue(com.mjgate.transport.BleScanFallbackPolicy.shouldFallbackToLegacy(5))
+            assertFalse(com.mjgate.transport.BleScanFallbackPolicy.shouldFallbackToLegacy(1))
+            assertFalse(com.mjgate.transport.BleScanFallbackPolicy.shouldFallbackToLegacy(6))
+
+            // Non-fallback error does not activate sticky legacy mode
+            com.mjgate.transport.BleScanFallbackPolicy.recordLegacyFallback(6)
+            assertFalse(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacy())
+
+            // code=2 switches process to legacy for 60s
+            com.mjgate.transport.BleScanFallbackPolicy.recordLegacyFallback(2)
+            assertTrue(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacy())
+            fakeNow += com.mjgate.transport.BleScanFallbackPolicy.LEGACY_STICKY_MS - 1L
+            assertTrue(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacy())
+            fakeNow += 1L
+            assertFalse(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacy())
+
+            // reset() clears immediately (e.g. Bluetooth STATE_ON)
+            com.mjgate.transport.BleScanFallbackPolicy.recordLegacyFallback(2)
+            assertTrue(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacy())
+            com.mjgate.transport.BleScanFallbackPolicy.reset()
+            assertFalse(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacy())
+        } finally {
+            com.mjgate.transport.BleScanFallbackPolicy.clockMs = { System.currentTimeMillis() }
+            com.mjgate.transport.BleScanFallbackPolicy.reset()
+        }
+
+        // Wi-Fi stage-aware wait timeouts & immediate LAN probe checks
+        val p = com.mjgate.transport.TransitionalRacePolicy
+        assertEquals(4_500L, p.waitTimeoutForStage(com.mjgate.transport.WifiConnectStage.DISCONNECTED))
+        assertEquals(8_000L, p.waitTimeoutForStage(com.mjgate.transport.WifiConnectStage.HANDSHAKING))
+        assertEquals(8_000L, p.waitTimeoutForStage(com.mjgate.transport.WifiConnectStage.DHCP))
+        assertEquals(0L, p.waitTimeoutForStage(com.mjgate.transport.WifiConnectStage.HAS_IP))
+        assertEquals(0L, p.waitTimeoutForStage(com.mjgate.transport.WifiConnectStage.ACTIVE_LAN))
+        assertTrue(p.isActivelyConnecting(com.mjgate.transport.WifiConnectStage.HANDSHAKING))
+        assertTrue(p.isActivelyConnecting(com.mjgate.transport.WifiConnectStage.DHCP))
+        assertFalse(p.isActivelyConnecting(com.mjgate.transport.WifiConnectStage.DISCONNECTED))
+        assertTrue(p.isReadyForLanProbe(com.mjgate.transport.WifiConnectStage.HAS_IP))
+        assertTrue(p.isReadyForLanProbe(com.mjgate.transport.WifiConnectStage.ACTIVE_LAN))
+        assertFalse(p.isReadyForLanProbe(com.mjgate.transport.WifiConnectStage.DHCP))
+
+        // AppEventLog expanded to 800 entries while keeping 128 KB byte cap
+        assertEquals(800, com.mjgate.util.AppEventLog.MAX_ENTRIES)
+        assertEquals(128 * 1024, com.mjgate.util.AppEventLog.MAX_BYTES)
+    }
 }

@@ -19,9 +19,38 @@ class PreSendArbiter {
     fun isClaimed(): Boolean = claimed.get() != null
 }
 
+enum class WifiConnectStage {
+    DISCONNECTED,
+    HANDSHAKING,
+    DHCP,
+    HAS_IP,
+    ACTIVE_LAN
+}
+
 object TransitionalRacePolicy {
     const val TRANSITIONAL_WIFI_WAIT_MS = 4_500L
+    const val TRANSITIONAL_WIFI_ACTIVE_WAIT_MS = 8_000L
     const val WIFI_HANDSHAKE_HEADSTART_MS = 1_200L
+
+    fun waitTimeoutForStage(stage: WifiConnectStage): Long = when (stage) {
+        WifiConnectStage.HANDSHAKING, WifiConnectStage.DHCP -> TRANSITIONAL_WIFI_ACTIVE_WAIT_MS
+        WifiConnectStage.HAS_IP, WifiConnectStage.ACTIVE_LAN -> 0L
+        WifiConnectStage.DISCONNECTED -> TRANSITIONAL_WIFI_WAIT_MS
+    }
+
+    fun isActivelyConnecting(stage: WifiConnectStage): Boolean =
+        stage == WifiConnectStage.HANDSHAKING || stage == WifiConnectStage.DHCP
+
+    fun isReadyForLanProbe(stage: WifiConnectStage): Boolean =
+        stage == WifiConnectStage.HAS_IP || stage == WifiConnectStage.ACTIVE_LAN
+
+    fun stageLabel(stage: WifiConnectStage): String = when (stage) {
+        WifiConnectStage.DISCONNECTED -> "Wi-Fi 连接中"
+        WifiConnectStage.HANDSHAKING -> "Wi-Fi 握手中"
+        WifiConnectStage.DHCP -> "DHCP 获取 IP 中"
+        WifiConnectStage.HAS_IP -> "已获 IP，正在连接局域网..."
+        WifiConnectStage.ACTIVE_LAN -> "Wi-Fi 已连，改走局域网..."
+    }
 
     /**
      * Enables the parallel Wi-Fi/LAN + BLE pre-send race ONLY in car AUTO mode when Wi-Fi
