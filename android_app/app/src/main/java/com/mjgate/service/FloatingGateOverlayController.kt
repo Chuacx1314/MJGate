@@ -58,6 +58,7 @@ class FloatingGateOverlayController(
     private var params: WindowManager.LayoutParams? = null
     private var expanded = false
     private var isHiding = false
+    private var isCollapsing = false
     private var snapAnimator: ValueAnimator? = null
     private var windowTransitionAnimator: ValueAnimator? = null
     private var activeProfile: GateDeviceProfile? = null
@@ -349,10 +350,12 @@ class FloatingGateOverlayController(
             v.findViewById(R.id.bgIslandCh2)
         )
         if (rootView === v) {
+            resetSurfaceTransforms(v)
             rootView = null
             params = null
             expanded = false
             isHiding = false
+            isCollapsing = false
         }
         try {
             wm.removeViewImmediate(v)
@@ -711,12 +714,23 @@ class FloatingGateOverlayController(
         icon.imageTintList = ColorStateList.valueOf(ContextCompat.getColor(context, tintRes))
     }
 
+    private fun resetSurfaceTransforms(root: View) {
+        listOf(R.id.sysFloatBall, R.id.sysFloatExpanded, R.id.sysFloatIsland).forEach { id ->
+            root.findViewById<View>(id)?.apply {
+                animate().cancel()
+                alpha = 1f
+                scaleX = 1f
+                scaleY = 1f
+                translationY = 0f
+            }
+        }
+    }
+
     private fun setExpanded(expand: Boolean, animate: Boolean = true) {
         val v = rootView ?: return
         val lp = params ?: return
         snapAnimator?.cancel()
         snapAnimator = null
-        expanded = expand
         mainHandler.removeCallbacks(autoCollapseRunnable)
 
         val ball = v.findViewById<View>(R.id.sysFloatBall)
@@ -724,36 +738,136 @@ class FloatingGateOverlayController(
         val island = v.findViewById<View>(R.id.sysFloatIsland)
         val useIsland = prefs.floatingExpandStyle == AppPreferences.EXPAND_ISLAND
 
-        ball.visibility = if (expand) View.GONE else View.VISIBLE
-        capsule.visibility = if (expand && !useIsland) View.VISIBLE else View.GONE
-        island.visibility = if (expand && useIsland) View.VISIBLE else View.GONE
-
-        updateWindowFlagsForState(isExpanded = expand)
-        if (expand) {
-            positionExpandedView()
-            if (animate) {
-                val target = if (useIsland) island else capsule
-                target.animate().cancel()
-                target.alpha = 0f
-                target.translationY = if (useIsland) -UiHelpers.dp(context, 14).toFloat() else 0f
-                target.animate().alpha(1f).translationY(0f).setDuration(160L)
-                    .setInterpolator(DecelerateInterpolator()).start()
+        if (!animate || isHiding) {
+            isCollapsing = false
+            expanded = expand
+            resetSurfaceTransforms(v)
+            ball.visibility = if (expand) View.GONE else View.VISIBLE
+            capsule.visibility = if (expand && !useIsland) View.VISIBLE else View.GONE
+            island.visibility = if (expand && useIsland) View.VISIBLE else View.GONE
+            updateWindowFlagsForState(isExpanded = expand)
+            if (expand) {
+                positionExpandedView()
+                scheduleAutoCollapseIfEnabled(IDLE_COLLAPSE_MS)
+            } else {
+                updateCollapsedPosition()
             }
-            scheduleAutoCollapseIfEnabled(IDLE_COLLAPSE_MS)
-        } else {
-            updateCollapsedPosition()
-        }
-
-        if (!v.isAttachedToWindow) {
-            v.post {
-                if (rootView === v && v.isAttachedToWindow) {
-                    if (expanded) positionExpandedView() else updateCollapsedPosition()
+            if (!v.isAttachedToWindow) {
+                v.post {
+                    if (rootView === v && v.isAttachedToWindow) {
+                        if (expanded) positionExpandedView() else updateCollapsedPosition()
+                    }
                 }
             }
+            if (lp.width == -99) return
+            return
         }
 
-        // Guard unused warning if detached
-        if (lp.width == -99) return
+        if (expand) {
+            isCollapsing = false
+            expanded = true
+            resetSurfaceTransforms(v)
+            ball.visibility = View.GONE
+            capsule.visibility = if (!useIsland) View.VISIBLE else View.GONE
+            island.visibility = if (useIsland) View.VISIBLE else View.GONE
+            updateWindowFlagsForState(isExpanded = true)
+            positionExpandedView()
+
+            val target = if (useIsland) island else capsule
+            target.pivotX = (target.width / 2f).takeIf { it > 0f } ?: UiHelpers.dp(context, 120).toFloat()
+            target.pivotY = if (useIsland) 0f else (target.height / 2f).coerceAtLeast(0f)
+            target.alpha = 0f
+            target.scaleX = if (useIsland) 0.84f else 0.86f
+            target.scaleY = if (useIsland) 0.84f else 0.86f
+            target.translationY = if (useIsland) -UiHelpers.dp(context, 18).toFloat() else 0f
+            target.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .translationY(0f)
+                .setDuration(200L)
+                .setInterpolator(DecelerateInterpolator(1.5f))
+                .withEndAction {
+                    if (rootView === v && expanded && !isHiding && !isCollapsing) {
+                        target.alpha = 1f
+                        target.scaleX = 1f
+                        target.scaleY = 1f
+                        target.translationY = 0f
+                    }
+                }
+                .start()
+            scheduleAutoCollapseIfEnabled(IDLE_COLLAPSE_MS)
+        } else {
+            if (!expanded && ball.visibility == View.VISIBLE && !isCollapsing) {
+                updateCollapsedPosition()
+                return
+            }
+            if (isCollapsing) return
+            val exiting = when {
+                island.visibility == View.VISIBLE -> island
+                capsule.visibility == View.VISIBLE -> capsule
+                else -> null
+            }
+            if (exiting == null) {
+                isCollapsing = false
+                expanded = false
+                resetSurfaceTransforms(v)
+                ball.visibility = View.VISIBLE
+                updateWindowFlagsForState(isExpanded = false)
+                updateCollapsedPosition()
+                return
+            }
+
+            isCollapsing = true
+            expanded = false
+            val exitingIsland = (exiting === island)
+            exiting.animate().cancel()
+            ball.animate().cancel()
+            exiting.pivotX = (exiting.width / 2f).takeIf { it > 0f } ?: UiHelpers.dp(context, 120).toFloat()
+            exiting.pivotY = if (exitingIsland) 0f else (exiting.height / 2f).coerceAtLeast(0f)
+            exiting.animate()
+                .alpha(0f)
+                .scaleX(0.80f)
+                .scaleY(0.80f)
+                .translationY(if (exitingIsland) -UiHelpers.dp(context, 18).toFloat() else 0f)
+                .setDuration(180L)
+                .setInterpolator(AccelerateInterpolator(1.3f))
+                .withEndAction {
+                    if (rootView !== v || isHiding || expanded || !isCollapsing) {
+                        return@withEndAction
+                    }
+                    isCollapsing = false
+                    exiting.alpha = 1f
+                    exiting.scaleX = 1f
+                    exiting.scaleY = 1f
+                    exiting.translationY = 0f
+                    island.visibility = View.GONE
+                    capsule.visibility = View.GONE
+
+                    ball.visibility = View.VISIBLE
+                    ball.alpha = 0f
+                    ball.scaleX = 0.65f
+                    ball.scaleY = 0.65f
+                    ball.translationY = 0f
+                    updateWindowFlagsForState(isExpanded = false)
+                    updateCollapsedPosition()
+                    ball.animate()
+                        .alpha(1f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(190L)
+                        .setInterpolator(DecelerateInterpolator(1.5f))
+                        .withEndAction {
+                            if (rootView === v && !expanded && !isHiding) {
+                                ball.alpha = 1f
+                                ball.scaleX = 1f
+                                ball.scaleY = 1f
+                            }
+                        }
+                        .start()
+                }
+                .start()
+        }
     }
 
     private fun updateWindowFlagsForState(isExpanded: Boolean) {

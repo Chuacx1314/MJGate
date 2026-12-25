@@ -27,7 +27,7 @@ enum class ButtonCircleStyle(val wireCode: String, val label: String) {
 }
 
 /**
- * Built-in 11-icon monochrome vector library matching MJGate Calm Monochrome.
+ * Built-in 12-icon monochrome vector library matching MJGate Calm Monochrome (4x3 grid).
  * Short stable IDs are serialized into ShareToken (MJG1:) and local device profiles.
  */
 object GateIconCatalog {
@@ -38,6 +38,7 @@ object GateIconCatalog {
         GateIconItem("gate_double", "双开门", R.drawable.ic_gate_double),
         GateIconItem("gate_single", "单扇门", R.drawable.ic_gate_single),
         GateIconItem("gate_iron", "铁门", R.drawable.ic_gate_iron),
+        GateIconItem("gate_courtyard", "庭院大门", R.drawable.ic_gate_courtyard),
         GateIconItem("garage", "车库门", R.drawable.ic_garage),
         GateIconItem("barrier", "道闸", R.drawable.ic_barrier),
         GateIconItem("lock", "门锁", R.drawable.ic_lock),

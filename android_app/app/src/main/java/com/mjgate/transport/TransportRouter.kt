@@ -181,12 +181,38 @@ class TransportRouter(context: Context) {
         val plaintext = payloadJson.toByteArray(Charsets.UTF_8)
         val key = profile.keyBytes()
         val errors = ArrayList<String>()
+        val chPart = args?.takeIf { it.has("ch") }?.let { " CH${it.optInt("ch")}" }.orEmpty()
+        val cmdTag = "$cmd$chPart (mode=${mode.shortLabel})"
+
+        fun logCmdSuccess(res: CommandResult): CommandResult {
+            if (mutating) {
+                val triedPart = if (errors.isNotEmpty()) " prevErr=[${errors.joinToString(" | ")}]" else ""
+                com.mjgate.util.AppEventLog.record(
+                    "CMD",
+                    "成功 $cmdTag link=${res.link.shortCode} rtt=${res.latencyMs}ms$triedPart"
+                )
+            }
+            return res
+        }
+
+        fun logCmdFailure(err: Throwable) {
+            if (mutating) {
+                val raw = "${err.javaClass.simpleName}: ${err.message.orEmpty()}"
+                val detailPart = if (errors.isNotEmpty() && !raw.contains(errors.first())) {
+                    " links=[${errors.joinToString(" | ")}]"
+                } else {
+                    ""
+                }
+                com.mjgate.util.AppEventLog.record("CMD", "失败 $cmdTag raw=$raw$detailPart")
+            }
+        }
 
         fun cacheFwIfPresent(res: CommandResult) {
             if (cmd == "status" || cmd == "ota_status") {
                 val fw = res.json.optString("fw", "").trim()
                 if (fw.isNotBlank()) repo.updateCachedFwVersion(profile.id, fw)
             }
+            logCmdSuccess(res)
         }
 
         suspend fun tryBle(): CommandResult? {
@@ -229,14 +255,25 @@ class TransportRouter(context: Context) {
                     endpoint = profile.deviceId
                 ).also { cacheFwIfPresent(it) }
             } catch (e: GateApiException) {
-                if (isTerminalDeviceError(e.code)) throw e
-                if (mutating && frameSent) throw GateApiException("ERR_DELIVERY_UNKNOWN", "蓝牙指令已发出但未收到回执，为防双触发已停止重试")
-                errors.add("BLE: ${e.code}")
+                if (isTerminalDeviceError(e.code)) {
+                    logCmdFailure(e)
+                    throw e
+                }
+                if (mutating && frameSent) {
+                    val ex = GateApiException("ERR_DELIVERY_UNKNOWN", "蓝牙指令已发出但未收到回执，为防双触发已停止重试")
+                    logCmdFailure(ex)
+                    throw ex
+                }
+                errors.add("BLE: ${e.message ?: e.code}")
                 probeManager.markFailed(profile.id, TransportLink.BLE, e.code)
                 null
             } catch (e: Exception) {
-                if (mutating && frameSent) throw GateApiException("ERR_DELIVERY_UNKNOWN", "蓝牙指令已发出但回执中断，为防双触发已停止重试")
-                errors.add("BLE: ${e.message}")
+                if (mutating && frameSent) {
+                    val ex = GateApiException("ERR_DELIVERY_UNKNOWN", "蓝牙指令已发出但回执中断，为防双触发已停止重试")
+                    logCmdFailure(ex)
+                    throw ex
+                }
+                errors.add("BLE: ${e.javaClass.simpleName}: ${e.message}")
                 probeManager.markFailed(profile.id, TransportLink.BLE, e.message ?: "失败")
                 null
             }
@@ -250,13 +287,24 @@ class TransportRouter(context: Context) {
                 cacheFwIfPresent(res)
                 res
             } catch (e: GateApiException) {
-                if (isTerminalDeviceError(e.code)) throw e
-                if (mutating && frameSent) throw GateApiException("ERR_DELIVERY_UNKNOWN", "局域网指令已发出但未收到回执，为防双触发已停止重试")
-                errors.add("LAN($host): ${e.code}")
+                if (isTerminalDeviceError(e.code)) {
+                    logCmdFailure(e)
+                    throw e
+                }
+                if (mutating && frameSent) {
+                    val ex = GateApiException("ERR_DELIVERY_UNKNOWN", "局域网指令已发出但未收到回执，为防双触发已停止重试")
+                    logCmdFailure(ex)
+                    throw ex
+                }
+                errors.add("LAN($host): ${e.message ?: e.code}")
                 null
             } catch (e: Exception) {
-                if (mutating && frameSent) throw GateApiException("ERR_DELIVERY_UNKNOWN", "局域网指令已发出但回执中断，为防双触发已停止重试")
-                errors.add("LAN($host): ${e.message}")
+                if (mutating && frameSent) {
+                    val ex = GateApiException("ERR_DELIVERY_UNKNOWN", "局域网指令已发出但回执中断，为防双触发已停止重试")
+                    logCmdFailure(ex)
+                    throw ex
+                }
+                errors.add("LAN($host): ${e.javaClass.simpleName}: ${e.message}")
                 null
             }
         }
@@ -306,17 +354,35 @@ class TransportRouter(context: Context) {
                     endpoint = RemoteTunnelTransport.extractHostDisplay(profile.remoteUrl)
                 ).also { cacheFwIfPresent(it) }
             } catch (e: GateApiException) {
-                if (isTerminalDeviceError(e.code)) throw e
-                if (mutating && frameSent) throw GateApiException("ERR_DELIVERY_UNKNOWN", "远程指令已发出但未收到回执，为防双触发已停止重试")
-                errors.add("REM: ${e.detail}")
+                if (isTerminalDeviceError(e.code)) {
+                    logCmdFailure(e)
+                    throw e
+                }
+                if (mutating && frameSent) {
+                    val ex = GateApiException("ERR_DELIVERY_UNKNOWN", "远程指令已发出但未收到回执，为防双触发已停止重试")
+                    logCmdFailure(ex)
+                    throw ex
+                }
+                errors.add("REM: ${e.message ?: e.detail}")
                 probeManager.markFailed(profile.id, TransportLink.REMOTE, e.detail)
-                if (strictMode) throw e
+                if (strictMode) {
+                    logCmdFailure(e)
+                    throw e
+                }
                 null
             } catch (e: Exception) {
-                if (mutating && frameSent) throw GateApiException("ERR_DELIVERY_UNKNOWN", "远程指令已发出但回执中断，为防双触发已停止重试")
-                errors.add("REM: ${e.message}")
+                if (mutating && frameSent) {
+                    val ex = GateApiException("ERR_DELIVERY_UNKNOWN", "远程指令已发出但回执中断，为防双触发已停止重试")
+                    logCmdFailure(ex)
+                    throw ex
+                }
+                errors.add("REM: ${e.javaClass.simpleName}: ${e.message}")
                 probeManager.markFailed(profile.id, TransportLink.REMOTE, e.message ?: "失败")
-                if (strictMode) throw GateApiException("ERR_REMOTE_UNREACHABLE", e.message ?: "远程通道连接失败")
+                if (strictMode) {
+                    val ex = GateApiException("ERR_REMOTE_UNREACHABLE", e.message ?: "远程通道连接失败")
+                    logCmdFailure(ex)
+                    throw ex
+                }
                 null
             }
         }
@@ -412,20 +478,28 @@ class TransportRouter(context: Context) {
         when (mode) {
             TransportMode.BLE -> {
                 tryBle()?.let { return@withContext it }
-                throw GateApiException("ERR_UNREACHABLE", errors.joinToString("; ").ifBlank { "仅蓝牙模式：无法连接" })
+                val ex = GateApiException("ERR_UNREACHABLE", errors.joinToString("; ").ifBlank { "仅蓝牙模式：无法连接" })
+                logCmdFailure(ex)
+                throw ex
             }
             TransportMode.LAN -> {
                 tryLanManual()?.let { return@withContext it }
-                throw GateApiException("ERR_UNREACHABLE", errors.joinToString("; ").ifBlank { "仅 LAN 模式：无法连接" })
+                val ex = GateApiException("ERR_UNREACHABLE", errors.joinToString("; ").ifBlank { "仅 LAN 模式：无法连接" })
+                logCmdFailure(ex)
+                throw ex
             }
             TransportMode.AP -> {
                 trySoftAp(allowConnectDialog = allowSoftAp)?.let { return@withContext it }
                 val fallbackMsg = if (!allowSoftAp) "当前锁定 AP 模式，请点击按钮发起连接" else "仅 AP 模式：无法连接"
-                throw GateApiException("ERR_UNREACHABLE", errors.joinToString("; ").ifBlank { fallbackMsg })
+                val ex = GateApiException("ERR_UNREACHABLE", errors.joinToString("; ").ifBlank { fallbackMsg })
+                logCmdFailure(ex)
+                throw ex
             }
             TransportMode.REMOTE -> {
                 tryRemote(strictMode = true)?.let { return@withContext it }
-                throw GateApiException("ERR_UNREACHABLE", errors.joinToString("; ").ifBlank { "仅远程模式：无法连接" })
+                val ex = GateApiException("ERR_UNREACHABLE", errors.joinToString("; ").ifBlank { "仅远程模式：无法连接" })
+                logCmdFailure(ex)
+                throw ex
             }
             TransportMode.AUTO -> {
                 // 0. Fast reuse of active persistent SoftAP session
@@ -496,7 +570,9 @@ class TransportRouter(context: Context) {
                     }
                 }
 
-                throw GateApiException("ERR_UNREACHABLE", errors.joinToString("; ").ifBlank { "无法连接门控设备" })
+                val ex = GateApiException("ERR_UNREACHABLE", errors.joinToString("; ").ifBlank { "无法连接门控设备" })
+                logCmdFailure(ex)
+                throw ex
             }
         }
     }

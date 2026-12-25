@@ -177,7 +177,7 @@ object ErrorMessageFormatter {
                 detailLine = "${cleanDetail.ifBlank { "远程 HTTPS 无法连接" }} ($cleanCode)",
                 code = cleanCode
             )
-            cleanCode == "ERR_OFFLINE" -> FormattedError(
+            cleanCode == "ERR_OFFLINE" || cleanCode == "ERR_UNREACHABLE" -> FormattedError(
                 shortLine = "所有通道均不可达，请点此看诊断 ($cleanCode)",
                 detailLine = cleanDetail.ifBlank { "LAN / BLE / 远程均未响应，请检查网络或打开诊断日志" },
                 code = cleanCode

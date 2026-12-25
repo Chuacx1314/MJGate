@@ -42,7 +42,9 @@ class GateInternalTriggerReceiver : BroadcastReceiver() {
                 )
                 val label = if (ch == 1) dev.ch1Label else dev.ch2Label
                 app.repo.setLastEventText("最近：$source · $label · ${res.link.shortCode} · 刚刚")
-            } catch (_: Exception) {
+                com.mjgate.util.AppEventLog.record("CMD", "$source CH$ch 成功 link=${res.link.shortCode} rtt=${res.latencyMs}ms")
+            } catch (e: Exception) {
+                com.mjgate.util.AppEventLog.record("CMD", "$source CH$ch 失败 raw=${e.javaClass.simpleName}: ${e.message.orEmpty()}")
             } finally {
                 pending.finish()
             }

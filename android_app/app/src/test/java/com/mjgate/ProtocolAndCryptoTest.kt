@@ -379,9 +379,9 @@ class ProtocolAndCryptoTest {
     }
 
     @Test
-    fun gateIconCatalog_elevenIconsAndFallback() {
-        assertEquals(11, GateIconCatalog.items.size)
-        assertEquals(11, GateIconCatalog.items.map { it.id }.toSet().size)
+    fun gateIconCatalog_twelveIconsAndFallback() {
+        assertEquals(12, GateIconCatalog.items.size)
+        assertEquals(12, GateIconCatalog.items.map { it.id }.toSet().size)
         assertEquals("gate_double", GateIconCatalog.normalize("unknown", 1))
         assertEquals("gate_single", GateIconCatalog.normalize("unknown", 2))
         assertEquals("gate_iron", GateIconCatalog.normalize("GATE_IRON", 1))
@@ -2069,5 +2069,17 @@ class ProtocolAndCryptoTest {
             val ratio = pal.contrastRatio(c.iconColor, c.bgColor)
             assertTrue("contrast for $link too low: $ratio", ratio >= 7.0)
         }
+    }
+
+    @Test
+    fun v2311_gateIconCatalog_includesCourtyardGate() {
+        val catalog = com.mjgate.model.GateIconCatalog
+        assertEquals(12, catalog.items.size)
+        val ids = catalog.items.map { it.id }
+        assertEquals(ids.size, ids.toSet().size)
+        assertEquals("gate_courtyard", catalog.normalize("gate_courtyard"))
+        assertEquals("gate_courtyard", catalog.normalize(" GATE_COURTYARD "))
+        assertEquals("庭院大门", catalog.labelOf("gate_courtyard"))
+        assertTrue(catalog.resolveResId("gate_courtyard") != 0)
     }
 }
