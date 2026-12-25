@@ -635,7 +635,7 @@ class BleGattTransport(private val context: Context) {
         }
         val adapter = getAdapter() ?: return ScanOutcome(null, 0, 0, null)
         val scanner = try { adapter.bluetoothLeScanner } catch (_: Exception) { null }
-        if (scanner == null || BleScanFallbackPolicy.shouldPreferLegacy()) {
+        if (scanner == null || BleScanFallbackPolicy.shouldPreferLegacyForSdk(Build.VERSION.SDK_INT)) {
             // Fallback for Android 6.0.1 car ROMs exposing legacy startLeScan or stuck in code=2 cooldown
             return legacyStartLeScanForDevice(adapter, targetDeviceId, timeoutMs)
         }
@@ -717,6 +717,11 @@ class BleGattTransport(private val context: Context) {
         if (errCode != null && BleScanFallbackPolicy.shouldFallbackToLegacy(errCode)) {
             BleScanFallbackPolicy.recordLegacyFallback(errCode)
             AppEventLog.record("BLE", "新版扫描失败 (code=$errCode)，60s 内自动回退 legacy startLeScan")
+            return legacyStartLeScanForDevice(adapter, targetDeviceId, timeoutMs)
+        }
+        if (errCode == null && hit == null && seenAdv.get() == 0) {
+            BleScanFallbackPolicy.recordSilentEmptyFallback()
+            AppEventLog.record("BLE", "新版扫描 0 包，自动回退 legacy startLeScan")
             return legacyStartLeScanForDevice(adapter, targetDeviceId, timeoutMs)
         }
         return ScanOutcome(hit, seenAdv.get(), seenOther.get(), errCode)

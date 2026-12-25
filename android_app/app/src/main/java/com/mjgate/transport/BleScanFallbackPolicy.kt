@@ -26,7 +26,19 @@ object BleScanFallbackPolicy {
         preferLegacyUntilMs = nowMs + LEGACY_STICKY_MS
     }
 
+    /** Records a silent 0-packet BluetoothLeScanner result so subsequent scans use legacy startLeScan. */
+    fun recordSilentEmptyFallback(nowMs: Long = clockMs()) {
+        preferLegacyUntilMs = nowMs + LEGACY_STICKY_MS
+    }
+
     fun shouldPreferLegacy(nowMs: Long = clockMs()): Boolean = nowMs < preferLegacyUntilMs
+
+    /**
+     * Android 6.0.1 (API < 24) Bluedroid BluetoothLeScanner frequently stalls with code=2 or
+     * silently returns 0 advertising packets; prefer legacy startLeScan directly on API < 24.
+     */
+    fun shouldPreferLegacyForSdk(sdkInt: Int, nowMs: Long = clockMs()): Boolean =
+        sdkInt < 24 || shouldPreferLegacy(nowMs)
 
     fun reset() {
         preferLegacyUntilMs = 0L

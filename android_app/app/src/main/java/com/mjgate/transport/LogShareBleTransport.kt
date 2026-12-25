@@ -138,6 +138,7 @@ class LogShareBleTransport(context: Context) {
         private var respChr: BluetoothGattCharacteristic? = null
         private var pendingAdvSettings: AdvertiseSettings? = null
         private var pendingAdvData: AdvertiseData? = null
+        private var pendingScanRespData: AdvertiseData? = null
 
         private val advCallback = object : AdvertiseCallback() {
             override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
@@ -213,9 +214,14 @@ class LogShareBleTransport(context: Context) {
                 value: ByteArray?
             ) {
                 val server = gattServer ?: return
-                if (descriptor.uuid == BleLogTransferProtocol.CCCD_UUID &&
-                    descriptor.characteristic?.uuid == BleLogTransferProtocol.LOG_RESP_UUID
-                ) {
+                val isCccd = descriptor.uuid == BleLogTransferProtocol.CCCD_UUID
+                val chrUuid = descriptor.characteristic?.uuid
+                val matchesResp = chrUuid == null || chrUuid == BleLogTransferProtocol.LOG_RESP_UUID
+                AppEventLog.record(
+                    "LOGTX",
+                    "RX cccd isCccd=$isCccd match=$matchesResp respNeed=$responseNeeded valLen=${value?.size ?: -1}"
+                )
+                if (isCccd && matchesResp) {
                     val enable = value != null && value.isNotEmpty() && (value[0].toInt() and 0x01) != 0
                     subscribedPeers[device.address] = enable
                     if (responseNeeded) {
@@ -367,6 +373,9 @@ class LogShareBleTransport(context: Context) {
                 .setIncludeDeviceName(false)
                 .addServiceUuid(ParcelUuid(BleLogTransferProtocol.LOG_SVC_UUID))
                 .build()
+            pendingScanRespData = AdvertiseData.Builder()
+                .setIncludeDeviceName(true)
+                .build()
 
             val added = try {
                 server.addService(svc)
@@ -388,11 +397,20 @@ class LogShareBleTransport(context: Context) {
             val adv = advertiser ?: return
             val settings = pendingAdvSettings ?: return
             val data = pendingAdvData ?: return
+            val scanResp = pendingScanRespData
             try {
-                adv.startAdvertising(settings, data, advCallback)
-            } catch (e: Exception) {
-                onError("启动蓝牙广播失败：${e.message}")
-                stop()
+                if (scanResp != null) {
+                    adv.startAdvertising(settings, data, scanResp, advCallback)
+                } else {
+                    adv.startAdvertising(settings, data, advCallback)
+                }
+            } catch (_: Exception) {
+                try {
+                    adv.startAdvertising(settings, data, advCallback)
+                } catch (e: Exception) {
+                    onError("启动蓝牙广播失败：${e.message}")
+                    stop()
+                }
             }
         }
 
@@ -420,24 +438,39 @@ class LogShareBleTransport(context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    suspend fun scanForReceivers(timeoutMs: Long = 5000L): List<DiscoveredLogReceiver> = withContext(Dispatchers.IO) {
+    suspend fun scanForReceivers(
+        timeoutMs: Long = 7000L,
+        bleGattForPause: BleGattTransport? = null
+    ): List<DiscoveredLogReceiver> = withContext(Dispatchers.IO) {
         canSend()?.let { throw GateApiException("ERR_BLE_UNAVAILABLE", it) }
         val adapter = getAdapter() ?: throw GateApiException("ERR_BLE_UNAVAILABLE", "无蓝牙适配器")
+
+        // Pause background Wi-Fi/BLE scans on 2.4GHz single-chip car head units during log discovery
+        bleGattForPause?.stopContinuousPresenceListener("log_scan")
+        RfScanCoordinator.pauseBackgroundScans(12_000L)
+        delay(180L)
+
         val found = ConcurrentHashMap<String, DiscoveredLogReceiver>()
         val scanner = try { adapter.bluetoothLeScanner } catch (_: Exception) { null }
-        val done = CompletableDeferred<Unit>()
-        var scanErrorCode: Int? = null
+        val t0 = System.currentTimeMillis()
 
-        if (scanner != null && !BleScanFallbackPolicy.shouldPreferLegacy()) {
+        if (scanner != null && !BleScanFallbackPolicy.shouldPreferLegacyForSdk(Build.VERSION.SDK_INT)) {
+            val done = CompletableDeferred<Unit>()
+            val seenAdv = AtomicInteger(0)
+            var scanErrorCode: Int? = null
             val cb = object : ScanCallback() {
                 override fun onScanResult(callbackType: Int, result: ScanResult) {
+                    seenAdv.incrementAndGet()
                     val dev = result.device ?: return
                     val rawAd = BleAdParser.parse(result.scanRecord?.bytes)
                     val hasUuid = (result.scanRecord?.serviceUuids?.any { it.uuid == BleLogTransferProtocol.LOG_SVC_UUID } == true) ||
                         rawAd.serviceUuids128.contains(BleLogTransferProtocol.LOG_SVC_UUID)
                     if (!hasUuid) return
                     val label = try {
-                        dev.name?.takeIf { it.isNotBlank() } ?: rawAd.localName ?: "MJGate 接收手机"
+                        result.scanRecord?.deviceName?.takeIf { it.isNotBlank() }
+                            ?: dev.name?.takeIf { it.isNotBlank() }
+                            ?: rawAd.localName
+                            ?: "MJGate 接收手机"
                     } catch (_: SecurityException) {
                         rawAd.localName ?: "MJGate 接收手机"
                     }
@@ -466,42 +499,72 @@ class LogShareBleTransport(context: Context) {
                 }
             }
             val err = scanErrorCode
-            if (err == null) {
+            AppEventLog.record(
+                "LOGTX",
+                "scan mode=modern seen=${seenAdv.get()} matched=${found.size} err=${err ?: 0} elapsed=${System.currentTimeMillis() - t0}ms"
+            )
+            if (err == null && found.isNotEmpty()) {
                 return@withContext found.values.sortedByDescending { it.rssi }
             }
-            if (BleScanFallbackPolicy.shouldFallbackToLegacy(err)) {
+            if (err != null && BleScanFallbackPolicy.shouldFallbackToLegacy(err)) {
                 BleScanFallbackPolicy.recordLegacyFallback(err)
                 AppEventLog.record("LOGTX", "日志扫描 code=$err，自动回退 legacy startLeScan")
-            } else {
+            } else if (err == null && seenAdv.get() == 0) {
+                BleScanFallbackPolicy.recordSilentEmptyFallback()
+                AppEventLog.record("LOGTX", "日志扫描 0 包，自动回退 legacy startLeScan")
+            } else if (err != null) {
                 throw GateApiException("ERR_BLE_SCAN", BleTimingProfile.formatScanError(err))
+            } else {
+                return@withContext emptyList()
             }
+            delay(200L)
         }
 
-        // Legacy API 23 fallback
-        @Suppress("DEPRECATION")
-        val leCb = BluetoothAdapter.LeScanCallback { dev, rssi, scanRecord ->
-            if (dev == null) return@LeScanCallback
-            val ad = BleAdParser.parse(scanRecord)
-            if (!ad.serviceUuids128.contains(BleLogTransferProtocol.LOG_SVC_UUID)) return@LeScanCallback
-            val label = try {
-                dev.name?.takeIf { it.isNotBlank() } ?: ad.localName ?: "MJGate 接收手机"
-            } catch (_: SecurityException) {
-                ad.localName ?: "MJGate 接收手机"
-            }
-            found[dev.address] = DiscoveredLogReceiver(dev.address, label, rssi, dev)
-        }
-        try {
+        // Legacy API 23 scan with 1 automatic retry when nothing matched
+        val attempts = longArrayOf(timeoutMs, 3500L)
+        for ((idx, winMs) in attempts.withIndex()) {
+            if (idx > 0) delay(250L)
+            val seenAdv = AtomicInteger(0)
             @Suppress("DEPRECATION")
-            val ok = adapter.startLeScan(leCb)
-            if (!ok) throw GateApiException("ERR_BLE_SCAN", "legacy BLE 扫描启动失败")
-            delay(timeoutMs)
-        } finally {
+            val leCb = BluetoothAdapter.LeScanCallback { dev, rssi, scanRecord ->
+                seenAdv.incrementAndGet()
+                if (dev == null) return@LeScanCallback
+                val ad = BleAdParser.parse(scanRecord)
+                if (!ad.serviceUuids128.contains(BleLogTransferProtocol.LOG_SVC_UUID)) return@LeScanCallback
+                val label = try {
+                    dev.name?.takeIf { it.isNotBlank() } ?: ad.localName ?: "MJGate 接收手机"
+                } catch (_: SecurityException) {
+                    ad.localName ?: "MJGate 接收手机"
+                }
+                found[dev.address] = DiscoveredLogReceiver(dev.address, label, rssi, dev)
+            }
+            val startedAt = System.currentTimeMillis()
+            var ok = false
             try {
+                RfScanCoordinator.recordBleScanStarted()
                 @Suppress("DEPRECATION")
-                adapter.stopLeScan(leCb)
-            } catch (_: Exception) {}
+                ok = adapter.startLeScan(leCb)
+                if (ok) delay(winMs)
+            } finally {
+                if (ok) {
+                    try {
+                        @Suppress("DEPRECATION")
+                        adapter.stopLeScan(leCb)
+                    } catch (_: Exception) {}
+                }
+            }
+            AppEventLog.record(
+                "LOGTX",
+                "scan mode=legacy#${idx + 1} ok=$ok seen=${seenAdv.get()} matched=${found.size} elapsed=${System.currentTimeMillis() - startedAt}ms"
+            )
+            if (found.isNotEmpty()) {
+                return@withContext found.values.sortedByDescending { it.rssi }
+            }
+            if (!ok && idx == attempts.lastIndex) {
+                throw GateApiException("ERR_BLE_SCAN", "legacy BLE 扫描启动失败")
+            }
         }
-        found.values.sortedByDescending { it.rssi }
+        emptyList()
     }
 
     @SuppressLint("MissingPermission")
@@ -522,13 +585,46 @@ class LogShareBleTransport(context: Context) {
             isTopwayHeadUnit = TopwayCarPowerHelper.isTopwayServiceInstalled(appContext)
         )
         bleGattForPause?.stopContinuousPresenceListener("log_tx")
+        RfScanCoordinator.pauseBackgroundScans(20_000L)
         if (timing.postScanDelayMs > 0L) delay(timing.postScanDelayMs)
 
+        var lastErr: Exception? = null
+        for (sessionAttempt in 0..1) {
+            if (sessionAttempt == 1) {
+                onProgress?.invoke("连接不稳定，正在重试一次...")
+                delay(450L)
+            }
+            try {
+                return@withContext pushLogOnce(device, cleanPin, logText, timing, onProgress)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: GateApiException) {
+                lastErr = e
+                val retryable = e.code == "ERR_BLE_CCCD" || e.code == "ERR_BLE_CONNECT" ||
+                    e.code == "ERR_BLE_SERVICE" || e.code == "ERR_BLE_DISCONNECTED"
+                if (!retryable || sessionAttempt == 1) throw e
+                AppEventLog.record("LOGTX", "attempt=1 failed (${e.code}: ${e.message}), retrying once")
+            } catch (e: Exception) {
+                lastErr = e
+                if (sessionAttempt == 1) throw e
+            }
+        }
+        throw lastErr ?: GateApiException("ERR_BLE_CONNECT", "蓝牙发送失败")
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun pushLogOnce(
+        device: BluetoothDevice,
+        cleanPin: String,
+        logText: String,
+        timing: BleTimingProfile,
+        onProgress: ((String) -> Unit)?
+    ): Int {
         var activeGatt: BluetoothGatt? = null
         val connected = CompletableDeferred<Boolean>()
         var discoverDef: CompletableDeferred<Int>? = null
         val mtuDef = CompletableDeferred<Int>()
-        val cccdDef = CompletableDeferred<Int>()
+        val cccdDefRef = AtomicReference<CompletableDeferred<Int>?>(null)
         val nonceDef = CompletableDeferred<ByteArray?>()
         val respComplete = CompletableDeferred<ByteArray>()
         val reassembler = BleChunker.BleReassembler(GateCrypto.MAX_FRAME_LEN)
@@ -539,8 +635,9 @@ class LogShareBleTransport(context: Context) {
                 if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                     connected.complete(true)
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    AppEventLog.record("LOGTX", "disconnected status=$status")
                     if (!connected.isCompleted) connected.complete(false)
-                    if (!respComplete.isCompleted) respComplete.completeExceptionally(GateApiException("ERR_BLE_DISCONNECTED", "蓝牙连接已断开"))
+                    if (!respComplete.isCompleted) respComplete.completeExceptionally(GateApiException("ERR_BLE_DISCONNECTED", "蓝牙连接已断开 (status=$status)"))
                 }
             }
 
@@ -553,7 +650,7 @@ class LogShareBleTransport(context: Context) {
             }
 
             override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
-                cccdDef.complete(status)
+                cccdDefRef.getAndSet(null)?.complete(status)
             }
 
             @Deprecated("Deprecated in Java")
@@ -597,6 +694,10 @@ class LogShareBleTransport(context: Context) {
             if (withTimeoutOrNull(timing.connectTimeoutMs) { connected.await() } != true) {
                 throw GateApiException("ERR_BLE_CONNECT", "连接手机失败或超时")
             }
+            try {
+                gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+            } catch (_: Exception) {
+            }
             if (timing.postConnectDelayMs > 0L) delay(timing.postConnectDelayMs)
 
             onProgress?.invoke("正在发现日志接收服务...")
@@ -624,6 +725,9 @@ class LogShareBleTransport(context: Context) {
                 throw GateApiException("ERR_BLE_SERVICE", "日志接收特征缺失")
             }
 
+            if (timing.skipMtuNegotiation) {
+                delay(150L)
+            }
             val mtu = if (timing.skipMtuNegotiation) {
                 23
             } else {
@@ -635,18 +739,42 @@ class LogShareBleTransport(context: Context) {
             }
 
             gatt.setCharacteristicNotification(chrResp, true)
+            delay(120L)
             val cccd = chrResp.getDescriptor(BleLogTransferProtocol.CCCD_UUID)
                 ?: throw GateApiException("ERR_BLE_CCCD", "缺少通知描述符")
-            val cccdOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS
-            } else {
-                @Suppress("DEPRECATION")
-                cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                @Suppress("DEPRECATION")
-                gatt.writeDescriptor(cccd)
+            var cccdDone = false
+            var lastCccdInit = false
+            var lastCccdStatus: Int? = null
+            for (attempt in 0..1) {
+                if (attempt == 1) delay(200L)
+                val waitDef = CompletableDeferred<Int>()
+                cccdDefRef.set(waitDef)
+                val initiated = try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS
+                    } else {
+                        @Suppress("DEPRECATION")
+                        cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                        @Suppress("DEPRECATION")
+                        gatt.writeDescriptor(cccd)
+                    }
+                } catch (_: Exception) {
+                    false
+                }
+                lastCccdInit = initiated
+                val st = if (initiated) withTimeoutOrNull(timing.cccdTimeoutMs) { waitDef.await() } else null
+                lastCccdStatus = st
+                AppEventLog.record("LOGTX", "CCCD attempt=${attempt + 1} init=$initiated status=${st ?: "timeout"}")
+                if (initiated && st == BluetoothGatt.GATT_SUCCESS) {
+                    cccdDone = true
+                    break
+                }
             }
-            if (!cccdOk || withTimeoutOrNull(timing.cccdTimeoutMs) { cccdDef.await() } != BluetoothGatt.GATT_SUCCESS) {
-                throw GateApiException("ERR_BLE_CCCD", "订阅接收回执失败")
+            if (!cccdDone) {
+                throw GateApiException(
+                    "ERR_BLE_CCCD",
+                    "订阅接收回执失败 (init=$lastCccdInit, status=${lastCccdStatus ?: "timeout"})"
+                )
             }
 
             if (!gatt.readCharacteristic(chrNonce)) {
@@ -692,7 +820,7 @@ class LogShareBleTransport(context: Context) {
             if (resp.size == 2 && resp[0] == BleLogTransferProtocol.CTRL_LOCKED) {
                 throw GateApiException("ERR_LOCKED_OUT", "配对码连续错误过多，手机端已终止本次接收")
             }
-            return@withContext BleLogTransferProtocol.openVerifiedAck(cleanPin, sessionNonce, resp)
+            return BleLogTransferProtocol.openVerifiedAck(cleanPin, sessionNonce, resp)
         } finally {
             try { activeGatt?.disconnect() } catch (_: Exception) {}
             try { activeGatt?.close() } catch (_: Exception) {}

@@ -2417,4 +2417,34 @@ class ProtocolAndCryptoTest {
         assertEquals(800, com.mjgate.util.AppEventLog.MAX_ENTRIES)
         assertEquals(128 * 1024, com.mjgate.util.AppEventLog.MAX_BYTES)
     }
+
+    @Test
+    fun v2319_bleScanFallbackPolicy_sdk23AndSilentEmpty() {
+        var fakeNow = 50_000L
+        com.mjgate.transport.BleScanFallbackPolicy.clockMs = { fakeNow }
+        com.mjgate.transport.BleScanFallbackPolicy.reset()
+        try {
+            // Android 6.0.1 (API 23) always prefers legacy startLeScan even with clean state
+            assertTrue(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacyForSdk(23))
+            // Android 12 (API 31) defaults to modern BluetoothLeScanner
+            assertFalse(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacyForSdk(31))
+
+            // Silent 0-packet fallback switches API 31 to legacy for 60s
+            com.mjgate.transport.BleScanFallbackPolicy.recordSilentEmptyFallback()
+            assertTrue(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacyForSdk(31))
+            fakeNow += com.mjgate.transport.BleScanFallbackPolicy.LEGACY_STICKY_MS - 1L
+            assertTrue(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacyForSdk(31))
+            fakeNow += 1L
+            assertFalse(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacyForSdk(31))
+
+            // reset() immediately clears cooldown while API 23 still prefers legacy
+            com.mjgate.transport.BleScanFallbackPolicy.recordSilentEmptyFallback()
+            com.mjgate.transport.BleScanFallbackPolicy.reset()
+            assertFalse(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacyForSdk(31))
+            assertTrue(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacyForSdk(23))
+        } finally {
+            com.mjgate.transport.BleScanFallbackPolicy.clockMs = { System.currentTimeMillis() }
+            com.mjgate.transport.BleScanFallbackPolicy.reset()
+        }
+    }
 }

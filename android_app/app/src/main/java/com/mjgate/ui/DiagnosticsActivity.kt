@@ -435,11 +435,11 @@ class DiagnosticsActivity : AppCompatActivity() {
         UiHelpers.showFeedback(this, "正在扫描附近的接收手机...", FeedbackKind.INFO)
         lifecycleScope.launch {
             try {
-                val receivers = bleLogTransport.scanForReceivers(5000L)
+                val receivers = bleLogTransport.scanForReceivers(7000L, bleGattForPause = app.router.ble)
                 if (receivers.isEmpty()) {
                     UiHelpers.showFeedback(
                         this@DiagnosticsActivity,
-                        "未扫描到接收手机，请确认手机已打开「接收车机日志」",
+                        "未扫描到接收手机（可点「查看」看 LOGTX 确认广播包），请保持手机亮屏停留在该弹窗或改用扫码导出",
                         FeedbackKind.WARN
                     )
                     return@launch

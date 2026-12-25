@@ -470,7 +470,7 @@ class KeyShareBleTransport(context: Context) {
         val scanner = try { adapter.bluetoothLeScanner } catch (_: Exception) { null }
         val found = LinkedHashMap<String, DiscoveredShareSender>()
 
-        if (scanner == null || BleScanFallbackPolicy.shouldPreferLegacy()) {
+        if (scanner == null || BleScanFallbackPolicy.shouldPreferLegacyForSdk(Build.VERSION.SDK_INT)) {
             return@withContext legacyScanSenders(adapter, timeoutMs, found, onFound)
         }
         val scanFailure = CompletableDeferred<Int>()
