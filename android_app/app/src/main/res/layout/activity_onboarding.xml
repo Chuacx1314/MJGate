@@ -514,7 +514,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:gravity="center"
-                    android:text="若车机蓝牙被原厂 MCU 限制无法扫描，请切回「局域网/热点扫码」"
+                    android:text="若蓝牙仍无法扫到设备，请确认系统蓝牙已开启（或改用「局域网/热点扫码」/ 上方已配对经典蓝牙）"
                     android:textColor="@color/mj_text_muted"
                     android:textSize="12sp" />
             </LinearLayout>

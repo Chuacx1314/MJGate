@@ -23,6 +23,7 @@ import com.mjgate.crypto.BleChunker
 import com.mjgate.crypto.GateCrypto
 import com.mjgate.model.BleAdParser
 import com.mjgate.model.GateApiException
+import com.mjgate.service.RfScanCoordinator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -36,13 +37,16 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 data class BleTimingProfile(
     val skipMtuNegotiation: Boolean,
     val postScanDelayMs: Long,
     val scanTimeoutMs: Long,
     val connectTimeoutMs: Long,
+    val postConnectDelayMs: Long,
     val discoverTimeoutMs: Long,
+    val postRefreshDelayMs: Long,
     val mtuTimeoutMs: Long,
     val postMtuTimeoutDelayMs: Long,
     val cccdTimeoutMs: Long,
@@ -54,39 +58,55 @@ data class BleTimingProfile(
     companion object {
         /**
          * Android 6.0.1–7.1 (API < 26) Bluedroid stack frequently stalls when requestMtu(247)
-         * times out or connectGatt starts 0ms after stopLeScan(). Use conservative timings
-         * and skip MTU negotiation (stable 23B chunks) on legacy head units.
+         * times out or connectGatt starts 0ms after stopLeScan().
+         * Topway TS10S (Android 12 + marlin3_lite) also benefits from a 450ms post-connect
+         * stabilization delay before discoverServices(), while regular phones stay on 0ms.
          */
-        fun forSdk(sdkInt: Int): BleTimingProfile = if (sdkInt < Build.VERSION_CODES.O) {
-            BleTimingProfile(
-                skipMtuNegotiation = true,
-                postScanDelayMs = 180L,
-                scanTimeoutMs = 3000L,
-                connectTimeoutMs = 5500L,
-                discoverTimeoutMs = 5500L,
-                mtuTimeoutMs = 0L,
-                postMtuTimeoutDelayMs = 0L,
-                cccdTimeoutMs = 2500L,
-                readInfoTimeoutMs = 3500L,
-                writeAckTimeoutMs = 2500L,
-                responseTimeoutMs = 7000L,
-                interOpGapMs = 260L
-            )
-        } else {
-            BleTimingProfile(
-                skipMtuNegotiation = false,
-                postScanDelayMs = 0L,
-                scanTimeoutMs = 1600L,
-                connectTimeoutMs = 3000L,
-                discoverTimeoutMs = 4000L,
-                mtuTimeoutMs = 800L,
-                postMtuTimeoutDelayMs = 120L,
-                cccdTimeoutMs = 1500L,
-                readInfoTimeoutMs = 2200L,
-                writeAckTimeoutMs = 1800L,
-                responseTimeoutMs = 5500L,
-                interOpGapMs = 120L
-            )
+        fun forSdk(sdkInt: Int, isTopwayHeadUnit: Boolean = false): BleTimingProfile =
+            if (sdkInt < Build.VERSION_CODES.O) {
+                BleTimingProfile(
+                    skipMtuNegotiation = true,
+                    postScanDelayMs = 180L,
+                    scanTimeoutMs = 3500L,
+                    connectTimeoutMs = 5500L,
+                    postConnectDelayMs = 450L,
+                    discoverTimeoutMs = 5500L,
+                    postRefreshDelayMs = 500L,
+                    mtuTimeoutMs = 0L,
+                    postMtuTimeoutDelayMs = 0L,
+                    cccdTimeoutMs = 2500L,
+                    readInfoTimeoutMs = 3500L,
+                    writeAckTimeoutMs = 2500L,
+                    responseTimeoutMs = 7000L,
+                    interOpGapMs = 260L
+                )
+            } else {
+                BleTimingProfile(
+                    skipMtuNegotiation = false,
+                    postScanDelayMs = 0L,
+                    scanTimeoutMs = 3000L,
+                    connectTimeoutMs = 3500L,
+                    postConnectDelayMs = if (isTopwayHeadUnit) 450L else 0L,
+                    discoverTimeoutMs = 4500L,
+                    postRefreshDelayMs = 500L,
+                    mtuTimeoutMs = 800L,
+                    postMtuTimeoutDelayMs = 120L,
+                    cccdTimeoutMs = 1500L,
+                    readInfoTimeoutMs = 2200L,
+                    writeAckTimeoutMs = 1800L,
+                    responseTimeoutMs = 5500L,
+                    interOpGapMs = 120L
+                )
+            }
+
+        fun formatScanError(errorCode: Int): String = when (errorCode) {
+            1 -> "BLE 扫描已在运行 (code=1)"
+            2 -> "BLE 扫描注册失败 (code=2)"
+            3 -> "BLE 扫描内部错误 (code=3)"
+            4 -> "当前设备不支持该 BLE 扫描参数 (code=4)"
+            5 -> "BLE 扫描硬件资源不足 (code=5)"
+            6 -> "30 秒内扫描过于频繁被系统限流 (code=6)，请稍候重试"
+            else -> "BLE 扫描失败 (code=$errorCode)"
         }
     }
 }
@@ -101,7 +121,8 @@ data class BleDiagnosis(
     val note: String,
     val hasBleFeatureFlag: Boolean = true,
     val hasLeScanner: Boolean = true,
-    val bondedCount: Int = 0
+    val bondedCount: Int = 0,
+    val controllerCaps: String? = null
 )
 
 data class BleProbeResult(
@@ -148,6 +169,8 @@ class BleGattTransport(private val context: Context) {
     private var warmIdleJob: Job? = null
     @Volatile
     private var warmReuseEnabled: Boolean = false
+    @Volatile
+    private var topwayQuirkEnabled: Boolean = false
     private val cachedDevices = ConcurrentHashMap<String, Pair<BluetoothDevice, Long>>()
     private val lastBroadcastSeenMs = ConcurrentHashMap<String, Long>()
     private val mtuCache = ConcurrentHashMap<String, Pair<Int, Long>>()
@@ -172,6 +195,10 @@ class BleGattTransport(private val context: Context) {
         if (!enabled) {
             closeWarmSession()
         }
+    }
+
+    fun setTopwayQuirkEnabled(enabled: Boolean) {
+        topwayQuirkEnabled = enabled
     }
 
     fun closeWarmSession() {
@@ -277,6 +304,19 @@ class BleGattTransport(private val context: Context) {
         } catch (_: Exception) {
             0
         }
+        val caps = if (hw && enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                val p2m = if (ad.isLe2MPhySupported) "2M" else "no2M"
+                val coded = if (ad.isLeCodedPhySupported) "Coded" else "noCoded"
+                val ext = if (ad.isLeExtendedAdvertisingSupported) "Ext" else "noExt"
+                val maxLen = ad.leMaximumAdvertisingDataLength
+                "$p2m/$coded/$ext/max${maxLen}B"
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
         val note = when {
             !hw -> "无蓝牙适配器"
             !perm -> "缺少蓝牙扫描/连接权限"
@@ -285,7 +325,7 @@ class BleGattTransport(private val context: Context) {
             !hasScanner -> "仅经典蓝牙 / LE 扫描器为空（已配对 $bonded 台，可传钥匙）"
             else -> "BLE 可用（支持 MTU=23 自动分包）"
         }
-        return BleDiagnosis(hw, enabled, perm, lastMtu, lastRssi, lastStatusFlags, note, hasFlag, hasScanner, bonded)
+        return BleDiagnosis(hw, enabled, perm, lastMtu, lastRssi, lastStatusFlags, note, hasFlag, hasScanner, bonded, caps)
     }
 
     private fun normalizeMac(id: String?): String =
@@ -340,6 +380,13 @@ class BleGattTransport(private val context: Context) {
         return if (svcData.size >= 2) (svcData[1].toInt() and 0xFF) else null
     }
 
+    private data class ScanOutcome(
+        val hit: Triple<BluetoothDevice, Int, Int?>?,
+        val seenAdvPackets: Int,
+        val seenOtherMjGate: Int,
+        val scanErrorCode: Int?
+    )
+
     @SuppressLint("MissingPermission")
     suspend fun probeDevice(targetDeviceId: String?, timeoutMs: Long = 2600L): BleProbeResult {
         if (!isHardwareSupported()) {
@@ -352,8 +399,9 @@ class BleGattTransport(private val context: Context) {
             return BleProbeResult(false, null, null, null, 0L, "蓝牙未开启")
         }
         val t0 = System.currentTimeMillis()
-        val hit = scanForDeviceInternal(targetDeviceId, timeoutMs)
+        val outcome = scanForDeviceInternal(targetDeviceId, timeoutMs)
         val elapsed = System.currentTimeMillis() - t0
+        val hit = outcome.hit
         return if (hit != null) {
             val (dev, rssi, flags) = hit
             val advName = try { dev.name } catch (_: Exception) { null }
@@ -367,13 +415,19 @@ class BleGattTransport(private val context: Context) {
                 detail = listOfNotNull("${rssi} dBm", flagDesc.ifBlank { null }).joinToString(" · ")
             )
         } else {
-            BleProbeResult(false, null, null, null, elapsed, "未扫描到广播（${elapsed}ms）")
+            val detail = when {
+                outcome.scanErrorCode != null -> formatScanError(outcome.scanErrorCode)
+                outcome.seenAdvPackets == 0 -> "未收到任何广播（${elapsed}ms · 核对蓝牙/定位/占用）"
+                outcome.seenOtherMjGate > 0 -> "扫到其他门控（${outcome.seenOtherMjGate} 包 · 目标不匹配）"
+                else -> "未扫到目标门控（${elapsed}ms · 收到 ${outcome.seenAdvPackets} 包）"
+            }
+            BleProbeResult(false, null, null, null, elapsed, detail)
         }
     }
 
     @SuppressLint("MissingPermission")
     suspend fun scanForDevice(targetDeviceId: String?, timeoutMs: Long = 3000L): Pair<BluetoothDevice, Int>? {
-        val hit = scanForDeviceInternal(targetDeviceId, timeoutMs) ?: return null
+        val hit = scanForDeviceInternal(targetDeviceId, timeoutMs).hit ?: return null
         return hit.first to hit.second
     }
 
@@ -381,9 +435,11 @@ class BleGattTransport(private val context: Context) {
     private suspend fun scanForDeviceInternal(
         targetDeviceId: String?,
         timeoutMs: Long
-    ): Triple<BluetoothDevice, Int, Int?>? {
-        if (!isHardwareSupported() || !hasBlePermissions() || !isAdapterEnabled()) return null
-        val adapter = getAdapter() ?: return null
+    ): ScanOutcome {
+        if (!isHardwareSupported() || !hasBlePermissions() || !isAdapterEnabled()) {
+            return ScanOutcome(null, 0, 0, null)
+        }
+        val adapter = getAdapter() ?: return ScanOutcome(null, 0, 0, null)
         val scanner = try { adapter.bluetoothLeScanner } catch (_: Exception) { null }
         if (scanner == null) {
             // Fallback for Android 6.0.1 car ROMs exposing legacy startLeScan without BluetoothLeScanner
@@ -391,10 +447,14 @@ class BleGattTransport(private val context: Context) {
         }
         val targetMacClean = normalizeMac(targetDeviceId).ifBlank { null }
 
+        val seenAdv = AtomicInteger(0)
+        val seenOther = AtomicInteger(0)
+        val scanErr = AtomicInteger(0)
         val found = CompletableDeferred<Triple<BluetoothDevice, Int, Int?>?>()
         val cb = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 if (found.isCompleted) return
+                seenAdv.incrementAndGet()
                 val dev = result.device ?: return
                 val devAddr = try {
                     normalizeMac(dev.address)
@@ -402,13 +462,15 @@ class BleGattTransport(private val context: Context) {
                     ""
                 }
                 val record = result.scanRecord
+                val rawAd = BleAdParser.parse(record?.bytes)
                 val mfrData = record?.getManufacturerSpecificData(0xFFFF)
                 val mfrMac = if (mfrData != null && mfrData.size >= 6) {
                     GateCrypto.bytesToHex(mfrData.copyOfRange(0, 6)).uppercase()
                 } else {
-                    null
+                    rawAd.mfrMacHex
                 }
-                val hasSvcUuid = record?.serviceUuids?.any { it.uuid == SVC_UUID } == true
+                val hasSvcUuid = (record?.serviceUuids?.any { it.uuid == SVC_UUID } == true) ||
+                    rawAd.serviceUuids128.contains(SVC_UUID)
 
                 // Match strictly by 128-bit Service UUID + Manufacturer Data (0xFFFF + 6B MAC)
                 // per APP_PROTOCOL_SPEC v1.0.4 §6.3 (never hardcode "MJGate-" name prefix).
@@ -421,33 +483,42 @@ class BleGattTransport(private val context: Context) {
                 }
 
                 if (matches) {
-                    val flags = extractStatusFlagsFromScanRecord(result)
+                    val flags = extractStatusFlagsFromScanRecord(result) ?: rawAd.statusFlags
                     lastRssi = result.rssi
                     if (flags != null) lastStatusFlags = flags
                     cacheDevice(targetMacClean, mfrMac, dev)
                     found.complete(Triple(dev, result.rssi, flags))
+                } else if (hasSvcUuid) {
+                    seenOther.incrementAndGet()
                 }
             }
 
             override fun onScanFailed(errorCode: Int) {
+                scanErr.set(errorCode)
                 if (!found.isCompleted) found.complete(null)
             }
         }
 
-        return try {
+        val hit = try {
             val settings = ScanSettings.Builder()
                 .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
                 .build()
+            RfScanCoordinator.recordBleScanStarted()
             scanner.startScan(null, settings, cb)
             withTimeoutOrNull(timeoutMs) { found.await() }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
-            null
+            try { scanner.stopScan(cb) } catch (_: Exception) {}
+            return legacyStartLeScanForDevice(adapter, targetDeviceId, timeoutMs)
         } finally {
             try {
                 scanner.stopScan(cb)
             } catch (_: Exception) {
             }
         }
+        val errCode = scanErr.get().takeIf { it != 0 }
+        return ScanOutcome(hit, seenAdv.get(), seenOther.get(), errCode)
     }
 
     @SuppressLint("MissingPermission")
@@ -456,11 +527,14 @@ class BleGattTransport(private val context: Context) {
         adapter: BluetoothAdapter,
         targetDeviceId: String?,
         timeoutMs: Long
-    ): Triple<BluetoothDevice, Int, Int?>? {
+    ): ScanOutcome {
         val targetMacClean = normalizeMac(targetDeviceId).ifBlank { null }
+        val seenAdv = AtomicInteger(0)
+        val seenOther = AtomicInteger(0)
         val found = CompletableDeferred<Triple<BluetoothDevice, Int, Int?>?>()
         val leCb = BluetoothAdapter.LeScanCallback { dev, rssi, scanRecord ->
             if (found.isCompleted || dev == null) return@LeScanCallback
+            seenAdv.incrementAndGet()
             val devAddr = try { normalizeMac(dev.address) } catch (_: Exception) { "" }
             val ad = BleAdParser.parse(scanRecord)
             val mfrMac = ad.mfrMacHex
@@ -477,16 +551,22 @@ class BleGattTransport(private val context: Context) {
                 if (ad.statusFlags != null) lastStatusFlags = ad.statusFlags
                 cacheDevice(targetMacClean, mfrMac, dev)
                 found.complete(Triple(dev, rssi, ad.statusFlags))
+            } else if (hasSvcUuid) {
+                seenOther.incrementAndGet()
             }
         }
-        return try {
-            if (!adapter.startLeScan(leCb)) return null
+        val hit = try {
+            RfScanCoordinator.recordBleScanStarted()
+            if (!adapter.startLeScan(leCb)) return ScanOutcome(null, 0, 0, null)
             withTimeoutOrNull(timeoutMs) { found.await() }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         } finally {
             try { adapter.stopLeScan(leCb) } catch (_: Exception) {}
         }
+        return ScanOutcome(hit, seenAdv.get(), seenOther.get(), null)
     }
 
     /**
@@ -511,7 +591,7 @@ class BleGattTransport(private val context: Context) {
         if (!hasBlePermissions()) throw GateApiException("ERR_BLE_PERM", "缺少蓝牙扫描/连接权限")
         if (!isAdapterEnabled()) throw GateApiException("ERR_BLE_OFF", "蓝牙未开启")
 
-        val timing = BleTimingProfile.forSdk(Build.VERSION.SDK_INT)
+        val timing = BleTimingProfile.forSdk(Build.VERSION.SDK_INT, isTopwayHeadUnit = topwayQuirkEnabled)
         val t0 = System.currentTimeMillis()
         val effectiveWarm = allowWarmReuse && warmReuseEnabled
         val targetKey = normalizeMac(targetDeviceId)
@@ -589,8 +669,22 @@ class BleGattTransport(private val context: Context) {
             }
         }
 
-        val (device, rssi, _) = scanForDeviceInternal(targetDeviceId, timing.scanTimeoutMs)
-            ?: throw GateApiException("ERR_BLE_NOT_FOUND", "附近未发现门控蓝牙信号")
+        val outcome = scanForDeviceInternal(targetDeviceId, timing.scanTimeoutMs)
+        if (outcome.scanErrorCode != null) {
+            throw GateApiException("ERR_BLE_SCAN", formatScanError(outcome.scanErrorCode))
+        }
+        val (device, rssi, _) = outcome.hit ?: run {
+            val suffix = targetKey.takeLast(4).ifBlank { "未知" }
+            val msg = when {
+                outcome.seenAdvPackets == 0 ->
+                    "未收到任何 BLE 广播（目标 $suffix），请核对系统蓝牙/定位策略，或检查门控是否被其他手机连接"
+                outcome.seenOtherMjGate > 0 ->
+                    "扫到其他门控广播但设备 ID 不匹配（目标 $suffix）"
+                else ->
+                    "附近未发现目标门控蓝牙（目标 $suffix，收到 ${outcome.seenAdvPackets} 个广播包；若手机连着蓝牙请先断开，可用 nRF Connect 检查 RSSI）"
+            }
+            throw GateApiException("ERR_BLE_NOT_FOUND", msg)
+        }
 
         if (timing.postScanDelayMs > 0L) {
             delay(timing.postScanDelayMs)
@@ -784,6 +878,10 @@ class BleGattTransport(private val context: Context) {
             } catch (_: Exception) {
             }
 
+            if (timing.postConnectDelayMs > 0L) {
+                delay(timing.postConnectDelayMs)
+            }
+
             var lastDiscStatus = -999
             val svc = run {
                 val attempts = if (allowRefresh) 2 else 1
@@ -791,7 +889,7 @@ class BleGattTransport(private val context: Context) {
                 for (attempt in 0 until attempts) {
                     if (attempt == 1) {
                         refreshGattCache(gatt)
-                        delay(350L)
+                        delay(timing.postRefreshDelayMs)
                     }
                     val discDeferred = CompletableDeferred<Int>()
                     servicesReady = discDeferred
@@ -825,8 +923,8 @@ class BleGattTransport(private val context: Context) {
                     }
                     throw GateApiException("ERR_BLE_DISCOVER", "GATT 服务发现失败 ($reason)")
                 } else {
-                    val cachedCount = try { gatt.services.size } catch (_: Exception) { -1 }
-                    throw GateApiException("ERR_BLE_SERVICE", "未找到 MJGate 服务 UUID (svcs=$cachedCount)")
+                    val svcsSummary = formatServicesShort(gatt)
+                    throw GateApiException("ERR_BLE_SERVICE", "未找到 MJGate 服务 UUID (status=$lastDiscStatus, svcs=$svcsSummary)")
                 }
             }
 
@@ -1112,6 +1210,21 @@ class BleGattTransport(private val context: Context) {
             if ((flags and BLE_FLAG_PAIR_OPEN) != 0) parts.add("配对窗开")
             if ((flags and BLE_FLAG_LOCKED_OUT) != 0) parts.add("安全退避")
             return if (parts.isEmpty()) "待机" else parts.joinToString("/")
+        }
+
+        fun formatScanError(errorCode: Int): String = BleTimingProfile.formatScanError(errorCode)
+
+        @SuppressLint("MissingPermission")
+        fun formatServicesShort(gatt: BluetoothGatt): String = try {
+            val list = gatt.services
+            if (list.isEmpty()) {
+                "[]"
+            } else {
+                val head = list.take(3).joinToString(",") { it.uuid.toString().take(8) }
+                if (list.size > 3) "[$head,+${list.size - 3}]" else "[$head]"
+            }
+        } catch (_: Exception) {
+            "[?]"
         }
     }
 }

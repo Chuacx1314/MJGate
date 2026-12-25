@@ -542,7 +542,7 @@ class LinkProbeManager(
     companion object {
         const val NET_TTL_MS = 25_000L
         const val BLE_TTL_MS = 12_000L
-        private const val BLE_SCAN_MS = 1600L
+        private const val BLE_SCAN_MS = 2500L
         // Passive scan finds adv in ~100-300ms without connecting; reflect realistic cold GATT handshake (~1.8s)
         // so diagnostics and latency displays match real-world BLE execution speed.
         private const val BLE_HANDSHAKE_ESTIMATE_MS = 1800L

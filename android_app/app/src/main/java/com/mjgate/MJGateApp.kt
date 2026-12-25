@@ -12,6 +12,7 @@ import com.mjgate.data.AppPreferences
 import com.mjgate.data.DeviceRepository
 import com.mjgate.service.CarKeepAliveJobService
 import com.mjgate.service.FytKeepAliveController
+import com.mjgate.service.TopwayCarPowerHelper
 import com.mjgate.transport.TransportRouter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -219,6 +220,7 @@ class MJGateApp : Application() {
 
         FytKeepAliveController.sync(this, prefs)
         router.ble.setWarmReuseEnabled(prefs.carModeEnabled && prefs.carBleWarmReuse)
+        router.ble.setTopwayQuirkEnabled(TopwayCarPowerHelper.isTopwayServiceInstalled(this))
         if (prefs.carModeEnabled && prefs.floatingOverlayMode != AppPreferences.OVERLAY_OFF) {
             CarKeepAliveJobService.schedule(this)
         } else {

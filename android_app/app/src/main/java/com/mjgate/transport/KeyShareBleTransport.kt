@@ -31,6 +31,7 @@ import com.mjgate.model.BleAdParser
 import com.mjgate.model.BleShareProtocol
 import com.mjgate.model.GateApiException
 import com.mjgate.model.ShareToken
+import com.mjgate.service.RfScanCoordinator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -144,6 +145,9 @@ class KeyShareBleTransport(context: Context) {
         private var gattServer: BluetoothGattServer? = null
         private var advertiser: BluetoothLeAdvertiser? = null
         private var respChr: BluetoothGattCharacteristic? = null
+        private var pendingAdvSettings: AdvertiseSettings? = null
+        private var pendingAdvData: AdvertiseData? = null
+        private val advStarted = AtomicBoolean(false)
 
         private val advCallback = object : AdvertiseCallback() {
             override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
@@ -157,6 +161,17 @@ class KeyShareBleTransport(context: Context) {
         }
 
         private val serverCallback = object : BluetoothGattServerCallback() {
+            @SuppressLint("MissingPermission")
+            override fun onServiceAdded(status: Int, service: BluetoothGattService) {
+                if (stopped.get() || service.uuid != BleShareProtocol.SHARE_SVC_UUID) return
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    onError("注册 BLE 分享服务失败 (status=$status)，请改用局域网反向扫码")
+                    stop()
+                    return
+                }
+                startAdvertisingAfterServiceAdded()
+            }
+
             @SuppressLint("MissingPermission")
             override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
@@ -371,30 +386,38 @@ class KeyShareBleTransport(context: Context) {
             svc.addCharacteristic(chrReq)
             svc.addCharacteristic(chrResp)
 
-            if (!server.addService(svc)) {
-                stop()
-                return "注册 BLE 分享服务失败"
-            }
-
             advertiser = adv
-            val settings = AdvertiseSettings.Builder()
+            pendingAdvSettings = AdvertiseSettings.Builder()
                 .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
                 .setConnectable(true)
                 .setTimeout(180_000)
                 .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
                 .build()
             // Omit device name to stay safely inside legacy 31-byte BLE adv packet
-            val data = AdvertiseData.Builder()
+            pendingAdvData = AdvertiseData.Builder()
                 .setIncludeDeviceName(false)
                 .setIncludeTxPowerLevel(false)
                 .addServiceUuid(ParcelUuid(BleShareProtocol.SHARE_SVC_UUID))
                 .build()
-            return try {
-                adv.startAdvertising(settings, data, advCallback)
-                null
-            } catch (e: Exception) {
+            onStatus("正在注册蓝牙分享服务...")
+            if (!server.addService(svc)) {
                 stop()
-                "无法启动 BLE 广播：${e.message}"
+                return "注册 BLE 分享服务失败"
+            }
+            return null
+        }
+
+        @SuppressLint("MissingPermission")
+        private fun startAdvertisingAfterServiceAdded() {
+            if (stopped.get() || !advStarted.compareAndSet(false, true)) return
+            val adv = advertiser ?: return
+            val settings = pendingAdvSettings ?: return
+            val data = pendingAdvData ?: return
+            try {
+                adv.startAdvertising(settings, data, advCallback)
+            } catch (e: Exception) {
+                onError("无法启动 BLE 广播：${e.message}")
+                stop()
             }
         }
 
@@ -450,18 +473,29 @@ class KeyShareBleTransport(context: Context) {
         if (scanner == null) {
             return@withContext legacyScanSenders(adapter, timeoutMs, found, onFound)
         }
+        val scanFailure = CompletableDeferred<Int>()
         val cb = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val dev = result.device ?: return
-                val hasUuid = result.scanRecord?.serviceUuids?.any { it.uuid == BleShareProtocol.SHARE_SVC_UUID } == true
+                val rawAd = BleAdParser.parse(result.scanRecord?.bytes)
+                val hasUuid = (result.scanRecord?.serviceUuids?.any { it.uuid == BleShareProtocol.SHARE_SVC_UUID } == true) ||
+                    rawAd.serviceUuids128.contains(BleShareProtocol.SHARE_SVC_UUID)
                 if (!hasUuid) return
                 val addr = try { dev.address } catch (_: Exception) { return }
-                val rawName = try { result.scanRecord?.deviceName ?: dev.name } catch (_: Exception) { null }
+                val rawName = try {
+                    result.scanRecord?.deviceName ?: rawAd.localName ?: dev.name
+                } catch (_: Exception) {
+                    rawAd.localName
+                }
                 val label = rawName?.takeIf { it.isNotBlank() } ?: "MJGate 分享手机 (${addr.takeLast(5)})"
                 synchronized(found) {
                     found[addr] = DiscoveredShareSender(addr, label, result.rssi, dev)
                     onFound(found.values.sortedByDescending { it.rssi })
                 }
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                if (!scanFailure.isCompleted) scanFailure.complete(errorCode)
             }
         }
 
@@ -469,12 +503,19 @@ class KeyShareBleTransport(context: Context) {
             val settings = ScanSettings.Builder()
                 .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
                 .build()
+            RfScanCoordinator.recordBleScanStarted()
             scanner.startScan(null, settings, cb)
-            delay(timeoutMs)
+            val errCode = withTimeoutOrNull(timeoutMs) { scanFailure.await() }
+            if (errCode != null) {
+                throw GateApiException("ERR_BLE_SCAN", BleGattTransport.formatScanError(errCode))
+            }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            throw GateApiException("ERR_BLE_SCAN", "BLE 扫描失败：${e.message}")
+        } catch (e: GateApiException) {
+            throw e
+        } catch (_: Exception) {
+            try { scanner.stopScan(cb) } catch (_: Exception) {}
+            return@withContext legacyScanSenders(adapter, timeoutMs, found, onFound)
         } finally {
             try {
                 scanner.stopScan(cb)
@@ -508,6 +549,7 @@ class KeyShareBleTransport(context: Context) {
             }
         }
         try {
+            RfScanCoordinator.recordBleScanStarted()
             if (!adapter.startLeScan(leCb)) {
                 throw GateApiException("ERR_BLE_SCAN", "车机不支持 BLE 扫描，请使用上方已配对手机（经典蓝牙）")
             }
@@ -526,9 +568,38 @@ class KeyShareBleTransport(context: Context) {
         }
     }
 
+    private data class DiscoverResult(
+        val service: BluetoothGattService?,
+        val lastStatus: Int,
+        val servicesSummary: String
+    )
+
     @SuppressLint("MissingPermission")
     suspend fun pullToken(device: BluetoothDevice, pin: String): String = withContext(Dispatchers.IO) {
         canScan()?.let { throw GateApiException("ERR_BLE_UNAVAILABLE", it) }
+
+        var lastErr: GateApiException? = null
+        for (attempt in 0..1) {
+            if (attempt == 1) {
+                delay(450L)
+            }
+            try {
+                return@withContext pullTokenOnce(device, pin)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: GateApiException) {
+                lastErr = e
+                val retryable = e.code == "ERR_BLE_SERVICE" ||
+                    e.code == "ERR_BLE_DISCOVER" ||
+                    e.code == "ERR_BLE_DISCONNECTED"
+                if (!retryable || attempt == 1) throw e
+            }
+        }
+        throw lastErr ?: GateApiException("ERR_BLE_CONNECT", "蓝牙接收失败")
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun pullTokenOnce(device: BluetoothDevice, pin: String): String {
 
         val connected = CompletableDeferred<Unit>()
         val servicesReady = CompletableDeferred<Int>()
@@ -647,18 +718,25 @@ class KeyShareBleTransport(context: Context) {
             } catch (_: Exception) {
             }
 
-            var svc = discoverShareService(gatt, { activeServicesReady = it }, allowRefreshRetry = true)
-            val mtu = try {
-                gatt.requestMtu(247)
-                withTimeoutOrNull(600L) { mtuReady.await() } ?: 23
-            } catch (_: Exception) {
+            // Let peer GATT server & marlin3_lite link parameters stabilize before service discovery
+            delay(450L)
+
+            val disc = discoverShareService(gatt, { activeServicesReady = it }, allowRefreshRetry = true)
+            val service = disc.service ?: throw GateApiException(
+                "ERR_BLE_SERVICE",
+                "未找到 MJGate 蓝牙分享服务 (status=${disc.lastStatus}, svcs=${disc.servicesSummary})；可点上方「已配对经典蓝牙」或改用反向扫码"
+            )
+
+            val mtu = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
                 23
+            } else {
+                try {
+                    gatt.requestMtu(247)
+                    withTimeoutOrNull(600L) { mtuReady.await() } ?: 23
+                } catch (_: Exception) {
+                    23
+                }
             }
-            // Re-fetch service after MTU just in case Android refreshed handles
-            if (svc == null) {
-                svc = gatt.getService(BleShareProtocol.SHARE_SVC_UUID)
-            }
-            val service = svc ?: throw GateApiException("ERR_BLE_SERVICE", "未找到 MJGate 蓝牙分享服务")
             val chrNonce = service.getCharacteristic(BleShareProtocol.SHARE_NONCE_UUID)
                 ?: throw GateApiException("ERR_BLE_SERVICE", "缺少配对 Nonce 特征")
             val chrReq = service.getCharacteristic(BleShareProtocol.SHARE_REQ_UUID)
@@ -706,7 +784,7 @@ class KeyShareBleTransport(context: Context) {
 
             val token = BleShareProtocol.openVerifiedTokenResponse(pin, sessionNonce, respPayload)
             ShareToken.decode(token)
-            return@withContext token
+            return token
         } finally {
             try {
                 gatt.disconnect()
@@ -724,7 +802,8 @@ class KeyShareBleTransport(context: Context) {
         gatt: BluetoothGatt,
         setDeferred: (CompletableDeferred<Int>) -> Unit,
         allowRefreshRetry: Boolean
-    ): BluetoothGattService? {
+    ): DiscoverResult {
+        var lastStatus = -999
         for (attempt in 0..if (allowRefreshRetry) 1 else 0) {
             if (attempt == 1) {
                 try {
@@ -732,18 +811,24 @@ class KeyShareBleTransport(context: Context) {
                     m.invoke(gatt)
                 } catch (_: Exception) {
                 }
-                delay(350L)
+                delay(500L)
             }
             val def = CompletableDeferred<Int>()
             setDeferred(def)
-            if (!gatt.discoverServices()) continue
-            val status = withTimeoutOrNull(4000L) { def.await() } ?: -1
+            if (!gatt.discoverServices()) {
+                lastStatus = -1
+                continue
+            }
+            val status = withTimeoutOrNull(4500L) { def.await() } ?: -2
+            lastStatus = status
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 val svc = gatt.getService(BleShareProtocol.SHARE_SVC_UUID)
-                if (svc != null) return svc
+                if (svc != null) {
+                    return DiscoverResult(svc, status, BleGattTransport.formatServicesShort(gatt))
+                }
             }
         }
-        return null
+        return DiscoverResult(null, lastStatus, BleGattTransport.formatServicesShort(gatt))
     }
 
     @SuppressLint("MissingPermission")

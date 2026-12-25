@@ -1836,4 +1836,98 @@ class ProtocolAndCryptoTest {
         val explicitOff = defaultOn.copy(ledEnabled = false)
         assertFalse(explicitOff.ledEnabled)
     }
+
+    @Test
+    fun v239_bleTiming_scanThrottle_andAdFallback() {
+        // 1. BleTimingProfile: phone stays 0ms post-connect; TS10S & API < 26 get 450ms stabilization
+        val phone = com.mjgate.transport.BleTimingProfile.forSdk(34, isTopwayHeadUnit = false)
+        assertEquals(0L, phone.postConnectDelayMs)
+        assertEquals(3000L, phone.scanTimeoutMs)
+        assertEquals(500L, phone.postRefreshDelayMs)
+        assertFalse(phone.skipMtuNegotiation)
+
+        val ts10s = com.mjgate.transport.BleTimingProfile.forSdk(31, isTopwayHeadUnit = true)
+        assertEquals(450L, ts10s.postConnectDelayMs)
+        assertEquals(3000L, ts10s.scanTimeoutMs)
+        assertEquals(500L, ts10s.postRefreshDelayMs)
+        assertFalse(ts10s.skipMtuNegotiation)
+
+        val legacy = com.mjgate.transport.BleTimingProfile.forSdk(23, isTopwayHeadUnit = false)
+        assertEquals(450L, legacy.postConnectDelayMs)
+        assertEquals(3500L, legacy.scanTimeoutMs)
+        assertEquals(500L, legacy.postRefreshDelayMs)
+        assertTrue(legacy.skipMtuNegotiation)
+
+        // 2. RfScanCoordinator: 30s sliding window allows max 2 background BLE scans (leaving 3 for foreground)
+        val coord = com.mjgate.service.RfScanCoordinator
+        coord.resetForTest()
+        try {
+            assertTrue(coord.canStartBackgroundBleScan(100_000L))
+            coord.recordBleScanStarted(100_000L)
+            assertFalse(coord.canStartBackgroundBleScan(105_000L)) // blocked by 12s min gap
+            assertTrue(coord.canStartBackgroundBleScan(112_500L))
+            coord.recordBleScanStarted(112_500L)
+            assertEquals(2, coord.recentBleScanCount(115_000L))
+            assertFalse(coord.canStartBackgroundBleScan(125_000L)) // blocked by 2-per-30s cap
+            assertTrue(coord.canStartBackgroundBleScan(130_001L))  // first scan slid out of 30s window
+
+            // Foreground scan consumes quota too so background backs off
+            coord.resetForTest()
+            coord.recordBleScanStarted(200_000L)
+            coord.recordBleScanStarted(201_000L)
+            assertFalse(coord.canStartBackgroundBleScan(220_000L))
+            assertTrue(coord.canStartBackgroundBleScan(230_001L))
+        } finally {
+            coord.resetForTest()
+        }
+
+        // 3. ScanCallback error formatting incl. Android 12 throttle code=6
+        assertTrue(com.mjgate.transport.BleTimingProfile.formatScanError(6).contains("code=6"))
+        assertTrue(com.mjgate.transport.BleTimingProfile.formatScanError(1).contains("code=1"))
+
+        // 4. Raw AD fallback parses 128-bit UUID + 0xFFFF 6B MAC + 0x4D4A status flags
+        val svcUuid = java.util.UUID.fromString("7b9a0001-4d4a-4741-9445-503247415445")
+        val uuidLe = ByteArray(16)
+        val msb = svcUuid.mostSignificantBits
+        val lsb = svcUuid.leastSignificantBits
+        for (j in 0..7) {
+            uuidLe[j] = ((lsb ushr (j * 8)) and 0xFFL).toByte()
+            uuidLe[8 + j] = ((msb ushr (j * 8)) and 0xFFL).toByte()
+        }
+        val raw = byteArrayOf(
+            0x02, 0x01, 0x06,
+            0x11, 0x07
+        ) + uuidLe + byteArrayOf(
+            0x09, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(),
+            0xAA.toByte(), 0xBB.toByte(), 0xCC.toByte(), 0xDD.toByte(), 0xEE.toByte(), 0x11,
+            0x05, 0x16, 0x4A, 0x4D, 0x01, 0x05
+        )
+        val parsed = com.mjgate.model.BleAdParser.parse(raw)
+        assertTrue(parsed.serviceUuids128.contains(svcUuid))
+        assertEquals("AABBCCDDEE11", parsed.mfrMacHex)
+        assertEquals(0x05, parsed.statusFlags)
+    }
+
+    @Test
+    fun v239_reverseEdgeTransition_andExtraParsing() {
+        val tw = com.mjgate.service.TopwayCarPowerHelper
+        val edge = com.mjgate.service.ReverseStateEdgeTracker()
+
+        assertEquals(com.mjgate.service.ReverseEdge.NONE, edge.transition(false))
+        assertEquals(com.mjgate.service.ReverseEdge.ENTERED, edge.transition(true))
+        assertEquals(com.mjgate.service.ReverseEdge.NONE, edge.transition(true))
+        assertEquals(com.mjgate.service.ReverseEdge.EXITED, edge.transition(false))
+        assertEquals(com.mjgate.service.ReverseEdge.NONE, edge.transition(false))
+        assertEquals(com.mjgate.service.ReverseEdge.ENTERED, edge.transition(true))
+        edge.reset()
+        assertFalse(edge.isReverseActive)
+        assertEquals(com.mjgate.service.ReverseEdge.ENTERED, edge.transition(true))
+
+        // parseReverseExtra: explicit extra wins; DO_UNMUTE without extra exits; DO_MUTE without extra ignored
+        assertEquals(true, tw.parseReverseExtra(tw.ACTION_DO_MUTE, hasReverseExtra = true, reverseValue = 1))
+        assertEquals(false, tw.parseReverseExtra(tw.ACTION_DO_MUTE, hasReverseExtra = true, reverseValue = 0))
+        assertEquals(false, tw.parseReverseExtra(tw.ACTION_DO_UNMUTE, hasReverseExtra = true, reverseValue = 0))
+        assertEquals(false, tw.parseReverseExtra(tw.ACTION_DO_UNMUTE, hasReverseExtra = false, reverseValue = 0))
+        assertEquals(null, tw.parseReverseExtra(tw.ACTION_DO_MUTE, hasReverseExtra = false, reverseValue = 0))
+    }
 }

@@ -67,6 +67,13 @@ class FloatingGateOverlayController(
 
     fun isShowing(): Boolean = rootView != null
 
+    fun isExpanded(): Boolean = expanded
+
+    fun setExpandedFromExternal(expand: Boolean, animate: Boolean = true) {
+        if (rootView == null || isHiding) return
+        setExpanded(expand, animate = animate)
+    }
+
     fun canDrawOverlays(): Boolean = try {
         Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
     } catch (_: Exception) {
@@ -713,6 +720,7 @@ class FloatingGateOverlayController(
             positionExpandedView()
             if (animate) {
                 val target = if (useIsland) island else capsule
+                target.animate().cancel()
                 target.alpha = 0f
                 target.translationY = if (useIsland) -UiHelpers.dp(context, 14).toFloat() else 0f
                 target.animate().alpha(1f).translationY(0f).setDuration(160L)

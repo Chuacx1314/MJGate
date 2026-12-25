@@ -76,6 +76,7 @@ class ProximityService : Service() {
     private var syuBridge: SyuCarPowerBridge? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val reverseEdgeTracker = ReverseStateEdgeTracker()
+    private var expandedBeforeReverse: Boolean? = null
 
     private var monitorJob: Job? = null
     private var systemReceiverRegistered = false
@@ -101,8 +102,29 @@ class ProximityService : Service() {
     }
 
     private val reverseRepinRunnable = Runnable {
-        if (app.prefs.floatingOverlayMode != AppPreferences.OVERLAY_OFF && overlay.isShowing()) {
-            overlay.repinToTop(collapseToBall = app.prefs.floatingCollapseOnReverse)
+        if (app.prefs.floatingOverlayMode == AppPreferences.OVERLAY_OFF ||
+            !overlay.isShowing() ||
+            powerState.isSleeping
+        ) {
+            return@Runnable
+        }
+        val shouldCollapse = app.prefs.floatingCollapseOnReverse
+        if (shouldCollapse && expandedBeforeReverse == null) {
+            expandedBeforeReverse = overlay.isExpanded()
+        }
+        overlay.repinToTop(collapseToBall = shouldCollapse)
+    }
+
+    private val reverseExitRunnable = Runnable {
+        val shouldRestore = expandedBeforeReverse == true
+        expandedBeforeReverse = null
+        if (shouldRestore &&
+            app.prefs.floatingOverlayMode != AppPreferences.OVERLAY_OFF &&
+            overlay.isShowing() &&
+            !powerState.isSleeping &&
+            !overlay.isExpanded()
+        ) {
+            overlay.setExpandedFromExternal(true, animate = true)
         }
     }
 
@@ -212,10 +234,27 @@ class ProximityService : Service() {
                 }
                 TopwayCarPowerHelper.ACTION_DO_MUTE,
                 TopwayCarPowerHelper.ACTION_DO_UNMUTE -> {
-                    val reverseActive = intent.getIntExtra(TopwayCarPowerHelper.EXTRA_REVERSE, 0) != 0
-                    if (reverseEdgeTracker.update(reverseActive)) {
-                        mainHandler.removeCallbacks(reverseRepinRunnable)
-                        mainHandler.postDelayed(reverseRepinRunnable, TopwayCarPowerHelper.REVERSE_REPIN_DELAY_MS)
+                    val hasExtra = intent.hasExtra(TopwayCarPowerHelper.EXTRA_REVERSE)
+                    val rawVal = intent.getIntExtra(TopwayCarPowerHelper.EXTRA_REVERSE, 0)
+                    val reverseActive = TopwayCarPowerHelper.parseReverseExtra(intent.action, hasExtra, rawVal)
+                        ?: return
+                    when (reverseEdgeTracker.transition(reverseActive)) {
+                        ReverseEdge.ENTERED -> {
+                            mainHandler.removeCallbacks(reverseExitRunnable)
+                            mainHandler.removeCallbacks(reverseRepinRunnable)
+                            mainHandler.postDelayed(reverseRepinRunnable, TopwayCarPowerHelper.REVERSE_REPIN_DELAY_MS)
+                        }
+                        ReverseEdge.EXITED -> {
+                            mainHandler.removeCallbacks(reverseRepinRunnable)
+                            mainHandler.removeCallbacks(reverseExitRunnable)
+                            if (expandedBeforeReverse != null) {
+                                mainHandler.postDelayed(
+                                    reverseExitRunnable,
+                                    TopwayCarPowerHelper.REVERSE_RESTORE_DELAY_MS
+                                )
+                            }
+                        }
+                        ReverseEdge.NONE -> Unit
                     }
                 }
                 TopwayCarPowerHelper.ACTION_NET_WK -> {
@@ -318,6 +357,8 @@ class ProximityService : Service() {
         mainHandler.removeCallbacks(readinessFallbackRunnable)
         mainHandler.removeCallbacks(bleWakeRunnable)
         mainHandler.removeCallbacks(reverseRepinRunnable)
+        mainHandler.removeCallbacks(reverseExitRunnable)
+        expandedBeforeReverse = null
         monitorJob?.cancel()
         monitorJob = null
         stopActiveGpsUpdates()
@@ -340,6 +381,8 @@ class ProximityService : Service() {
         mainHandler.removeCallbacks(readinessFallbackRunnable)
         mainHandler.removeCallbacks(bleWakeRunnable)
         mainHandler.removeCallbacks(reverseRepinRunnable)
+        mainHandler.removeCallbacks(reverseExitRunnable)
+        expandedBeforeReverse = null
         reverseEdgeTracker.reset()
         unregisterFytReceiver()
         unregisterTopwayReceiver()
@@ -399,7 +442,10 @@ class ProximityService : Service() {
         mainHandler.removeCallbacks(readinessFallbackRunnable)
         mainHandler.removeCallbacks(bleWakeRunnable)
         mainHandler.removeCallbacks(reverseRepinRunnable)
+        mainHandler.removeCallbacks(reverseExitRunnable)
         if (sleeping) {
+            expandedBeforeReverse = null
+            reverseEdgeTracker.reset()
             monitorJob?.cancel()
             monitorJob = null
             stopActiveGpsUpdates()
@@ -641,7 +687,7 @@ class ProximityService : Service() {
         // 3. BLE proximity scan (staggered against Wi-Fi startScan and paused during command TX)
         if (!inRange && (source == AppPreferences.TRIGGER_ALL || source == AppPreferences.TRIGGER_BLE_WIFI)) {
             val allowBleNow = (slot == ScanSlot.BLE || !app.router.softAp.isWifiEnabled()) &&
-                RfScanCoordinator.canStartBleScan()
+                RfScanCoordinator.canStartBackgroundBleScan()
             if (allowBleNow &&
                 app.router.ble.isHardwareSupported() &&
                 app.router.ble.hasBlePermissions() &&

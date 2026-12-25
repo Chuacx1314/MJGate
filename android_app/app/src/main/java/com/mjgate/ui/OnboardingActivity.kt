@@ -578,6 +578,8 @@ class OnboardingActivity : AppCompatActivity() {
 
         blePullJob = lifecycleScope.launch {
             try {
+                // Allow head unit Bluetooth stack time to finish stopScan() before connectGatt()
+                kotlinx.coroutines.delay(220L)
                 val token = bleShareTransport.pullToken(sender.device, pin)
                 UiHelpers.hapticConfirm(binding.tvCarBleStatus)
                 importToken(token)
@@ -587,7 +589,6 @@ class OnboardingActivity : AppCompatActivity() {
                 UiHelpers.hapticReject(binding.tvCarBleStatus)
                 binding.tvCarBleStatus.setTextColor(ContextCompat.getColor(this@OnboardingActivity, R.color.mj_danger_coral))
                 binding.tvCarBleStatus.text = e.message ?: "接收失败，请核对配对码重试"
-                UiHelpers.showFeedback(this@OnboardingActivity, e.message ?: "接收失败", FeedbackKind.ERROR)
             }
         }
     }

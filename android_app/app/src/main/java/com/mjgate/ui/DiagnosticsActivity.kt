@@ -220,13 +220,14 @@ class DiagnosticsActivity : AppCompatActivity() {
         renderPhoneNetwork()
 
         val bleDiag = app.router.ble.diagnose()
+        val capsSuffix = bleDiag.controllerCaps?.let { " · $it" }.orEmpty()
         binding.tvDiagBle.text = when {
             !bleDiag.hardwareSupported -> "无蓝牙适配器"
             !bleDiag.permissionsGranted -> "缺权限"
             !bleDiag.adapterEnabled -> "未开启"
             !bleDiag.hasLeScanner -> "仅经典蓝牙（配对 ${bleDiag.bondedCount} 台 · 无 LE 扫描）"
-            !bleDiag.hasBleFeatureFlag -> "● 可尝试 BLE（缺 XML 标记 · LE 扫描可用）"
-            else -> "● 就绪（LE 扫描可用 · 已配对 ${bleDiag.bondedCount} 台）"
+            !bleDiag.hasBleFeatureFlag -> "● 可尝试 BLE（缺 XML 标记 · LE 扫描可用$capsSuffix）"
+            else -> "● 就绪（LE 扫描可用 · 已配对 ${bleDiag.bondedCount} 台$capsSuffix）"
         }
         binding.tvDiagSoftAp.text = "● ${app.router.softAp.capabilityLabel()}"
         val caCount = TlsCompat.bundledCertCount(this)

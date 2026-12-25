@@ -473,7 +473,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
-                            android:text="Topway 倒车置顶时收起灵动岛，关闭则保持原状"
+                            android:text="Topway 倒车置顶时收起为小球，退出倒车后恢复原状"
                             android:textColor="@color/mj_text_secondary"
                             android:textSize="12sp" />
                     </LinearLayout>
