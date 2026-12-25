@@ -64,40 +64,55 @@ public enum Go2RtcUrlBuilder {
         "\(cleanBaseUrl(baseUrl))/api/streams"
     }
 
-    public static func buildHeaders(profile: GateDeviceProfile, isRemote: Bool) -> [String: String] {
+    public static func buildHeaders(
+        profile: GateDeviceProfile,
+        isRemote: Bool,
+        fallbackCamToken: String = ""
+    ) -> [String: String] {
         var out: [String: String] = [:]
-        if isRemote {
-            if profile.camReuseGateAuth {
-                let val = profile.remoteHeaderValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !val.isEmpty {
-                    let name = profile.remoteHeaderName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    out[name.isEmpty ? GateDeviceProfile.defaultRemoteHeader : name] = val
-                }
-                let cfId = profile.cfAccessClientId.trimmingCharacters(in: .whitespacesAndNewlines)
-                let cfSec = profile.cfAccessClientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !cfId.isEmpty && !cfSec.isEmpty {
-                    out["CF-Access-Client-Id"] = cfId
-                    out["CF-Access-Client-Secret"] = cfSec
-                }
-            } else {
-                let val = profile.camHeaderValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !val.isEmpty {
-                    let name = profile.camHeaderName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    out[name.isEmpty ? GateDeviceProfile.defaultRemoteHeader : name] = val
-                }
+
+        func putHeaderIgnoreCase(_ rawName: String, _ rawValue: String) {
+            let cleanName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanVal = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanName.isEmpty, !cleanVal.isEmpty else { return }
+            if let existing = out.keys.first(where: { $0.caseInsensitiveCompare(cleanName) == .orderedSame }) {
+                out.removeValue(forKey: existing)
             }
-        } else if !profile.camReuseGateAuth {
-            let val = profile.camHeaderValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !val.isEmpty {
-                let name = profile.camHeaderName.trimmingCharacters(in: .whitespacesAndNewlines)
-                out[name.isEmpty ? GateDeviceProfile.defaultRemoteHeader : name] = val
+            out[cleanName] = cleanVal
+        }
+
+        if isRemote {
+            // Always preserve Cloudflare WAF edge key + Access Service Auth headers on remote HTTPS
+            // so MJCamProxy (:1986) X-Cam-Token works seamlessly behind WAF.
+            let gateVal = profile.remoteHeaderValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !gateVal.isEmpty {
+                let gateName = profile.remoteHeaderName.trimmingCharacters(in: .whitespacesAndNewlines)
+                putHeaderIgnoreCase(gateName.isEmpty ? GateDeviceProfile.defaultRemoteHeader : gateName, gateVal)
+            }
+            let cfId = profile.cfAccessClientId.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cfSec = profile.cfAccessClientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cfId.isEmpty && !cfSec.isEmpty {
+                putHeaderIgnoreCase("CF-Access-Client-Id", cfId)
+                putHeaderIgnoreCase("CF-Access-Client-Secret", cfSec)
+            }
+        }
+
+        // Attach independent MJCamProxy / custom camera header (e.g. X-Cam-Token) on BOTH LAN & remote.
+        // Runtime-only fallback to local Admin cam_token keeps the admin's own device working without
+        // ever copying the admin token into GateDeviceProfile or exported ShareTokens.
+        if !profile.camReuseGateAuth {
+            let camVal = profile.camHeaderValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let effectiveCamVal = camVal.isEmpty ? fallbackCamToken.trimmingCharacters(in: .whitespacesAndNewlines) : camVal
+            if !effectiveCamVal.isEmpty {
+                let camName = profile.camHeaderName.trimmingCharacters(in: .whitespacesAndNewlines)
+                putHeaderIgnoreCase(camName.isEmpty ? CamProxyDefaults.headerName : camName, effectiveCamVal)
             }
         }
 
         let user = profile.camBasicUser.trimmingCharacters(in: .whitespacesAndNewlines)
         if !user.isEmpty {
             let cred = Data("\(user):\(profile.camBasicPass)".utf8)
-            out["Authorization"] = "Basic \(Base64Codec.encode(cred))"
+            putHeaderIgnoreCase("Authorization", "Basic \(Base64Codec.encode(cred))")
         }
         return out
     }
@@ -121,6 +136,114 @@ public enum Go2RtcStreamsParser {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .sorted()
+    }
+}
+
+// MARK: - MJCamProxy (:1986) Token Models & Pure Helpers
+
+public struct CamTokenInfo: Equatable, Identifiable, Sendable {
+    public let id: String
+    public let name: String
+    public let role: String
+    public let slotHint: Int?
+    public let revoked: Bool
+    public let createdAt: String
+
+    public init(id: String, name: String, role: String, slotHint: Int?, revoked: Bool, createdAt: String = "") {
+        self.id = id
+        self.name = name
+        self.role = role
+        self.slotHint = slotHint
+        self.revoked = revoked
+        self.createdAt = createdAt
+    }
+
+    public var isAdmin: Bool {
+        role.caseInsensitiveCompare("admin") == .orderedSame
+    }
+}
+
+public struct IssuedCamToken: Equatable, Sendable {
+    public let id: String
+    public let token: String
+    public let name: String
+    public let role: String
+    public let slotHint: Int?
+
+    public init(id: String, token: String, name: String, role: String, slotHint: Int?) {
+        self.id = id
+        self.token = token
+        self.name = name
+        self.role = role
+        self.slotHint = slotHint
+    }
+}
+
+public enum CamProxyTokenParser {
+    /// Safely rewrites an existing go2rtc URL (e.g. `http://192.168.0.250:1984`) to `:1986`.
+    public static func replacePortWith1986(_ rawUrl: String) -> String {
+        let cleaned = Go2RtcUrlBuilder.cleanBaseUrl(rawUrl, defaultScheme: "http")
+        guard !cleaned.isEmpty else { return "http://192.168.0.250:\(CamProxyDefaults.proxyPort)" }
+        guard var comps = URLComponents(string: cleaned), comps.host != nil else {
+            return cleaned.replacingOccurrences(of: ":1984", with: ":\(CamProxyDefaults.proxyPort)")
+        }
+        if comps.scheme == nil || comps.scheme!.isEmpty { comps.scheme = "http" }
+        comps.port = CamProxyDefaults.proxyPort
+        return (comps.string ?? cleaned).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    /// Selects non-admin `cam_token` records linked to the revoked gate `slotId`.
+    /// Strictly excludes `Slot 0` and `role == "admin"` so revoking a key never locks out Admin.
+    public static func findLinkedViewerTokens(tokens: [CamTokenInfo], slotId: Int) -> [CamTokenInfo] {
+        guard (1...15).contains(slotId) else { return [] }
+        return tokens.filter { $0.slotHint == slotId && !$0.isAdmin }
+    }
+
+    public static func parseTokenList(jsonData: Data) throws -> [CamTokenInfo] {
+        let trimmed = String(data: jsonData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty, let cleanData = trimmed.data(using: .utf8) else { return [] }
+        let parsed = try JSONSerialization.jsonObject(with: cleanData)
+        let arr: [[String: Any]]
+        if let list = parsed as? [[String: Any]] {
+            arr = list
+        } else if let obj = parsed as? [String: Any], let list = obj["tokens"] as? [[String: Any]] {
+            arr = list
+        } else {
+            return []
+        }
+        return arr.compactMap { o in
+            let id = (o["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !id.isEmpty else { return nil }
+            let rawSlot = (o["slot_hint"] as? NSNumber)?.intValue
+            let slotHint = rawSlot.flatMap { (0...15).contains($0) ? $0 : nil }
+            return CamTokenInfo(
+                id: id,
+                name: (o["name"] as? String) ?? "未命名",
+                role: (o["role"] as? String) ?? "viewer",
+                slotHint: slotHint,
+                revoked: (o["revoked"] as? Bool) ?? false,
+                createdAt: (o["created_at"] as? String) ?? ""
+            )
+        }
+    }
+
+    public static func parseIssuedToken(jsonData: Data) throws -> IssuedCamToken {
+        guard let j = (try? JSONSerialization.jsonObject(with: jsonData)) as? [String: Any] else {
+            throw MJGateCoreError.invalidFormat("签发响应非有效 JSON")
+        }
+        let token = (j["token"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !token.isEmpty else {
+            throw MJGateCoreError.invalidFormat("签发响应缺少 token 字段")
+        }
+        let rawSlot = (j["slot_hint"] as? NSNumber)?.intValue
+        let slotHint = rawSlot.flatMap { (0...15).contains($0) ? $0 : nil }
+        return IssuedCamToken(
+            id: (j["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+            token: token,
+            name: (j["name"] as? String) ?? "viewer",
+            role: (j["role"] as? String) ?? "viewer",
+            slotHint: slotHint
+        )
     }
 }
 

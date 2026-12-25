@@ -16,12 +16,14 @@ struct KeyManagementView: View {
 
     @State private var issuedShareToken: String?
     @State private var issuedSubtitle = ""
+    @State private var issuedCamContext: CamViewerMintContext?
     @State private var showIssuedShare = false
 
     @State private var renameTarget: KeySlotInfo?
     @State private var renameDraft = ""
     @State private var revokeTarget: KeySlotInfo?
     @State private var showResetAllConfirm = false
+    @State private var cleanupAlertMessage: String?
 
     var body: some View {
         List {
@@ -166,9 +168,18 @@ struct KeyManagementView: View {
                     title: "分发新签发钥匙",
                     subtitle: issuedSubtitle,
                     shareTokenString: tok,
-                    warningNote: "关闭后本页不再显示此一次性私钥。若对方尚未收到，可在钥匙列表中吊销该槽位后重新签发。"
+                    warningNote: "关闭后本页不再显示此一次性私钥。若对方尚未收到，可在钥匙列表中吊销该槽位后重新签发。",
+                    camViewerContext: issuedCamContext
                 )
             }
+        }
+        .alert("请补充清理监控令牌", isPresented: Binding(
+            get: { cleanupAlertMessage != nil },
+            set: { if !$0 { cleanupAlertMessage = nil } }
+        )) {
+            Button("知道了", role: .cancel) { cleanupAlertMessage = nil }
+        } message: {
+            Text(cleanupAlertMessage ?? "")
         }
         .alert("重命名钥匙", isPresented: Binding(
             get: { renameTarget != nil },
@@ -195,7 +206,13 @@ struct KeyManagementView: View {
             }
             Button("取消", role: .cancel) { revokeTarget = nil }
         } message: {
-            Text("吊销后持有该槽位钥匙的手机将立即无法开门。")
+            let hasLink: Bool = {
+                guard let dev = appModel.store.activeDevice else { return false }
+                return !dev.camLanUrl.isEmpty && !appModel.store.localCamAdminToken(for: dev.deviceId).isEmpty
+            }()
+            Text(hasLink
+                 ? "吊销后持有该槽位钥匙的手机将立即失效，并同步删除 :1986 代理中关联该槽位的 viewer 监控令牌（Slot 0 / admin 不受影响）。"
+                 : "吊销后持有该槽位钥匙的手机将立即无法开门。")
         }
         .confirmationDialog("清零全部槽位使用次数？", isPresented: $showResetAllConfirm, titleVisibility: .visible) {
             Button("全部清零") {
@@ -236,19 +253,47 @@ struct KeyManagementView: View {
             )
             let issued = try GateCommandCodec.parseIssuedKey(res.json)
             let latestProfile = appModel.store.device(matching: dev.id) ?? dev
+            let updateOpt = appModel.store.updateUrl.isEmpty ? nil : appModel.store.updateUrl
             let shareTok = try ShareToken.fromDeviceProfile(
                 latestProfile,
                 slotId: issued.slotId,
                 role: issued.role,
                 keyName: issued.name,
                 keyB64: issued.keyB64,
-                updateUrl: appModel.store.updateUrl.isEmpty ? nil : appModel.store.updateUrl
+                updateUrl: updateOpt
             ).encode()
+            let adminCamTok = appModel.store.localCamAdminToken(for: latestProfile.deviceId)
+            if latestProfile.hasCameraConfig && !latestProfile.camLanUrl.isEmpty {
+                issuedCamContext = CamViewerMintContext(
+                    deviceId: latestProfile.deviceId,
+                    slotId: issued.slotId,
+                    keyName: issued.name,
+                    camLanUrl: latestProfile.camLanUrl,
+                    adminToken: adminCamTok,
+                    rebuildTokenWithViewer: { viewerTok in
+                        var p = latestProfile
+                        p.camReuseGateAuth = false
+                        p.camHeaderName = CamProxyDefaults.headerName
+                        p.camHeaderValue = viewerTok
+                        return try ShareToken.fromDeviceProfile(
+                            p,
+                            slotId: issued.slotId,
+                            role: issued.role,
+                            keyName: issued.name,
+                            keyB64: issued.keyB64,
+                            updateUrl: updateOpt
+                        ).encode()
+                    }
+                )
+            } else {
+                issuedCamContext = nil
+            }
             showIssueSheet = false
             issuedSubtitle = "已为「\(issued.name)」分配 Slot \(issued.slotId)（\(issued.role.displayName)），包含完整设备配置与远程/摄像头信息。"
             issuedShareToken = shareTok
             showIssuedShare = true
             HapticsManager.shared.successDoublePulse()
+            AppEventLog.shared.record("KEY", "签发 Slot \(issued.slotId) (\(issued.role.wireName))")
             await loadKeys()
         } catch is CancellationError {
         } catch {
@@ -287,7 +332,42 @@ struct KeyManagementView: View {
                 allowSoftAp: false
             )
             HapticsManager.shared.successDoublePulse()
-            setFeedback("✓ 已吊销 Slot \(slot.slotId)", error: false)
+
+            // Best-effort LAN-only cascade delete of linked viewer cam_tokens (never touches Slot 0 / admin).
+            let lanUrl = dev.camLanUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            let adminToken = appModel.store.localCamAdminToken(for: dev.deviceId)
+            if !lanUrl.isEmpty && !adminToken.isEmpty && (1...15).contains(slot.slotId) {
+                do {
+                    let allTokens = try await CamProxyAdminClient.shared.listTokens(lanBaseUrl: lanUrl, adminToken: adminToken)
+                    let linked = CamProxyTokenParser.findLinkedViewerTokens(tokens: allTokens, slotId: slot.slotId)
+                    var deleted = 0
+                    var failed = 0
+                    for tok in linked {
+                        do {
+                            try await CamProxyAdminClient.shared.deleteToken(lanBaseUrl: lanUrl, adminToken: adminToken, tokenId: tok.id)
+                            deleted += 1
+                        } catch {
+                            failed += 1
+                        }
+                    }
+                    AppEventLog.shared.record("KEY", "revoke slot=\(slot.slotId) cam_tok_del=\(deleted) cam_tok_fail=\(failed)")
+                    if linked.isEmpty {
+                        setFeedback("✓ 已吊销 Slot \(slot.slotId)（未发现关联监控令牌）", error: false)
+                    } else if failed == 0 {
+                        setFeedback("✓ 已吊销 Slot \(slot.slotId)，并删除 \(deleted) 个关联监控令牌", error: false)
+                    } else {
+                        setFeedback("已吊销 Slot \(slot.slotId)（部分监控令牌待清理）", error: true)
+                        cleanupAlertMessage = "已吊销门控钥匙 Slot \(slot.slotId)；已删除 \(deleted) 个关联监控令牌，但有 \(failed) 个删除失败。请回到家庭内网后在「摄像头与代理 → MJCamProxy 令牌管理」核查。"
+                    }
+                } catch {
+                    AppEventLog.shared.record("KEY", "revoke slot=\(slot.slotId) cam_tok_err=\(error.localizedDescription)")
+                    setFeedback("已吊销 Slot \(slot.slotId)（监控令牌待清理）", error: true)
+                    cleanupAlertMessage = "门控钥匙 Slot \(slot.slotId) 已吊销，但未能自动删除关联的 CCTV 监控令牌（\(error.localizedDescription)）。\n\n因管理接口仅限家庭内网直连 :1986，请回家后前往「摄像头与代理 → MJCamProxy 令牌管理」手动删除该槽位令牌。"
+                }
+            } else {
+                AppEventLog.shared.record("KEY", "revoke slot=\(slot.slotId)")
+                setFeedback("✓ 已吊销 Slot \(slot.slotId)", error: false)
+            }
             await loadKeys()
         } catch is CancellationError {
         } catch {

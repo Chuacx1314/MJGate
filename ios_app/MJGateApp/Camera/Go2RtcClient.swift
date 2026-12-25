@@ -76,14 +76,20 @@ final class SnapshotCache: @unchecked Sendable {
 final class Go2RtcClient: @unchecked Sendable {
     private let location: LocationManager
     private let isWifiActiveProvider: () -> Bool
+    private let localCamTokenProvider: (String) -> String
 
     private lazy var lanProbeSession: URLSession = makeSession(reqTimeout: 0.9, resTimeout: 1.2)
     private lazy var snapshotSession: URLSession = makeSession(reqTimeout: 16.0, resTimeout: 20.0)
     private lazy var streamsListSession: URLSession = makeSession(reqTimeout: 3.5, resTimeout: 4.5)
 
-    init(location: LocationManager, isWifiActiveProvider: @escaping () -> Bool) {
+    init(
+        location: LocationManager,
+        isWifiActiveProvider: @escaping () -> Bool,
+        localCamTokenProvider: @escaping (String) -> String = { _ in "" }
+    ) {
         self.location = location
         self.isWifiActiveProvider = isWifiActiveProvider
+        self.localCamTokenProvider = localCamTokenProvider
     }
 
     private func makeSession(reqTimeout: TimeInterval, resTimeout: TimeInterval) -> URLSession {
@@ -96,49 +102,74 @@ final class Go2RtcClient: @unchecked Sendable {
         return URLSession(configuration: cfg)
     }
 
-    func resolveEndpoint(for profile: GateDeviceProfile) async throws -> ResolvedCamEndpoint {
+    func resolveEndpoint(
+        for profile: GateDeviceProfile,
+        fallbackCamTokenOverride: String? = nil
+    ) async throws -> ResolvedCamEndpoint {
         let lanBase = Go2RtcUrlBuilder.cleanBaseUrl(profile.camLanUrl, defaultScheme: "http")
         let remBase = Go2RtcUrlBuilder.cleanBaseUrl(profile.camRemoteUrl, defaultScheme: "https")
+        let fallbackTok = (fallbackCamTokenOverride ?? localCamTokenProvider(profile.deviceId)).trimmingCharacters(in: .whitespacesAndNewlines)
 
         if lanBase.isEmpty && remBase.isEmpty {
             throw GateApiError(code: "ERR_CAM_UNCONFIGURED", detail: "尚未配置摄像头地址")
         }
         if lanBase.isEmpty {
-            return ResolvedCamEndpoint(baseUrl: remBase, isRemote: true, headers: Go2RtcUrlBuilder.buildHeaders(profile: profile, isRemote: true))
+            return ResolvedCamEndpoint(
+                baseUrl: remBase,
+                isRemote: true,
+                headers: Go2RtcUrlBuilder.buildHeaders(profile: profile, isRemote: true, fallbackCamToken: fallbackTok)
+            )
         }
         if remBase.isEmpty {
-            return ResolvedCamEndpoint(baseUrl: lanBase, isRemote: false, headers: Go2RtcUrlBuilder.buildHeaders(profile: profile, isRemote: false))
+            return ResolvedCamEndpoint(
+                baseUrl: lanBase,
+                isRemote: false,
+                headers: Go2RtcUrlBuilder.buildHeaders(profile: profile, isRemote: false, fallbackCamToken: fallbackTok)
+            )
         }
 
         let isFar = location.evaluateZone(for: profile).zone == .far
         if isFar || !isWifiActiveProvider() {
-            return ResolvedCamEndpoint(baseUrl: remBase, isRemote: true, headers: Go2RtcUrlBuilder.buildHeaders(profile: profile, isRemote: true))
+            return ResolvedCamEndpoint(
+                baseUrl: remBase,
+                isRemote: true,
+                headers: Go2RtcUrlBuilder.buildHeaders(profile: profile, isRemote: true, fallbackCamToken: fallbackTok)
+            )
         }
 
-        let lanHeaders = Go2RtcUrlBuilder.buildHeaders(profile: profile, isRemote: false)
+        // MJCamProxy (:1986) intentionally returns 403 on /api/streams to prevent RTSP credential leaks,
+        // which still confirms the LAN endpoint is alive and reachable.
+        let lanHeaders = Go2RtcUrlBuilder.buildHeaders(profile: profile, isRemote: false, fallbackCamToken: fallbackTok)
         if let url = URL(string: Go2RtcUrlBuilder.buildStreamsListUrl(baseUrl: lanBase)) {
             var req = URLRequest(url: url)
             req.httpMethod = "GET"
             lanHeaders.forEach { req.setValue($1, forHTTPHeaderField: $0) }
             if let (_, resp) = try? await lanProbeSession.data(for: req),
                let http = resp as? HTTPURLResponse,
-               http.statusCode == 200 || http.statusCode == 401 {
+               http.statusCode == 200 || http.statusCode == 401 || http.statusCode == 403 {
                 return ResolvedCamEndpoint(baseUrl: lanBase, isRemote: false, headers: lanHeaders)
             }
         }
-        return ResolvedCamEndpoint(baseUrl: remBase, isRemote: true, headers: Go2RtcUrlBuilder.buildHeaders(profile: profile, isRemote: true))
+        return ResolvedCamEndpoint(
+            baseUrl: remBase,
+            isRemote: true,
+            headers: Go2RtcUrlBuilder.buildHeaders(profile: profile, isRemote: true, fallbackCamToken: fallbackTok)
+        )
     }
 
     func fetchSnapshot(
         profile: GateDeviceProfile,
         streamName: String,
-        endpointOverride: ResolvedCamEndpoint? = nil
+        endpointOverride: ResolvedCamEndpoint? = nil,
+        fallbackCamTokenOverride: String? = nil
     ) async throws -> SnapshotFetchResult {
         let cleanStream = streamName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanStream.isEmpty else {
             throw GateApiError(code: "ERR_CAM_BAD_STREAM", detail: "未配置流名")
         }
-        let ep = if let override = endpointOverride { override } else { try await resolveEndpoint(for: profile) }
+        let ep = if let override = endpointOverride { override } else {
+            try await resolveEndpoint(for: profile, fallbackCamTokenOverride: fallbackCamTokenOverride)
+        }
         guard let url = URL(string: Go2RtcUrlBuilder.buildFrameUrl(baseUrl: ep.baseUrl, streamName: cleanStream)) else {
             throw GateApiError(code: "ERR_CAM_BAD_URL", detail: "摄像头快照地址无效")
         }
@@ -191,8 +222,12 @@ final class Go2RtcClient: @unchecked Sendable {
 
     private func mapHttpStatus(_ code: Int, streamName: String) -> GateApiError {
         switch code {
-        case 401: return GateApiError(code: "ERR_CAM_AUTH", detail: "go2rtc 账号或密码错误 (401)")
-        case 403: return GateApiError(code: "ERR_CAM_FORBIDDEN", detail: "被 WAF 拦截 (403)；远程流列表默认关闭，请在家庭 Wi-Fi 下读取或手动填写")
+        case 401: return GateApiError(code: "ERR_CAM_AUTH", detail: "缺少监控令牌或令牌无效/已吊销 (401)")
+        case 403:
+            if streamName.isEmpty {
+                return GateApiError(code: "ERR_CAM_FORBIDDEN", detail: "鉴权代理 (:1986) 已禁用 /api/streams 以防泄露凭据 (403)，请直接选择或填写 cw500_sub / cw500")
+            }
+            return GateApiError(code: "ERR_CAM_FORBIDDEN", detail: "被 WAF 拦截或监控令牌无效/已吊销 (403)")
         case 404: return GateApiError(code: "ERR_CAM_NOT_FOUND", detail: streamName.isEmpty ? "接口不存在 (404)" : "流名「\(streamName)」不存在 (404)")
         case 502, 522, 524, 530: return GateApiError(code: "ERR_CAM_OFFLINE", detail: "远程隧道在线，但 go2rtc 离线或超时 (\(code))")
         default: return GateApiError(code: "ERR_CAM_HTTP", detail: "HTTP \(code)")

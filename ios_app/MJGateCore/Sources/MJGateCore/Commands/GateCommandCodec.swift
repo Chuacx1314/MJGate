@@ -180,7 +180,8 @@ public enum GateCommandCodec {
         PeriphConfigModel(
             buttonLock: (j["button_lock"] as? Bool) ?? false,
             ttlLocked: (j["ttl_locked"] as? Bool) ?? false,
-            rf433Enabled: (j["rf433_enabled"] as? Bool) ?? false
+            rf433Enabled: (j["rf433_enabled"] as? Bool) ?? false,
+            ledEnabled: (j["led_enabled"] as? Bool) ?? true
         )
     }
 

@@ -270,6 +270,7 @@ struct HomeView: View {
             circleStyle: device.channelStyle(ch),
             mode: device.channelMode(ch),
             visualState: ch == 1 ? appModel.ch1Visual : appModel.ch2Visual,
+            successColor: Color.mjLinkColor(for: (ch == 1 ? appModel.ch1LastLink : appModel.ch2LastLink) ?? appModel.activeLink),
             badgeText: ch == 1 ? appModel.ch1Badge : appModel.ch2Badge,
             onTap: { appModel.requestTrigger(ch) },
             onHoldStart: { appModel.holdStart(ch) },
@@ -328,22 +329,11 @@ struct HomeView: View {
     }
 
     private var statusDotColor: Color {
-        switch appModel.activeLink {
-        case .lan: return .mjSage
-        case .remote: return .mjRemoteBlue
-        case .ble: return Color.primary.opacity(0.75)
-        case .ap: return .mjAmber
-        case .offline: return .secondary.opacity(0.55)
-        }
+        Color.mjLinkColor(for: appModel.activeLink)
     }
 
     private var linkAccentColor: Color {
-        switch appModel.activeLink {
-        case .lan: return .mjSage
-        case .remote: return .mjRemoteBlue
-        case .ap: return .mjAmber
-        default: return .secondary
-        }
+        appModel.activeLink == .offline ? .secondary : Color.mjLinkColor(for: appModel.activeLink)
     }
 
     private var linkSymbolName: String {
@@ -367,7 +357,7 @@ struct HomeView: View {
         switch appModel.bannerTone {
         case .idle: return .secondary
         case .sending: return .primary
-        case .success: return .mjSage
+        case .success: return Color.mjLinkColor(for: appModel.bannerLink ?? appModel.activeLink)
         case .error: return .mjCoral
         }
     }

@@ -18,7 +18,20 @@ extension Color {
     static let mjAmber = Color(hex: 0xE2A03F)
     static let mjCoral = Color(hex: 0xE56B6F)
     static let mjRemoteBlue = Color(hex: 0x7FB2D4)
+    static let mjApCyan = Color(hex: 0x5EC4C4)
+    static let mjRemoteLavender = Color(hex: 0xB497F0)
     static let mjCharcoal = Color(hex: 0x131314)
+
+    /// Android v2.3.10 unified per-link semantic color mapping.
+    static func mjLinkColor(for link: TransportLink) -> Color {
+        switch link {
+        case .lan: return .mjSage
+        case .ble: return .mjRemoteBlue
+        case .ap: return .mjApCyan
+        case .remote: return .mjRemoteLavender
+        case .offline: return .secondary.opacity(0.55)
+        }
+    }
 }
 
 // MARK: - Adaptive Ambient Canvas (for Liquid Glass refraction depth)

@@ -18,6 +18,7 @@ struct GateControlCard: View {
     let circleStyle: ButtonCircleStyle
     let mode: RelayMode
     let visualState: GateButtonVisualState
+    var successColor: Color = .mjSage
     let badgeText: String?
     let onTap: () -> Void
     let onHoldStart: () -> Void
@@ -129,7 +130,7 @@ struct GateControlCard: View {
 
     private var cardTint: Color? {
         switch visualState {
-        case .success: return .mjSage
+        case .success: return successColor
         case .error: return .mjCoral
         default: return nil
         }
@@ -146,7 +147,7 @@ struct GateControlCard: View {
                 return (bg, Color.white, Color.white.opacity(0.18), Color.black.opacity(0.35))
             }
         case .success:
-            return (.mjSage, Color(hex: 0x131314), Color.white.opacity(0.35), Color.mjSage.opacity(0.45))
+            return (successColor, Color(hex: 0x131314), Color.white.opacity(0.35), successColor.opacity(0.45))
         case .error:
             return (.mjCoral, .white, Color.white.opacity(0.28), Color.mjCoral.opacity(0.42))
         case .cooldown:

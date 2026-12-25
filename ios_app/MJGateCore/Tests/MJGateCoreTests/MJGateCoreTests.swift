@@ -462,12 +462,24 @@ final class MJGateCoreTests: XCTestCase {
 
         var profCustom = profReuse
         profCustom.camReuseGateAuth = false
-        profCustom.camHeaderName = "X-Cam"
+        profCustom.camHeaderName = "X-Cam-Token"
         profCustom.camHeaderValue = "cam-only"
         let customHdrs = Go2RtcUrlBuilder.buildHeaders(profile: profCustom, isRemote: true)
-        XCTAssertNil(customHdrs["X-Gate-Key"])
-        XCTAssertNil(customHdrs["CF-Access-Client-Id"])
-        XCTAssertEqual(customHdrs["X-Cam"], "cam-only")
+        // Remote HTTPS ALWAYS keeps Cloudflare WAF X-Gate-Key + CF-Access-* alongside X-Cam-Token!
+        XCTAssertEqual(customHdrs["X-Gate-Key"], "gate-tok")
+        XCTAssertEqual(customHdrs["CF-Access-Client-Id"], "cf-id")
+        XCTAssertEqual(customHdrs["X-Cam-Token"], "cam-only")
+
+        var profFallback = profReuse
+        profFallback.camReuseGateAuth = false
+        profFallback.camHeaderName = "X-Cam-Token"
+        profFallback.camHeaderValue = ""
+        let lanFallbackHdrs = Go2RtcUrlBuilder.buildHeaders(profile: profFallback, isRemote: false, fallbackCamToken: "admin-tok")
+        XCTAssertNil(lanFallbackHdrs["X-Gate-Key"])
+        XCTAssertEqual(lanFallbackHdrs["X-Cam-Token"], "admin-tok")
+        let remFallbackHdrs = Go2RtcUrlBuilder.buildHeaders(profile: profFallback, isRemote: true, fallbackCamToken: "admin-tok")
+        XCTAssertEqual(remFallbackHdrs["X-Gate-Key"], "gate-tok")
+        XCTAssertEqual(remFallbackHdrs["X-Cam-Token"], "admin-tok")
 
         // Ensure RTSP credentials inside producers[].url are NEVER returned.
         let streamsJson = Data(#"{"cw500":{"producers":[{"url":"rtsp://admin:SUPERSECRET@192.168.0.10:554/stream"}]},"cw500_sub":{"producers":[]}}"#.utf8)
@@ -830,5 +842,82 @@ final class MJGateCoreTests: XCTestCase {
         XCTAssertEqual(tabRight.x, w - safe.trailing - FloatingDockMath.tabWidth / 2.0, accuracy: 0.01)
         let tabLeft = FloatingDockMath.collapsedTabCenter(dockedRight: false, yFraction: 0.5, canvasWidth: w, canvasHeight: h, safeInsets: safe)
         XCTAssertEqual(tabLeft.x, safe.leading + FloatingDockMath.tabWidth / 2.0, accuracy: 0.01)
+    }
+
+    // MARK: - v1.4.0 Parity (MJCamProxy :1986, Backup v2, led_enabled, gate_courtyard, 4-link colors)
+
+    func testV140CamProxyBackupV2IconsAndLinkColors() throws {
+        // Port rewrite helper
+        XCTAssertEqual(CamProxyTokenParser.replacePortWith1986("http://192.168.0.250:1984"), "http://192.168.0.250:1986")
+        XCTAssertEqual(CamProxyTokenParser.replacePortWith1986("192.168.0.250:1984/"), "http://192.168.0.250:1986")
+        XCTAssertEqual(CamProxyTokenParser.replacePortWith1986(""), "http://192.168.0.250:1986")
+
+        // Token list parsing + safe cascade filter (never deletes Slot 0 or admin!)
+        let tokenJson = Data(#"""
+        {"tokens":[
+          {"id":"t0","name":"Owner","role":"admin","slot_hint":0,"revoked":false},
+          {"id":"t1","name":"Wife","role":"viewer","slot_hint":2,"revoked":false},
+          {"id":"t2","name":"Admin2","role":"admin","slot_hint":2,"revoked":false},
+          {"id":"t3","name":"Car","role":"viewer","slot_hint":3,"revoked":true}
+        ]}
+        """#.utf8)
+        let tokens = try CamProxyTokenParser.parseTokenList(jsonData: tokenJson)
+        XCTAssertEqual(tokens.count, 4)
+        XCTAssertEqual(CamProxyTokenParser.findLinkedViewerTokens(tokens: tokens, slotId: 0).count, 0)
+        let linked2 = CamProxyTokenParser.findLinkedViewerTokens(tokens: tokens, slotId: 2)
+        XCTAssertEqual(linked2.map(\.id), ["t1"])
+
+        let issuedData = Data(#"{"id":"t9","token":"mjcam_secret_tok","name":"Guest","role":"viewer","slot_hint":4}"#.utf8)
+        let issued = try CamProxyTokenParser.parseIssuedToken(jsonData: issuedData)
+        XCTAssertEqual(issued.token, "mjcam_secret_tok")
+        XCTAssertEqual(issued.slotHint, 4)
+
+        // PeriphConfig led_enabled default & explicit false
+        XCTAssertTrue(GateCommandCodec.parsePeriphConfig(["button_lock": false]).ledEnabled)
+        XCTAssertFalse(GateCommandCodec.parsePeriphConfig(["led_enabled": false]).ledEnabled)
+
+        // 12th icon: gate_courtyard
+        XCTAssertEqual(GateIconCatalog.items.count, 12)
+        XCTAssertEqual(GateIconCatalog.normalize("GATE_COURTYARD"), "gate_courtyard")
+        XCTAssertEqual(GateIconCatalog.labelOf("gate_courtyard"), "庭院大门")
+
+        // Backup v2 round-trip + v1 legacy compatibility (nil localSecrets never wipes existing)
+        let dev = GateDeviceProfile(
+            id: "844693E6F7E0_0",
+            displayName: "MainGate",
+            deviceId: "844693E6F7E0",
+            slotId: 0,
+            role: .admin,
+            keyB64: Base64Codec.encode(Data(repeating: 7, count: 16))
+        )
+        let secrets = BackupLocalSecrets(
+            camAdminTokens: ["844693e6f7e0": "adm_tok_123"],
+            homeWifiPasswords: ["HomeWiFi": "wf_pass"],
+            intentBroadcastToken: "shortcut_abc"
+        )
+        let v2Json = try BackupPayload(activeDeviceId: dev.id, devices: [dev], localSecrets: secrets).encodePlaintextJson()
+        let v2Decoded = try BackupPayload.decodePlaintextJson(v2Json)
+        XCTAssertEqual(v2Decoded.localSecrets?.camAdminTokens["844693E6F7E0"], "adm_tok_123")
+        XCTAssertEqual(v2Decoded.localSecrets?.homeWifiPasswords["HomeWiFi"], "wf_pass")
+        XCTAssertEqual(v2Decoded.localSecrets?.intentBroadcastToken, "shortcut_abc")
+        XCTAssertEqual(v2Decoded.localSecrets?.nonEmptyCount, 3)
+
+        let v1Json = try JSONSerialization.data(withJSONObject: [
+            "type": "mjgate_devices_only",
+            "v": 1,
+            "activeDeviceId": dev.id,
+            "devices": [dev.toJsonObject()]
+        ])
+        let v1Decoded = try BackupPayload.decodePlaintextJson(String(data: v1Json, encoding: .utf8)!)
+        XCTAssertNil(v1Decoded.localSecrets)
+
+        // 4-link feedback palette contrast >= 4.5:1 against dark ink #131314
+        for link in [TransportLink.lan, .ble, .ap, .remote] {
+            let pal = GateFeedbackPalette.success(for: link)
+            XCTAssertGreaterThanOrEqual(GateFeedbackPalette.contrastRatio(fg: pal.iconHex, bg: pal.bgHex), 4.5, "Low contrast for \(link)")
+        }
+        XCTAssertEqual(GateFeedbackPalette.success(for: .remote).bgHex, 0xB497F0)
+        XCTAssertEqual(GateFeedbackPalette.success(for: .ap).bgHex, 0x5EC4C4)
+        XCTAssertEqual(GateFeedbackPalette.success(for: .ble).bgHex, 0x7FB2D4)
     }
 }

@@ -8,6 +8,7 @@ struct AuditSecurityView: View {
     @State private var activeFilter = "ALL"
     @State private var buttonLock = false
     @State private var ttlLocked = false
+    @State private var ledEnabled = true
     @State private var loadedPeriph = false
     @State private var suppressToggle = false
 
@@ -60,6 +61,16 @@ struct AuditSecurityView: View {
                         guard !suppressToggle, loadedPeriph else { return }
                         ttlLocked = newVal
                         Task { await pushPeriph(["ttl_locked": newVal], rollback: { ttlLocked = !newVal }) }
+                    }
+                ))
+                .tint(.mjSage)
+
+                Toggle("板载指示灯总开关（LED）", isOn: Binding(
+                    get: { ledEnabled },
+                    set: { newVal in
+                        guard !suppressToggle, loadedPeriph else { return }
+                        ledEnabled = newVal
+                        Task { await pushPeriph(["led_enabled": newVal], rollback: { ledEnabled = !newVal }) }
                     }
                 ))
                 .tint(.mjSage)
@@ -223,6 +234,7 @@ struct AuditSecurityView: View {
             suppressToggle = true
             buttonLock = p.buttonLock
             ttlLocked = p.ttlLocked
+            ledEnabled = p.ledEnabled
             loadedPeriph = true
             suppressToggle = false
             syncState = .synced(link: lastLink.isEmpty ? pRes.link.shortCode : lastLink, latencyMs: lastMs > 0 ? lastMs : pRes.latencyMs, at: Date())

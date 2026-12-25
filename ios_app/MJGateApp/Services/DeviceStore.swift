@@ -27,6 +27,8 @@ final class DeviceStore: @unchecked Sendable {
 
     private static let devicesAccount = "devices_json_v1"
     private static let shortcutTokenAccount = "shortcut_token_v1"
+    private static let camAdminTokensAccount = "cam_admin_tokens_v1"
+    private static let wifiPasswordsAccount = "home_wifi_passwords_v1"
     private static let activeIdKey = "mjgate.active_device_id"
     private static let lastEventKey = "mjgate.last_event_text"
     private static let lastLinkKey = "mjgate.last_link_label"
@@ -301,17 +303,22 @@ final class DeviceStore: @unchecked Sendable {
         DispatchQueue.main.async { self.devices = snapshot }
     }
 
-    // MARK: - Backup (.mjgbak)
+    // MARK: - Backup (.mjgbak v2 with localSecrets; backwards-compatible with v1)
 
     func exportBackupPlaintext() throws -> String {
         lock.lock()
         let list = loadDevicesLocked()
         let active = defaults.string(forKey: Self.activeIdKey)
+        let secrets = BackupLocalSecrets(
+            camAdminTokens: loadStringMapLocked(account: Self.camAdminTokensAccount),
+            homeWifiPasswords: loadStringMapLocked(account: Self.wifiPasswordsAccount),
+            intentBroadcastToken: keychain.getString(account: Self.shortcutTokenAccount) ?? ""
+        )
         lock.unlock()
         guard !list.isEmpty else {
             throw MJGateCoreError.invalidFormat("当前没有可导出的门控设备")
         }
-        return try BackupPayload(activeDeviceId: active, devices: list).encodePlaintextJson()
+        return try BackupPayload(activeDeviceId: active, devices: list, localSecrets: secrets).encodePlaintextJson()
     }
 
     func restoreBackup(_ payload: BackupPayload, replaceAll: Bool) {
@@ -339,6 +346,37 @@ final class DeviceStore: @unchecked Sendable {
             finalList = merged
         }
         saveDevicesLocked(finalList)
+
+        // Restore v2 localSecrets when present; legacy v1 (nil) NEVER wipes existing local secrets.
+        if let incomingSecrets = payload.localSecrets {
+            var camMap = replaceAll ? [:] : loadStringMapLocked(account: Self.camAdminTokensAccount)
+            for (k, v) in incomingSecrets.camAdminTokens {
+                let ck = k.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                let cv = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !ck.isEmpty && !cv.isEmpty { camMap[ck] = cv }
+            }
+            saveStringMapLocked(camMap, account: Self.camAdminTokensAccount)
+
+            var wifiMap = replaceAll ? [:] : loadStringMapLocked(account: Self.wifiPasswordsAccount)
+            for (k, v) in incomingSecrets.homeWifiPasswords {
+                let ck = k.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cv = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !ck.isEmpty && !cv.isEmpty { wifiMap[ck] = cv }
+            }
+            saveStringMapLocked(wifiMap, account: Self.wifiPasswordsAccount)
+
+            let tok = incomingSecrets.intentBroadcastToken.trimmingCharacters(in: .whitespacesAndNewlines)
+            if replaceAll {
+                if tok.isEmpty {
+                    keychain.remove(account: Self.shortcutTokenAccount)
+                } else {
+                    keychain.setString(tok, account: Self.shortcutTokenAccount)
+                }
+            } else if !tok.isEmpty {
+                keychain.setString(tok, account: Self.shortcutTokenAccount)
+            }
+        }
+
         let chosenActive: String?
         if replaceAll {
             chosenActive = payload.activeDeviceId.flatMap { id in finalList.contains(where: { $0.id == id }) ? id : nil }
@@ -361,6 +399,31 @@ final class DeviceStore: @unchecked Sendable {
             self.devices = finalList
             self.activeDeviceId = chosenActive
         }
+    }
+
+    // MARK: - Local-Only MJCamProxy (:1986) Admin cam_token (Keychain; NEVER in ShareToken/logs)
+
+    func localCamAdminToken(for deviceId: String) -> String {
+        let key = deviceId.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !key.isEmpty else { return "" }
+        lock.lock()
+        defer { lock.unlock() }
+        return loadStringMapLocked(account: Self.camAdminTokensAccount)[key] ?? ""
+    }
+
+    func setLocalCamAdminToken(_ token: String, for deviceId: String) {
+        let key = deviceId.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !key.isEmpty else { return }
+        let val = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        lock.lock()
+        defer { lock.unlock() }
+        var map = loadStringMapLocked(account: Self.camAdminTokensAccount)
+        if val.isEmpty {
+            map.removeValue(forKey: key)
+        } else {
+            map[key] = val
+        }
+        saveStringMapLocked(map, account: Self.camAdminTokensAccount)
     }
 
     // MARK: - Shortcut Token (Fail-Closed)
@@ -398,5 +461,26 @@ final class DeviceStore: @unchecked Sendable {
             return
         }
         _ = keychain.setString(str, account: Self.devicesAccount)
+    }
+
+    private func loadStringMapLocked(account: String) -> [String: String] {
+        guard let raw = keychain.getString(account: account),
+              let data = raw.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: String] else {
+            return [:]
+        }
+        return obj
+    }
+
+    private func saveStringMapLocked(_ map: [String: String], account: String) {
+        if map.isEmpty {
+            keychain.remove(account: account)
+            return
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: map),
+              let str = String(data: data, encoding: .utf8) else {
+            return
+        }
+        _ = keychain.setString(str, account: account)
     }
 }

@@ -14,6 +14,9 @@ struct DiagnosticsView: View {
     @State private var isPingingRemote = false
     @State private var remotePingMsg: String?
     @State private var remotePingOk = false
+    @State private var showEventLog = false
+    @State private var eventEntries: [AppEventLog.Entry] = []
+    @State private var copiedEventLog = false
 
     var body: some View {
         Form {
@@ -136,12 +139,58 @@ struct DiagnosticsView: View {
                             .foregroundStyle(Color.mjCoral)
                     }
                 }
+
+                Section {
+                    DisclosureGroup("运行日志（已脱敏 · \(eventEntries.count) 条）", isExpanded: $showEventLog) {
+                        HStack(spacing: 12) {
+                            Button {
+                                UIPasteboard.general.string = AppEventLog.shared.formattedText()
+                                copiedEventLog = true
+                                HapticsManager.shared.successDoublePulse()
+                            } label: {
+                                Label(copiedEventLog ? "已复制" : "复制日志", systemImage: copiedEventLog ? "checkmark" : "doc.on.doc")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            Button(role: .destructive) {
+                                AppEventLog.shared.clear()
+                                eventEntries = []
+                                copiedEventLog = false
+                            } label: {
+                                Label("清空", systemImage: "trash")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            Spacer()
+                            Button("刷新") {
+                                eventEntries = AppEventLog.shared.snapshot()
+                            }
+                            .font(.caption.weight(.semibold))
+                        }
+                        if eventEntries.isEmpty {
+                            Text("暂无运行记录")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            let df: DateFormatter = {
+                                let f = DateFormatter()
+                                f.dateFormat = "HH:mm:ss"
+                                return f
+                            }()
+                            ForEach(eventEntries.prefix(40)) { e in
+                                Text("[\(df.string(from: e.timestamp))] [\(e.tag)] \(e.message)")
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                }
             } else {
                 ContentUnavailableView("暂无设备", systemImage: "wrench.and.screwdriver", description: Text("请先添加或导入一台门控设备。"))
             }
         }
         .navigationTitle("硬件诊断")
         .task {
+            eventEntries = AppEventLog.shared.snapshot()
             if let dev = appModel.store.activeDevice, probes.isEmpty {
                 await runProbes(dev)
             }

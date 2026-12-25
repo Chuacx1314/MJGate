@@ -32,10 +32,16 @@ final class TransportRouter: @unchecked Sendable {
     let bonjour = BonjourBrowser()
     let ble = BleClientManager()
     let location = LocationManager()
-    lazy var go2rtc = Go2RtcClient(location: location) { [weak self] in
-        guard let self else { return false }
-        return !self.hasReceivedPathUpdate || self.hasWifiOrEthernet
-    }
+    lazy var go2rtc = Go2RtcClient(
+        location: location,
+        isWifiActiveProvider: { [weak self] in
+            guard let self else { return false }
+            return !self.hasReceivedPathUpdate || self.hasWifiOrEthernet
+        },
+        localCamTokenProvider: { [weak self] deviceId in
+            self?.store.localCamAdminToken(for: deviceId) ?? ""
+        }
+    )
 
     private let pathMonitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "com.mjgate.pathmonitor")

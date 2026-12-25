@@ -136,7 +136,7 @@ struct SettingsRootView: View {
                     navRow(.relayConfig, title: "继电器与外观", systemImage: "slider.horizontal.3")
                     navRow(.keyManagement, title: "钥匙管理（16 槽位）", systemImage: "key.fill")
                     navRow(.networkConfig, title: "网络与远程通道", systemImage: "network")
-                    navRow(.cameraConfig, title: "摄像头配置（go2rtc）", systemImage: "video.fill")
+                    navRow(.cameraConfig, title: "摄像头与代理（:1986）", systemImage: "video.fill")
                     navRow(.auditSecurity, title: "记录与安全", systemImage: "shield.lefthalf.filled")
                     navRow(.otaCenter, title: "OTA 升级中心", systemImage: "arrow.up.circle")
                 }
@@ -367,7 +367,7 @@ private struct AboutView: View {
                 LabeledContent("应用名称", value: "MJGate")
                 LabeledContent("版本号", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0")
                 LabeledContent("构建号", value: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1")
-                LabeledContent("协议对齐", value: "Crypto v1 · 固件 v1.0.11")
+                LabeledContent("协议对齐", value: "Crypto v1 · 固件 v1.0.13 · :1986")
             }
             Section("免费个人签名重签提示") {
                 Text("使用 AltStore / SideStore / Sideloadly 每 7 天续签或升级版本时，请使用相同的 Apple ID 直接覆盖重签，切勿卸载旧包，否则沙盒与 Keychain 中的钥匙和防重放计数器会丢失。建议定期导出 .mjgbak 加密备份。")

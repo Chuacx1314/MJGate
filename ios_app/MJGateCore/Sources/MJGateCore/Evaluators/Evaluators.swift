@@ -611,8 +611,22 @@ public enum GateFeedbackPalette {
     public static let darkSendPulse = CirclePalette(bgHex: 0x42464B, iconHex: 0xFFFFFF)
 
     public static let success = CirclePalette(bgHex: 0x6DD58C, iconHex: 0x131314)
+    public static let successLan = CirclePalette(bgHex: 0x6DD58C, iconHex: 0x131314)
+    public static let successBle = CirclePalette(bgHex: 0x7FB2D4, iconHex: 0x131314)
+    public static let successAp = CirclePalette(bgHex: 0x5EC4C4, iconHex: 0x131314)
+    public static let successRemote = CirclePalette(bgHex: 0xB497F0, iconHex: 0x131314)
     public static let error = CirclePalette(bgHex: 0xE56B6F, iconHex: 0xFFFFFF)
     public static let cooldown = CirclePalette(bgHex: 0x3C3F43, iconHex: 0x9AA0A6)
+
+    public static func success(for link: TransportLink?) -> CirclePalette {
+        switch link {
+        case .lan: return successLan
+        case .ble: return successBle
+        case .ap: return successAp
+        case .remote: return successRemote
+        default: return successLan
+        }
+    }
 
     public static func idle(for style: ButtonCircleStyle) -> CirclePalette {
         style == .white ? whiteIdle : darkIdle
@@ -637,26 +651,86 @@ public enum GateFeedbackPalette {
     }
 }
 
-// MARK: - Backup Payload Codec (.mjgbak inner JSON)
+// MARK: - Backup Payload Codec (.mjgbak inner JSON v2, backwards-compatible with v1)
+
+public struct BackupLocalSecrets: Equatable, Sendable {
+    public var camAdminTokens: [String: String]
+    public var homeWifiPasswords: [String: String]
+    public var intentBroadcastToken: String
+
+    public init(
+        camAdminTokens: [String: String] = [:],
+        homeWifiPasswords: [String: String] = [:],
+        intentBroadcastToken: String = ""
+    ) {
+        self.camAdminTokens = camAdminTokens
+        self.homeWifiPasswords = homeWifiPasswords
+        self.intentBroadcastToken = intentBroadcastToken
+    }
+
+    public var nonEmptyCount: Int {
+        camAdminTokens.count + homeWifiPasswords.count + (intentBroadcastToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0 : 1)
+    }
+
+    public var summaryText: String {
+        var parts: [String] = []
+        if !camAdminTokens.isEmpty { parts.append("Admin 令牌 \(camAdminTokens.count) 项") }
+        if !homeWifiPasswords.isEmpty { parts.append("Wi-Fi 密码 \(homeWifiPasswords.count) 项") }
+        if !intentBroadcastToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { parts.append("快捷口令 1 项") }
+        return parts.joined(separator: " / ")
+    }
+}
 
 public struct BackupPayload: Equatable, Sendable {
+    public static let payloadVersion = 2
+
     public let activeDeviceId: String?
     public let devices: [GateDeviceProfile]
+    /// `nil` for legacy v1 backups without a `localSecrets` block (must NEVER wipe existing local secrets).
+    public let localSecrets: BackupLocalSecrets?
     public let exportedAtMs: Int64
 
-    public init(activeDeviceId: String?, devices: [GateDeviceProfile], exportedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) {
+    public init(
+        activeDeviceId: String?,
+        devices: [GateDeviceProfile],
+        localSecrets: BackupLocalSecrets? = BackupLocalSecrets(),
+        exportedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) {
         self.activeDeviceId = activeDeviceId
         self.devices = devices
+        self.localSecrets = localSecrets
         self.exportedAtMs = exportedAtMs
     }
 
     public func encodePlaintextJson() throws -> String {
+        var camTokObj: [String: String] = [:]
+        var wifiPassObj: [String: String] = [:]
+        var intentTok = ""
+        if let sec = localSecrets {
+            for (k, v) in sec.camAdminTokens {
+                let ck = k.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                let cv = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !ck.isEmpty && !cv.isEmpty { camTokObj[ck] = cv }
+            }
+            for (k, v) in sec.homeWifiPasswords {
+                let ck = k.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cv = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !ck.isEmpty && !cv.isEmpty { wifiPassObj[ck] = cv }
+            }
+            intentTok = sec.intentBroadcastToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
         let obj: [String: Any] = [
             "type": "mjgate_devices_only",
-            "v": 1,
+            "v": Self.payloadVersion,
             "exportedAtMs": exportedAtMs,
             "activeDeviceId": activeDeviceId ?? "",
-            "devices": devices.map { $0.toJsonObject() }
+            "devices": devices.map { $0.toJsonObject() },
+            "localSecrets": [
+                "camAdminTokens": camTokObj,
+                "homeWifiPasswords": wifiPassObj,
+                "intentBroadcastToken": intentTok
+            ]
         ]
         let data = try JSONSerialization.data(withJSONObject: obj)
         guard let str = String(data: data, encoding: .utf8) else {
@@ -677,9 +751,39 @@ public struct BackupPayload: Equatable, Sendable {
         }
         let activeRaw = (j["activeDeviceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let exported = (j["exportedAtMs"] as? NSNumber)?.int64Value ?? 0
+
+        let parsedSecrets: BackupLocalSecrets?
+        if let s = j["localSecrets"] as? [String: Any] {
+            var camMap: [String: String] = [:]
+            if let m = s["camAdminTokens"] as? [String: Any] {
+                for (rawKey, rawVal) in m {
+                    let ck = rawKey.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                    let cv = (rawVal as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if !ck.isEmpty && !cv.isEmpty { camMap[ck] = cv }
+                }
+            }
+            var wifiMap: [String: String] = [:]
+            if let m = s["homeWifiPasswords"] as? [String: Any] {
+                for (rawKey, rawVal) in m {
+                    let ck = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let cv = (rawVal as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if !ck.isEmpty && !cv.isEmpty { wifiMap[ck] = cv }
+                }
+            }
+            let intentTok = (s["intentBroadcastToken"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            parsedSecrets = BackupLocalSecrets(
+                camAdminTokens: camMap,
+                homeWifiPasswords: wifiMap,
+                intentBroadcastToken: intentTok
+            )
+        } else {
+            parsedSecrets = nil
+        }
+
         return BackupPayload(
             activeDeviceId: activeRaw.isEmpty ? nil : activeRaw,
             devices: devices,
+            localSecrets: parsedSecrets,
             exportedAtMs: exported
         )
     }

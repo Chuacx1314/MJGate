@@ -68,7 +68,7 @@ struct BackupView: View {
             } header: {
                 Text("导出备份")
             } footer: {
-                Text("与 Android 端 .mjgbak 逐字节互通（PBKDF2-HMAC-SHA256 12 万次 + AES-256-GCM）。免费签名重签请勿卸载旧包，导出后可存至「文件 / iCloud Drive」或隔空投送。")
+                Text("与 Android v2.3.14+ .mjgbak v2 逐字节互通（含设备、钥匙及本机 Admin cam_token / 快捷口令等加密 localSecrets，PBKDF2-HMAC-SHA256 12 万次 + AES-256-GCM）。免费签名重签请勿卸载旧包。")
             }
 
             Section {
@@ -146,7 +146,13 @@ struct BackupView: View {
         guard let p = pendingRestorePayload else { return "" }
         let preview = p.devices.prefix(5).map { "• \($0.displayName)（槽位 \($0.slotId) · \($0.role.displayName)）" }
         let extra = p.devices.count > 5 ? "\n…等共 \(p.devices.count) 台设备" : ""
-        return preview.joined(separator: "\n") + extra
+        let secNote: String
+        if let sec = p.localSecrets {
+            secNote = sec.nonEmptyCount > 0 ? "\n\n附加密钥：\(sec.summaryText)" : "\n\n附加密钥：无"
+        } else {
+            secNote = "\n\n提示：旧版 v1 备份不含附加密钥，还原时将保留本机现有附加密钥。"
+        }
+        return preview.joined(separator: "\n") + extra + secNote
     }
 
     private func prepareExport() async {

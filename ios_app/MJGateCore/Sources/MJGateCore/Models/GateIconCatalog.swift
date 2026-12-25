@@ -13,9 +13,9 @@ public struct GateIconItem: Equatable, Identifiable, Sendable {
     }
 }
 
-/// Preserves all 11 original Android icon IDs for MJG1: / .mjgbak interoperability.
+/// Preserves all 12 Android icon IDs (4x3 grid) for MJG1: / .mjgbak interoperability.
 /// Prefers native SF Symbols wherever Apple provides an exact semantic glyph; keeps
-/// custom vector glyphs only for unique gate types (double/single/iron gate & barrier).
+/// custom vector glyphs only for unique gate types (double/single/iron/courtyard gate & barrier).
 public enum GateIconCatalog {
     public static let defaultCh1Icon = "gate_double"
     public static let defaultCh2Icon = "gate_single"
@@ -24,6 +24,7 @@ public enum GateIconCatalog {
         GateIconItem(id: "gate_double", label: "双开门", sfSymbol: nil),
         GateIconItem(id: "gate_single", label: "单扇门", sfSymbol: nil),
         GateIconItem(id: "gate_iron", label: "铁门", sfSymbol: nil),
+        GateIconItem(id: "gate_courtyard", label: "庭院大门", sfSymbol: nil),
         GateIconItem(id: "garage", label: "车库门", sfSymbol: "door.garage.closed"),
         GateIconItem(id: "barrier", label: "道闸", sfSymbol: nil),
         GateIconItem(id: "lock", label: "门锁", sfSymbol: "lock.fill"),

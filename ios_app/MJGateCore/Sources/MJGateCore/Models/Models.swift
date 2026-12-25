@@ -926,12 +926,20 @@ public struct PeriphConfigModel: Equatable, Sendable {
     public var buttonLock: Bool
     public var ttlLocked: Bool
     public var rf433Enabled: Bool
+    public var ledEnabled: Bool
 
-    public init(buttonLock: Bool, ttlLocked: Bool, rf433Enabled: Bool) {
+    public init(buttonLock: Bool, ttlLocked: Bool, rf433Enabled: Bool, ledEnabled: Bool = true) {
         self.buttonLock = buttonLock
         self.ttlLocked = ttlLocked
         self.rf433Enabled = rf433Enabled
+        self.ledEnabled = ledEnabled
     }
+}
+
+public enum CamProxyDefaults {
+    public static let headerName = "X-Cam-Token"
+    public static let proxyPort = 1986
+    public static let presetStreams: [String] = ["cw500_sub", "cw500"]
 }
 
 public struct AuditLogEntry: Equatable, Identifiable, Sendable {

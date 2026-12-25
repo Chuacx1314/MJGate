@@ -7,36 +7,107 @@ import SwiftUI
 struct QRCodeImageView: View {
     let content: String
     var size: CGFloat = 220
+    var allowFullscreen: Bool = true
+    var fullscreenTitle: String = "扫描二维码"
+
+    @State private var showFullscreen = false
 
     var body: some View {
-        Group {
-            if let uiImage = Self.makeQR(from: content) {
-                Image(uiImage: uiImage)
-                    .interpolation(.none)
-                    .resizable()
-                    .scaledToFit()
-            } else {
-                Image(systemName: "qrcode")
-                    .font(.system(size: 48))
+        let img = Self.makeQR(from: content, scale: 8)
+        VStack(spacing: 8) {
+            Group {
+                if let uiImage = img {
+                    Image(uiImage: uiImage)
+                        .interpolation(.none)
+                        .resizable()
+                        .scaledToFit()
+                } else {
+                    Image(systemName: "qrcode")
+                        .font(.system(size: 48))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: size, height: size)
+            .padding(16)
+            .background(Color.white, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .shadow(color: .black.opacity(0.14), radius: 12, x: 0, y: 6)
+            .onTapGesture {
+                if allowFullscreen && img != nil {
+                    HapticsManager.shared.selection()
+                    showFullscreen = true
+                }
+            }
+
+            if allowFullscreen && img != nil {
+                Text(content.count > 700 ? "内容较长，点击放大高亮或改用蓝牙 / MJGR1: 直传" : "点击二维码可全屏高亮放大（20–30cm 扫码）")
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
             }
         }
-        .frame(width: size, height: size)
-        .padding(16)
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .shadow(color: .black.opacity(0.14), radius: 12, x: 0, y: 6)
+        .fullScreenCover(isPresented: $showFullscreen) {
+            QRFullscreenModalView(title: fullscreenTitle, content: content)
+        }
     }
 
-    private static func makeQR(from string: String) -> UIImage? {
+    fileprivate static func makeQR(from string: String, scale: CGFloat) -> UIImage? {
         guard !string.isEmpty, let data = string.data(using: .utf8) else { return nil }
         let context = CIContext()
         let filter = CIFilter.qrCodeGenerator()
         filter.message = data
         filter.correctionLevel = string.count > 700 ? "L" : "M"
         guard let output = filter.outputImage else { return nil }
-        let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         guard let cg = context.createCGImage(scaled, from: scaled.extent) else { return nil }
         return UIImage(cgImage: cg)
+    }
+}
+
+private struct QRFullscreenModalView: View {
+    let title: String
+    let content: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var prevBrightness: CGFloat?
+
+    var body: some View {
+        ZStack {
+            Color.white.ignoresSafeArea()
+            VStack(spacing: 24) {
+                Text(title)
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(Color.mjCharcoal)
+
+                if let uiImage = QRCodeImageView.makeQR(from: content, scale: 14) {
+                    Image(uiImage: uiImage)
+                        .interpolation(.none)
+                        .resizable()
+                        .scaledToFit()
+                        .padding(20)
+                        .frame(maxWidth: 420, maxHeight: 420)
+                }
+
+                Text("请保持屏幕 20–30cm 对准扫码框 · 轻点关闭")
+                    .font(.caption)
+                    .foregroundStyle(.gray)
+            }
+            .padding(24)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { dismiss() }
+        .onAppear {
+            if let screen = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene }).first?.screen {
+                prevBrightness = screen.brightness
+                screen.brightness = max(screen.brightness, 0.92)
+            }
+        }
+        .onDisappear {
+            if let prev = prevBrightness,
+               let screen = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene }).first?.screen {
+                screen.brightness = prev
+            }
+        }
     }
 }
 

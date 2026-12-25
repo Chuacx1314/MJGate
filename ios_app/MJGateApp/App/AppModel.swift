@@ -25,15 +25,18 @@ final class AppModel {
     var isRefreshingStatus = false
     var lastStatusError: String?
 
-    // Per-channel button feedback state (zero-jump v2.3.5)
+    // Per-channel button feedback state (zero-jump v2.3.5 + 4-link colors v2.3.10)
     var ch1Visual: GateButtonVisualState = .idle
     var ch2Visual: GateButtonVisualState = .idle
+    var ch1LastLink: TransportLink?
+    var ch2LastLink: TransportLink?
     var ch1Badge: String?
     var ch2Badge: String?
 
     // Fixed bottom single-line status bar
     var bannerText: String = ""
     var bannerTone: StatusBannerTone = .idle
+    var bannerLink: TransportLink?
 
     // Sheets & security
     var showAddDevice = false
@@ -196,12 +199,14 @@ final class AppModel {
         do {
             let res = try await router.executeCommand(profile: profile, cmd: "relay_trigger", args: ["ch": ch])
             activeLink = res.link
+            if ch == 1 { ch1LastLink = res.link } else { ch2LastLink = res.link }
             lastStatusError = nil
             setVisual(.success, for: ch, restoreAfterSec: 1.2)
             HapticsManager.shared.successDoublePulse()
             let summary = "✓ \(label) · \(res.link.shortCode) \(res.latencyMs)ms"
             store.lastEventText = "最近：\(label) · \(res.link.shortCode) \(res.latencyMs)ms"
-            showBanner(summary, tone: .success, restoreAfterSec: 1.5)
+            AppEventLog.shared.record("CMD", "CH\(ch) 成功 link=\(res.link.shortCode) rtt=\(res.latencyMs)ms")
+            showBanner(summary, tone: .success, link: res.link, restoreAfterSec: 1.5)
 
             let cooldownMs = profile.channelCooldownMs(ch)
             let isInchingCooldown = cooldownMs >= 1000 && profile.channelMode(ch) == .inching
@@ -220,6 +225,7 @@ final class AppModel {
             setVisual(.idle, for: ch)
         } catch let apiErr as GateApiError {
             lastDiagnosticError = apiErr.detail
+            AppEventLog.shared.record("CMD", "CH\(ch) 失败 code=\(apiErr.code) detail=\(apiErr.detail)")
             setVisual(.error, for: ch, restoreAfterSec: 1.2)
             HapticsManager.shared.errorThud()
             showBanner("\(label) · \(apiErr.detail)", tone: .error, restoreAfterSec: 3.0)
@@ -232,6 +238,7 @@ final class AppModel {
             }
         } catch {
             lastDiagnosticError = error.localizedDescription
+            AppEventLog.shared.record("CMD", "CH\(ch) 异常 \(error.localizedDescription)")
             setVisual(.error, for: ch, restoreAfterSec: 1.2)
             HapticsManager.shared.errorThud()
             showBanner("\(label) · \(error.localizedDescription)", tone: .error, restoreAfterSec: 3.0)
@@ -392,11 +399,12 @@ final class AppModel {
         }
     }
 
-    private func showBanner(_ text: String, tone: StatusBannerTone, restoreAfterSec: Double?) {
+    private func showBanner(_ text: String, tone: StatusBannerTone, link: TransportLink? = nil, restoreAfterSec: Double?) {
         bannerResetTask?.cancel()
         withAnimation(.easeInOut(duration: 0.18)) {
             bannerText = text
             bannerTone = tone
+            bannerLink = link
         }
         if let delay = restoreAfterSec {
             bannerResetTask = Task {
@@ -404,6 +412,7 @@ final class AppModel {
                 guard !Task.isCancelled else { return }
                 withAnimation(.easeInOut(duration: 0.28)) {
                     self.bannerTone = .idle
+                    self.bannerLink = nil
                     self.bannerText = self.store.lastEventText
                 }
             }

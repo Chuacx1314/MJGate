@@ -160,6 +160,8 @@ final class PassthroughDockHostView: UIView, UIGestureRecognizerDelegate {
             isLifted: isDragging,
             ch1Visual: appModel.ch1Visual,
             ch2Visual: appModel.ch2Visual,
+            ch1SuccessColor: Color.mjLinkColor(for: appModel.ch1LastLink ?? appModel.activeLink),
+            ch2SuccessColor: Color.mjLinkColor(for: appModel.ch2LastLink ?? appModel.activeLink),
             onCollapse: { [weak self] in
                 self?.collapseToNearestEdge()
             },
@@ -414,6 +416,8 @@ private struct DockContentView: View {
     let isLifted: Bool
     let ch1Visual: GateButtonVisualState
     let ch2Visual: GateButtonVisualState
+    let ch1SuccessColor: Color
+    let ch2SuccessColor: Color
     let onCollapse: () -> Void
     let onExpand: () -> Void
     let onTrigger: (Int) -> Void
@@ -445,8 +449,8 @@ private struct DockContentView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("收起悬浮门控")
 
-            gateButton(ch: 1, visual: ch1Visual)
-            gateButton(ch: 2, visual: ch2Visual)
+            gateButton(ch: 1, visual: ch1Visual, successColor: ch1SuccessColor)
+            gateButton(ch: 2, visual: ch2Visual, successColor: ch2SuccessColor)
         }
         .padding(.horizontal, 8)
         .padding(.top, 6)
@@ -532,12 +536,12 @@ private struct DockContentView: View {
         }
     }
 
-    private func gateButton(ch: Int, visual: GateButtonVisualState) -> some View {
+    private func gateButton(ch: Int, visual: GateButtonVisualState, successColor: Color) -> some View {
         let style = device.channelStyle(ch)
         let mode = device.channelMode(ch)
         let bg: Color = {
             switch visual {
-            case .success: return .mjSage
+            case .success: return successColor
             case .error: return .mjCoral
             case .cooldown: return Color(hex: 0x3C3F43)
             default: return style == .white ? .white : Color(hex: 0x282A2C)
