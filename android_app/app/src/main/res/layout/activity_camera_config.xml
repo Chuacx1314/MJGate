@@ -233,8 +233,8 @@
                     </LinearLayout>
                     <View style="@style/MJGate.RowDivider" />
                     <LinearLayout android:layout_width="match_parent" android:layout_height="50dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
-                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="独立随机码值" android:textColor="@color/mj_text_primary" android:textSize="13sp" />
-                        <EditText android:id="@+id/etCamHeaderValue" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="16dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="关闭复用时生效" android:inputType="textPassword" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="13sp" />
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="监控令牌 / 随机码" android:textColor="@color/mj_text_primary" android:textSize="13sp" />
+                        <EditText android:id="@+id/etCamHeaderValue" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="16dp" android:layout_weight="1" android:background="@null" android:gravity="end|center_vertical" android:hint="留空则本机自动用 Admin 令牌" android:inputType="textPassword" android:singleLine="true" android:textColor="@color/mj_text_secondary" android:textColorHint="@color/mj_text_muted" android:textSize="13sp" />
                     </LinearLayout>
                     <View style="@style/MJGate.RowDivider" />
                     <LinearLayout android:layout_width="match_parent" android:layout_height="50dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">

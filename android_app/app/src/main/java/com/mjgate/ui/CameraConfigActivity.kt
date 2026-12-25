@@ -99,7 +99,7 @@ class CameraConfigActivity : AppCompatActivity() {
             advExpanded = true
             binding.groupCamAdvAuth.visibility = View.VISIBLE
             binding.tvCamAdvAuthState.text = "收起"
-            UiHelpers.showFeedback(this, "已填入 :1986 与 X-Cam-Token（保存后生效）", FeedbackKind.INFO)
+            UiHelpers.showFeedback(this, "已填入 :1986 与 X-Cam-Token，填写本机 Admin 令牌即可测试抓拍", FeedbackKind.INFO)
         }
         binding.rowManageCamTokens.setOnClickListener {
             UiHelpers.hapticTap(it)
@@ -115,7 +115,7 @@ class CameraConfigActivity : AppCompatActivity() {
     private fun applySecretHints(dev: GateDeviceProfile) {
         // Never pre-fill secret values in plaintext
         binding.etCamHeaderValue.setText("")
-        binding.etCamHeaderValue.hint = if (dev.camHeaderValue.isNotBlank()) "已保存（留空则不修改）" else "关闭复用时生效"
+        binding.etCamHeaderValue.hint = if (dev.camHeaderValue.isNotBlank()) "已保存（留空则不修改）" else "留空则本机自动用 Admin 令牌"
         binding.etCamBasicPass.setText("")
         binding.etCamBasicPass.hint = if (dev.camBasicPass.isNotBlank()) "已保存（留空则不修改）" else "可选"
         val hasAdminTok = app.prefs.getLocalCamAdminToken(dev.deviceId).isNotBlank()
@@ -256,9 +256,15 @@ class CameraConfigActivity : AppCompatActivity() {
         binding.tvCamTestResult.text = "正在抓取「$stream」快照（冷启动约需 4~6 秒）..."
         binding.tvCamTestResult.setTextColor(ContextCompat.getColor(this, R.color.mj_text_secondary))
 
+        val testAdminTok = binding.etCamAdminToken.text.toString().trim()
+            .ifBlank { app.prefs.getLocalCamAdminToken(candidate.deviceId) }
         lifecycleScope.launch {
             try {
-                val res = app.router.go2rtc.fetchSnapshot(candidate, stream)
+                val res = app.router.go2rtc.fetchSnapshot(
+                    profile = candidate,
+                    streamName = stream,
+                    fallbackCamTokenOverride = testAdminTok
+                )
                 binding.wrapCamTestPreview.visibility = View.VISIBLE
                 binding.ivCamTestPreview.setImageBitmap(res.bitmap)
                 val via = if (res.isRemote) "远程 HTTPS" else "内网 LAN"

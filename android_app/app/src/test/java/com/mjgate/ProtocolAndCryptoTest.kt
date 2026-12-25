@@ -2153,4 +2153,46 @@ class ProtocolAndCryptoTest {
             assertEquals("ERR_FORBIDDEN", e.code)
         }
     }
+
+    @Test
+    fun v2313_go2rtc_fallbackLocalAdminToken_withoutOverride() {
+        val base = GateDeviceProfile(
+            id = "p1",
+            deviceId = "844693E6F7E0",
+            displayName = "大门",
+            slotId = 0,
+            role = KeyRole.ADMIN,
+            keyLabel = "Admin",
+            keyB64 = Base64Codec.encode(ByteArray(16) { it.toByte() }),
+            remoteUrl = "https://mj.example.com",
+            remoteHeaderName = "X-Gate-Key",
+            remoteHeaderValue = "waf-edge-key",
+            camLanUrl = "http://192.168.0.250:1986",
+            camRemoteUrl = "https://cam.example.com",
+            camStreamSd = "cw500_sub",
+            camStreamHd = "cw500",
+            camReuseGateAuth = false,
+            camHeaderName = "X-Cam-Token",
+            camHeaderValue = ""
+        )
+
+        // Blank camHeaderValue falls back to local Admin cam_token at runtime on BOTH LAN & remote
+        val lan = com.mjgate.transport.Go2RtcClient.buildHeaders(base, isRemote = false, fallbackCamToken = "adm-tok-99")
+        assertEquals("adm-tok-99", lan["X-Cam-Token"])
+        assertNull(lan["X-Gate-Key"])
+
+        val rem = com.mjgate.transport.Go2RtcClient.buildHeaders(base, isRemote = true, fallbackCamToken = "adm-tok-99")
+        assertEquals("adm-tok-99", rem["X-Cam-Token"])
+        assertEquals("waf-edge-key", rem["X-Gate-Key"])
+
+        // Explicit viewer token in camHeaderValue strictly takes precedence over fallback
+        val withViewer = base.copy(camHeaderValue = "viewer-tok-1")
+        val viewerHdrs = com.mjgate.transport.Go2RtcClient.buildHeaders(withViewer, isRemote = false, fallbackCamToken = "adm-tok-99")
+        assertEquals("viewer-tok-1", viewerHdrs["X-Cam-Token"])
+
+        // camReuseGateAuth == true never sends fallbackCamToken
+        val reused = base.copy(camReuseGateAuth = true)
+        val reusedHdrs = com.mjgate.transport.Go2RtcClient.buildHeaders(reused, isRemote = false, fallbackCamToken = "adm-tok-99")
+        assertNull(reusedHdrs["X-Cam-Token"])
+    }
 }

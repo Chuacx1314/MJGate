@@ -67,7 +67,9 @@ class TransportRouter(context: Context) {
     val softAp = SoftApHelper(appContext)
     val remote = RemoteTunnelTransport(appContext)
     val geo = GateLocationHelper(appContext)
-    val go2rtc = Go2RtcClient(appContext, softAp, geo)
+    val go2rtc = Go2RtcClient(appContext, softAp, geo) { deviceId ->
+        prefs.getLocalCamAdminToken(deviceId)
+    }
     val probeManager = LinkProbeManager(appContext, lan, mdns, ble, softAp, remote, geo, repo)
 
     fun warmUp(profile: GateDeviceProfile) = probeManager.warmUp(profile)

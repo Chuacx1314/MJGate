@@ -46,7 +46,8 @@ data class SnapshotResult(
 class Go2RtcClient(
     context: Context,
     private val softAp: SoftApHelper,
-    private val geo: GateLocationHelper
+    private val geo: GateLocationHelper,
+    private val localCamTokenProvider: (deviceId: String) -> String = { "" }
 ) {
     private val appContext = context.applicationContext
 
@@ -74,18 +75,26 @@ class Go2RtcClient(
         .callTimeout(0, TimeUnit.SECONDS)
         .build()
 
-    suspend fun resolveEndpoint(profile: GateDeviceProfile): ResolvedCamEndpoint = withContext(Dispatchers.IO) {
+    suspend fun resolveEndpoint(
+        profile: GateDeviceProfile,
+        fallbackCamTokenOverride: String? = null
+    ): ResolvedCamEndpoint = withContext(Dispatchers.IO) {
         val lanBase = cleanBaseUrl(profile.camLanUrl, defaultScheme = "http")
         val remBase = cleanBaseUrl(profile.camRemoteUrl, defaultScheme = "https")
+        val fallbackTok = (fallbackCamTokenOverride ?: localCamTokenProvider(profile.deviceId)).trim()
 
         if (lanBase.isBlank() && remBase.isBlank()) {
             throw GateApiException("ERR_CAM_UNCONFIGURED", "尚未配置摄像头地址")
         }
         if (lanBase.isBlank()) {
-            return@withContext ResolvedCamEndpoint(remBase, isRemote = true, buildHeaders(profile, isRemote = true))
+            return@withContext ResolvedCamEndpoint(
+                remBase, isRemote = true, buildHeaders(profile, isRemote = true, fallbackCamToken = fallbackTok)
+            )
         }
         if (remBase.isBlank()) {
-            return@withContext ResolvedCamEndpoint(lanBase, isRemote = false, buildHeaders(profile, isRemote = false))
+            return@withContext ResolvedCamEndpoint(
+                lanBase, isRemote = false, buildHeaders(profile, isRemote = false, fallbackCamToken = fallbackTok)
+            )
         }
 
         val isFar = geo.evaluateCurrentZone(profile).zone == GeoZone.FAR
@@ -93,12 +102,14 @@ class Go2RtcClient(
         val hasWifiOrEth = softAp.isWifiOrEthernetActive()
 
         if ((isFar && !hasVpn) || (!hasWifiOrEth && !hasVpn)) {
-            return@withContext ResolvedCamEndpoint(remBase, isRemote = true, buildHeaders(profile, isRemote = true))
+            return@withContext ResolvedCamEndpoint(
+                remBase, isRemote = true, buildHeaders(profile, isRemote = true, fallbackCamToken = fallbackTok)
+            )
         }
 
         // Probe lightweight /api/streams (<20ms on LAN, never wakes sleeping camera!).
         // MJCamProxy (:1986) intentionally responds 403 on /api/streams, which still confirms LAN is alive.
-        val lanHeaders = buildHeaders(profile, isRemote = false)
+        val lanHeaders = buildHeaders(profile, isRemote = false, fallbackCamToken = fallbackTok)
         val lanAlive = try {
             val reqB = Request.Builder().url(buildStreamsListUrl(lanBase)).get()
             lanHeaders.forEach { (k, v) -> reqB.addHeader(k, v) }
@@ -112,20 +123,23 @@ class Go2RtcClient(
         if (lanAlive) {
             ResolvedCamEndpoint(lanBase, isRemote = false, lanHeaders)
         } else {
-            ResolvedCamEndpoint(remBase, isRemote = true, buildHeaders(profile, isRemote = true))
+            ResolvedCamEndpoint(
+                remBase, isRemote = true, buildHeaders(profile, isRemote = true, fallbackCamToken = fallbackTok)
+            )
         }
     }
 
     suspend fun fetchSnapshot(
         profile: GateDeviceProfile,
         streamName: String,
-        endpointOverride: ResolvedCamEndpoint? = null
+        endpointOverride: ResolvedCamEndpoint? = null,
+        fallbackCamTokenOverride: String? = null
     ): SnapshotResult = withContext(Dispatchers.IO) {
         val cleanStream = streamName.trim()
         if (cleanStream.isEmpty()) {
             throw GateApiException("ERR_CAM_BAD_STREAM", "未配置流名")
         }
-        val ep = endpointOverride ?: resolveEndpoint(profile)
+        val ep = endpointOverride ?: resolveEndpoint(profile, fallbackCamTokenOverride = fallbackCamTokenOverride)
         val url = buildFrameUrl(ep.baseUrl, cleanStream)
         val t0 = System.currentTimeMillis()
         val reqB = Request.Builder().url(url).get()
@@ -229,7 +243,7 @@ class Go2RtcClient(
     }
 
     private fun mapHttpStatus(code: Int, streamName: String): GateApiException = when (code) {
-        401 -> GateApiException("ERR_CAM_AUTH", "监控令牌或账号无效/已吊销 (HTTP 401)")
+        401 -> GateApiException("ERR_CAM_AUTH", "缺少监控令牌或令牌无效/已吊销 (HTTP 401)")
         403 -> GateApiException(
             "ERR_CAM_FORBIDDEN",
             if (streamName.isBlank()) {
@@ -265,7 +279,11 @@ class Go2RtcClient(
         fun buildStreamsListUrl(baseUrl: String): String =
             "${cleanBaseUrl(baseUrl)}/api/streams"
 
-        fun buildHeaders(profile: GateDeviceProfile, isRemote: Boolean): Map<String, String> {
+        fun buildHeaders(
+            profile: GateDeviceProfile,
+            isRemote: Boolean,
+            fallbackCamToken: String = ""
+        ): Map<String, String> {
             val out = LinkedHashMap<String, String>()
             fun putHeaderIgnoreCase(name: String, value: String) {
                 val cleanName = name.trim()
@@ -293,12 +311,16 @@ class Go2RtcClient(
                 }
             }
 
-            // Attach independent MJCamProxy / custom camera header (e.g. X-Cam-Token) on BOTH LAN & remote
-            // whenever configured (or overriding when reusing is disabled).
-            if (!profile.camReuseGateAuth && profile.camHeaderValue.trim().isNotEmpty()) {
-                val camHdrName = profile.camHeaderName.trim()
-                    .ifBlank { CamProxyAdminClient.HEADER_CAM_TOKEN }
-                putHeaderIgnoreCase(camHdrName, profile.camHeaderValue)
+            // Attach independent MJCamProxy / custom camera header (e.g. X-Cam-Token) on BOTH LAN & remote.
+            // Runtime-only fallback to local Admin cam_token keeps the admin's own device working without
+            // ever copying the admin token into GateDeviceProfile or exported ShareTokens.
+            if (!profile.camReuseGateAuth) {
+                val effectiveCamVal = profile.camHeaderValue.trim().ifBlank { fallbackCamToken.trim() }
+                if (effectiveCamVal.isNotEmpty()) {
+                    val camHdrName = profile.camHeaderName.trim()
+                        .ifBlank { CamProxyAdminClient.HEADER_CAM_TOKEN }
+                    putHeaderIgnoreCase(camHdrName, effectiveCamVal)
+                }
             }
 
             if (profile.camBasicUser.trim().isNotEmpty()) {
