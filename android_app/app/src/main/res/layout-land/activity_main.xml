@@ -14,55 +14,68 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:clipChildren="false"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
         <LinearLayout
-            android:id="@+id/deviceSwitcher"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center_vertical"
+            android:clipChildren="false"
             android:orientation="horizontal">
 
-            <TextView
-                android:id="@+id/tvDeviceName"
+            <LinearLayout
+                android:id="@+id/deviceSwitcher"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="MJGate"
-                android:textColor="@color/mj_text_primary"
-                android:textSize="19sp"
-                android:textStyle="bold" />
+                android:layout_marginStart="-6dp"
+                android:background="@drawable/bg_ripple_subtle"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="6dp"
+                android:paddingTop="4dp"
+                android:paddingEnd="10dp"
+                android:paddingBottom="4dp">
 
-            <ImageView
-                android:layout_width="18dp"
-                android:layout_height="18dp"
-                android:layout_marginStart="3dp"
-                android:src="@drawable/ic_chevron_down"
-                app:tint="@color/mj_text_secondary" />
+                <TextView
+                    android:id="@+id/tvDeviceName"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="MJGate"
+                    android:textColor="@color/mj_text_primary"
+                    android:textSize="19sp"
+                    android:textStyle="bold" />
 
-            <View
-                android:id="@+id/vStatusDot"
-                android:layout_width="6dp"
-                android:layout_height="6dp"
-                android:layout_marginStart="14dp"
-                android:background="@drawable/bg_dot_status" />
+                <ImageView
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:layout_marginStart="3dp"
+                    android:src="@drawable/ic_chevron_down"
+                    app:tint="@color/mj_text_secondary" />
 
-            <TextView
-                android:id="@+id/tvLinkStatus"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="LAN 已连接"
-                android:textColor="@color/mj_text_secondary"
-                android:textSize="12sp" />
+                <View
+                    android:id="@+id/vStatusDot"
+                    android:layout_width="6dp"
+                    android:layout_height="6dp"
+                    android:layout_marginStart="14dp"
+                    android:background="@drawable/bg_dot_status" />
+
+                <TextView
+                    android:id="@+id/tvLinkStatus"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="LAN 已连接"
+                    android:textColor="@color/mj_text_secondary"
+                    android:textSize="12sp" />
+            </LinearLayout>
         </LinearLayout>
 
         <TextView

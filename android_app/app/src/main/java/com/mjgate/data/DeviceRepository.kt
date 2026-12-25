@@ -87,6 +87,13 @@ class DeviceRepository(context: Context) {
     }
 
     @Synchronized
+    fun hasDeviceWithHardwareId(deviceId: String): Boolean {
+        val target = deviceId.trim()
+        if (target.isEmpty()) return false
+        return getDevices().any { it.deviceId.equals(target, ignoreCase = true) }
+    }
+
+    @Synchronized
     fun deleteDevice(id: String) {
         val list = getDevices().filterNot { it.id == id }
         saveDevices(list)

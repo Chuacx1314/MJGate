@@ -1,5 +1,6 @@
 package com.mjgate.ui
 
+import android.content.DialogInterface
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
@@ -26,6 +27,7 @@ import com.mjgate.transport.GeoMath
 import com.mjgate.update.AppReleaseInfo
 import com.mjgate.update.AppUpdateManager
 import com.mjgate.update.AppUpdateParser
+import com.mjgate.util.AppEventLog
 import com.mjgate.util.BackupUiHelper
 import com.mjgate.util.FeedbackKind
 import java.io.File
@@ -139,6 +141,7 @@ class SettingsHubActivity : AppCompatActivity() {
         binding.rowLocalDevices.setOnClickListener { showLocalDeviceDialog() }
         binding.rowBackupRestore.setOnClickListener { showBackupRestoreDialog() }
         binding.rowAppUpdate.setOnClickListener { showAppUpdateDialog() }
+        binding.rowRemoveCurrentDevice.setOnClickListener { confirmRemoveCurrentDevice() }
 
         binding.swConfirmTrigger.setOnCheckedChangeListener { _, checked ->
             app.prefs.confirmBeforeTrigger = checked
@@ -499,17 +502,61 @@ class SettingsHubActivity : AppCompatActivity() {
                         }
                     }
                     1 -> startActivity(Intent(this, OnboardingActivity::class.java))
-                    2 -> MaterialAlertDialogBuilder(this)
-                        .setTitle("移除本机钥匙")
-                        .setMessage("仅移除本手机保存的「${dev.displayName} (Slot ${dev.slotId})」钥匙，不影响门控板其他设备。")
-                        .setNegativeButton("取消", null)
-                        .setPositiveButton("移除") { _, _ ->
-                            app.repo.deleteDevice(dev.id)
-                            finish()
-                        }
-                        .show()
+                    2 -> confirmRemoveCurrentDevice()
                 }
             }
             .show()
+    }
+
+    private fun confirmRemoveCurrentDevice() {
+        val dev = app.repo.getActiveDevice() ?: run {
+            finish()
+            return
+        }
+        val otherSharesHardware = app.repo.getDevices().any {
+            it.id != dev.id && it.deviceId.equals(dev.deviceId, ignoreCase = true)
+        }
+        val hasLocalAdminToken = app.prefs.getLocalCamAdminToken(dev.deviceId).isNotBlank()
+        val clearAdminToken = !otherSharesHardware && hasLocalAdminToken
+        val adminNote = if (clearAdminToken) {
+            "\n\n将同时清除本机保存的 MJCamProxy Admin 令牌（保留界面开关与家庭 Wi-Fi 密码）。"
+        } else {
+            ""
+        }
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("移除当前设备")
+            .setMessage("确定从本机移除「${dev.displayName} (Slot ${dev.slotId})」钥匙？\n\n移除前请确认已导出 .mjgbak 备份；本操作不会删除门控固件上的槽位。$adminNote")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("移除设备") { _, _ ->
+                app.repo.deleteDevice(dev.id)
+                app.router.invalidateProbes(dev.id)
+                if (clearAdminToken && !app.repo.hasDeviceWithHardwareId(dev.deviceId)) {
+                    app.prefs.setLocalCamAdminToken(dev.deviceId, "")
+                }
+                val remaining = app.repo.getDevices()
+                AppEventLog.record(
+                    "DEVICE",
+                    "removed id=${dev.deviceId} slot=${dev.slotId} remain=${remaining.size} clearedAdminTok=$clearAdminToken"
+                )
+                GateWidgetProvider.refreshAll(this)
+                if (remaining.isNotEmpty()) {
+                    ProximityService.refreshIfActive(this)
+                    val nextName = app.repo.getActiveDevice()?.displayName ?: remaining.first().displayName
+                    UiHelpers.toast(this, "已移除「${dev.displayName}」，已切换至「$nextName」")
+                    finish()
+                } else {
+                    app.router.softAp.disconnectActive()
+                    ProximityService.stop(this)
+                    UiHelpers.toast(this, "已移除「${dev.displayName}」")
+                    startActivity(
+                        Intent(this, OnboardingActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                    )
+                    finish()
+                }
+            }
+            .show()
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+            ?.setTextColor(ContextCompat.getColor(this, R.color.mj_danger_coral))
     }
 }
