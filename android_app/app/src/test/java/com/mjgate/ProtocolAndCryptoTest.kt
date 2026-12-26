@@ -2509,4 +2509,40 @@ class ProtocolAndCryptoTest {
     fun v2322_netTtlExtendedTo60s() {
         assertEquals(60_000L, com.mjgate.transport.LinkProbeManager.NET_TTL_MS)
     }
+
+    @Test
+    fun v2323_bleLogTransfer_compactReadAckAndRejects() {
+        val pin = "605918"
+        val nonce = com.mjgate.model.BleShareProtocol.generateNonce()
+        val ack = com.mjgate.model.BleLogTransferProtocol.sealCompactAck(pin, nonce, 12345)
+        assertEquals(20, ack.size)
+        assertEquals(com.mjgate.model.BleLogTransferProtocol.CTRL_ACK_OK, ack[0])
+        assertEquals(12345, com.mjgate.model.BleLogTransferProtocol.openVerifiedCompactAck(pin, nonce, ack))
+
+        // Wrong PIN rejected
+        try {
+            com.mjgate.model.BleLogTransferProtocol.openVerifiedCompactAck("111111", nonce, ack)
+            fail("Wrong PIN must be rejected")
+        } catch (_: SecurityException) {
+        }
+
+        // Wrong nonce rejected
+        val otherNonce = ByteArray(nonce.size) { (nonce[it].toInt() xor 0xAA).toByte() }
+        try {
+            com.mjgate.model.BleLogTransferProtocol.openVerifiedCompactAck(pin, otherNonce, ack)
+            fail("Wrong nonce must be rejected")
+        } catch (_: SecurityException) {
+        }
+
+        // Tampered char count rejected
+        val tampered = ack.copyOf().apply { this[4] = (this[4].toInt() xor 0x01).toByte() }
+        try {
+            com.mjgate.model.BleLogTransferProtocol.openVerifiedCompactAck(pin, nonce, tampered)
+            fail("Tampered ACK must be rejected")
+        } catch (_: SecurityException) {
+        }
+
+        assertEquals(1, com.mjgate.model.BleLogTransferProtocol.makePendingMarker().size)
+        assertEquals(com.mjgate.model.BleLogTransferProtocol.CTRL_PENDING, com.mjgate.model.BleLogTransferProtocol.makePendingMarker()[0])
+    }
 }

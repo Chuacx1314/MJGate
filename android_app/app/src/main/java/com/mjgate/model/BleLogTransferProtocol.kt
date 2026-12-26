@@ -7,6 +7,8 @@ import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * Pure-Kotlin BLE peer-to-peer redacted log transfer protocol
@@ -32,6 +34,10 @@ object BleLogTransferProtocol {
 
     const val CTRL_AUTH_FAILED: Byte = BleShareProtocol.CTRL_AUTH_FAILED
     const val CTRL_LOCKED: Byte = BleShareProtocol.CTRL_LOCKED
+    const val CTRL_PENDING: Byte = 0xFC.toByte()
+    const val CTRL_ACK_OK: Byte = 0xFB.toByte()
+    const val COMPACT_ACK_LEN = 20
+    private val COMPACT_ACK_DOMAIN = "MJLOG_ACK2".toByteArray(Charsets.US_ASCII)
 
     fun gzipCompress(text: String): ByteArray {
         var trimmed = text
@@ -135,4 +141,55 @@ object BleLogTransferProtocol {
         byteArrayOf(CTRL_AUTH_FAILED, remainingAttempts.coerceIn(0, 255).toByte())
 
     fun makeLockedMarker(): ByteArray = byteArrayOf(CTRL_LOCKED, 0x00)
+
+    fun makePendingMarker(): ByteArray = byteArrayOf(CTRL_PENDING)
+
+    /**
+     * Compact 20-byte authenticated ACK fit inside a single ATT Read (MTU=23, zero Read Blob):
+     * [0]=0xFB | [1..4]=receivedChars (BE uint32) | [5..19]=HMAC-SHA256(pairKey, domain||nonce||charsBe4)[0..14]
+     */
+    fun sealCompactAck(pin: String, reqNonce: ByteArray, receivedChars: Int): ByteArray {
+        val key = GateCrypto.derivePairKey(pin.trim(), reqNonce)
+        val out = ByteArray(COMPACT_ACK_LEN)
+        out[0] = CTRL_ACK_OK
+        val c = receivedChars.coerceAtLeast(0)
+        out[1] = ((c ushr 24) and 0xFF).toByte()
+        out[2] = ((c ushr 16) and 0xFF).toByte()
+        out[3] = ((c ushr 8) and 0xFF).toByte()
+        out[4] = (c and 0xFF).toByte()
+        val mac = computeCompactAckTag(key, reqNonce, out, 1, 4)
+        System.arraycopy(mac, 0, out, 5, 15)
+        return out
+    }
+
+    fun openVerifiedCompactAck(pin: String, reqNonce: ByteArray, respBytes: ByteArray): Int {
+        if (respBytes.size != COMPACT_ACK_LEN || respBytes[0] != CTRL_ACK_OK) {
+            throw SecurityException("无效的日志回执格式 (len=${respBytes.size})")
+        }
+        val key = GateCrypto.derivePairKey(pin.trim(), reqNonce)
+        val expected = computeCompactAckTag(key, reqNonce, respBytes, 1, 4).copyOfRange(0, 15)
+        val actual = respBytes.copyOfRange(5, COMPACT_ACK_LEN)
+        if (!GateCrypto.constantTimeEquals(expected, actual)) {
+            throw SecurityException("日志回执校验失败")
+        }
+        return ((respBytes[1].toInt() and 0xFF) shl 24) or
+            ((respBytes[2].toInt() and 0xFF) shl 16) or
+            ((respBytes[3].toInt() and 0xFF) shl 8) or
+            (respBytes[4].toInt() and 0xFF)
+    }
+
+    private fun computeCompactAckTag(
+        key: ByteArray,
+        reqNonce: ByteArray,
+        charsBuf: ByteArray,
+        charsOffset: Int,
+        charsLen: Int
+    ): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(key, "HmacSHA256"))
+        mac.update(COMPACT_ACK_DOMAIN)
+        mac.update(reqNonce)
+        mac.update(charsBuf, charsOffset, charsLen)
+        return mac.doFinal()
+    }
 }
