@@ -35,6 +35,7 @@ object GateFeedbackPalette {
     val SUCCESS_AP = CirclePalette(0xFF5EC4C4.toInt(), 0xFF131314.toInt())
     val SUCCESS_REMOTE = CirclePalette(0xFFB497F0.toInt(), 0xFF131314.toInt())
     val ERROR = CirclePalette(0xFFE56B6F.toInt(), 0xFFFFFFFF.toInt())
+    val WARNING = CirclePalette(0xFFE2A03F.toInt(), 0xFF131314.toInt())
     val COOLDOWN = CirclePalette(0xFF3C3F43.toInt(), 0xFF9AA0A6.toInt())
 
     fun successFor(link: TransportLink?): CirclePalette = when (link) {
@@ -80,6 +81,7 @@ object GateButtonFeedback {
     private const val SUCCESS_FADE_MS = 180L
     private const val ERROR_FADE_MS = 160L
     private const val COOLDOWN_FADE_MS = 180L
+    private const val COOLDOWN_SHAKE_HOLD_MS = 900L
     private const val RESTORE_FADE_MS = 320L
     private const val DEFAULT_HOLD_MS = 1200L
 
@@ -208,6 +210,65 @@ object GateButtonFeedback {
         activeAnimators[circle] = colorAnim
         colorAnim.start()
 
+        startHorizontalShake(circle)
+    }
+
+    /**
+     * Amber warning flash + horizontal shake for ERR_COOLDOWN across all 4 button surfaces.
+     * After [holdMs], invokes [onHoldEnd] if provided (e.g. Home returning to grey countdown),
+     * otherwise smoothly restores to the channel's idle style.
+     */
+    fun showCooldownShake(
+        circle: View,
+        icon: ImageView,
+        style: ButtonCircleStyle,
+        holdMs: Long = COOLDOWN_SHAKE_HOLD_MS,
+        onHoldEnd: (() -> Unit)? = null
+    ) {
+        val idle = GateFeedbackPalette.idleFor(style)
+        val fromBg = currentBgColors[circle] ?: idle.bgColor
+        val fromFg = currentFgColors[circle] ?: idle.iconColor
+        val fromScale = circle.scaleX.takeIf { it in 0.8f..1.15f } ?: 1.0f
+        cancelInternal(circle)
+
+        val target = GateFeedbackPalette.WARNING
+        var cancelled = false
+        val colorAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = ERROR_FADE_MS
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { a ->
+                val t = a.animatedValue as Float
+                applyColors(circle, icon, evalColor(t, fromBg, target.bgColor), evalColor(t, fromFg, target.iconColor))
+                val s = fromScale + (1.0f - fromScale) * t
+                circle.scaleX = s
+                circle.scaleY = s
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (cancelled) return
+                    activeAnimators.remove(circle)
+                    circle.scaleX = 1.0f
+                    circle.scaleY = 1.0f
+                    applyColors(circle, icon, target.bgColor, target.iconColor)
+                    if (onHoldEnd != null) {
+                        scheduleAction(circle, holdMs, onHoldEnd)
+                    } else {
+                        scheduleRestore(circle, icon, style, holdMs)
+                    }
+                }
+            })
+        }
+        activeAnimators[circle] = colorAnim
+        colorAnim.start()
+
+        startHorizontalShake(circle)
+    }
+
+    private fun startHorizontalShake(circle: View) {
         val amp = 4f * circle.resources.displayMetrics.density
         val shakeAnim = ValueAnimator.ofFloat(0f, -amp, amp, -amp * 0.6f, amp * 0.6f, 0f).apply {
             duration = 280L
@@ -312,22 +373,28 @@ object GateButtonFeedback {
         }
     }
 
+    private fun scheduleAction(circle: View, holdMs: Long, action: () -> Unit) {
+        if (holdMs <= 0L) {
+            action()
+            return
+        }
+        val runnable = Runnable {
+            pendingRestores.remove(circle)
+            action()
+        }
+        pendingRestores[circle] = runnable
+        circle.postDelayed(runnable, holdMs)
+    }
+
     private fun scheduleRestore(
         circle: View,
         icon: ImageView,
         style: ButtonCircleStyle,
         holdMs: Long
     ) {
-        if (holdMs <= 0L) {
-            restore(circle, icon, style, animated = true)
-            return
-        }
-        val runnable = Runnable {
-            pendingRestores.remove(circle)
+        scheduleAction(circle, holdMs) {
             restore(circle, icon, style, animated = true)
         }
-        pendingRestores[circle] = runnable
-        circle.postDelayed(runnable, holdMs)
     }
 
     private fun cancelInternal(circle: View) {

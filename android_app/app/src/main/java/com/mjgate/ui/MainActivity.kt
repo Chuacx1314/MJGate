@@ -61,6 +61,8 @@ class MainActivity : AppCompatActivity() {
     private var lockoutJob: Job? = null
     private var cooldownJob1: Job? = null
     private var cooldownJob2: Job? = null
+    private var cooldownUntilMs1: Long = 0L
+    private var cooldownUntilMs2: Long = 0L
     private var countdownJob1: Job? = null
     private var countdownJob2: Job? = null
     private var feedbackJob1: Job? = null
@@ -1083,6 +1085,12 @@ class MainActivity : AppCompatActivity() {
                 val cooldownMs = (if (ch == 1) dev.ch1CooldownMs else dev.ch2CooldownMs).toLong()
                 val countdownMs = (if (ch == 1) dev.ch1CountdownSec else dev.ch2CountdownSec) * 1000L
                 val on = res.json.optBoolean("on", true)
+                if (mode == RelayMode.INCHING && cooldownMs > 0L) {
+                    val until = System.currentTimeMillis() + cooldownMs
+                    if (ch == 1) cooldownUntilMs1 = until else cooldownUntilMs2 = until
+                } else {
+                    if (ch == 1) cooldownUntilMs1 = 0L else cooldownUntilMs2 = 0L
+                }
 
                 val restoreJob = lifecycleScope.launch {
                     delay(1500L)
@@ -1107,10 +1115,33 @@ class MainActivity : AppCompatActivity() {
                         scheduleFooterRestore(3000L)
                     }
                     "ERR_COOLDOWN" -> {
-                        val cd = (if (ch == 1) dev.ch1CooldownMs else dev.ch2CooldownMs).coerceAtLeast(300).toLong()
+                        val now = System.currentTimeMillis()
+                        val existingUntil = if (ch == 1) cooldownUntilMs1 else cooldownUntilMs2
+                        val defaultCd = (if (ch == 1) dev.ch1CooldownMs else dev.ch2CooldownMs).coerceAtLeast(300).toLong()
+                        val until = if (existingUntil > now + 250L) existingUntil else (now + defaultCd)
+                        if (ch == 1) cooldownUntilMs1 = until else cooldownUntilMs2 = until
+                        val shakeHoldMs = 900L
+                        val remAfterShake = until - (now + shakeHoldMs)
                         UiHelpers.crossfadeText(binding.tvFooterWhisper, "$label · 冷却中", R.color.mj_warn_amber)
-                        scheduleFooterRestore(cd.coerceAtLeast(1200L))
-                        startCooldownHint(ch, cd)
+                        scheduleFooterRestore((until - now).coerceAtLeast(1200L))
+                        if (remAfterShake > 250L) {
+                            buttons.forEachIndexed { idx, (btn, icon) ->
+                                GateButtonFeedback.showCooldownShake(btn, icon, style, holdMs = shakeHoldMs) {
+                                    if (idx == 0 && activeProfile?.id == dev.id) {
+                                        val left = (until - System.currentTimeMillis()).coerceAtLeast(0L)
+                                        if (left > 250L) {
+                                            startCooldownHint(ch, left)
+                                        } else {
+                                            channelButtonViews(ch).forEach { (b, ic) -> GateButtonFeedback.restore(b, ic, style) }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            buttons.forEach { (btn, icon) ->
+                                GateButtonFeedback.showCooldownShake(btn, icon, style, holdMs = shakeHoldMs)
+                            }
+                        }
                     }
                     else -> {
                         val fe = com.mjgate.util.ErrorMessageFormatter.format(e)

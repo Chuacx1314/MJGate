@@ -1029,8 +1029,13 @@ class CameraFullscreenActivity : AppCompatActivity() {
                 val fe = com.mjgate.util.ErrorMessageFormatter.format(e)
                 com.mjgate.util.AppEventLog.record("CMD", "全屏监控 CH$ch 失败 code=${fe.code} raw=${e.message.orEmpty()}")
                 UiHelpers.hapticReject(anchor)
-                GateButtonFeedback.showError(circle, icon, style)
-                showTriggerToast(fe.shortLine, R.color.mj_danger_coral)
+                if (fe.code == "ERR_COOLDOWN") {
+                    GateButtonFeedback.showCooldownShake(circle, icon, style)
+                    showTriggerToast(fe.shortLine, R.color.mj_warn_amber)
+                } else {
+                    GateButtonFeedback.showError(circle, icon, style)
+                    showTriggerToast(fe.shortLine, R.color.mj_danger_coral)
+                }
             } finally {
                 inFlightChannels.remove(ch)
             }

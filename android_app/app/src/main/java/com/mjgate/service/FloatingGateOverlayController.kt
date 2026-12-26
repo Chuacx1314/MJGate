@@ -291,16 +291,29 @@ class FloatingGateOverlayController(
             )
         }
 
-    fun showTriggerResult(ch: Int, ok: Boolean, msg: String, link: TransportLink? = null) {
+    fun showTriggerResult(
+        ch: Int,
+        ok: Boolean,
+        msg: String,
+        link: TransportLink? = null,
+        isCooldown: Boolean = false
+    ) {
         val v = rootView ?: return
         val style = if (ch == 1) activeProfile?.ch1Style ?: ButtonCircleStyle.WHITE
         else activeProfile?.ch2Style ?: ButtonCircleStyle.WHITE
         channelTargets(v, ch).forEach { (bg, iv) ->
-            if (ok) GateButtonFeedback.showSuccess(bg, iv, style, link = link)
-            else GateButtonFeedback.showError(bg, iv, style)
+            when {
+                ok -> GateButtonFeedback.showSuccess(bg, iv, style, link = link)
+                isCooldown -> GateButtonFeedback.showCooldownShake(bg, iv, style)
+                else -> GateButtonFeedback.showError(bg, iv, style)
+            }
         }
-        val colorRes = if (ok) linkSuccessColorRes(link) else R.color.mj_danger_coral
-        showStatus(msg, colorRes, durationMs = if (ok) 2200L else 4200L)
+        val colorRes = when {
+            ok -> linkSuccessColorRes(link)
+            isCooldown -> R.color.mj_warn_amber
+            else -> R.color.mj_danger_coral
+        }
+        showStatus(msg, colorRes, durationMs = if (ok || isCooldown) 2200L else 4200L)
         if (expanded) {
             scheduleAutoCollapseIfEnabled(if (ok) POST_TRIGGER_COLLAPSE_MS else IDLE_COLLAPSE_MS)
         }

@@ -2484,4 +2484,23 @@ class ProtocolAndCryptoTest {
         val noPing = com.mjgate.util.AuditLogTimeFormatter.resolveEntries(logs, currentUptimeS = null, nowMs = nowMs)
         assertEquals("运行 55m", com.mjgate.util.AuditLogTimeFormatter.formatLabel(noPing[0], "55m", is24Hour = true))
     }
+
+    @Test
+    fun v2321_gateFeedbackPalette_warningAmberContrastAndDistinctness() {
+        val warn = com.mjgate.util.GateFeedbackPalette.WARNING
+        assertEquals(0xFFE2A03F.toInt(), warn.bgColor)
+        assertEquals(0xFF131314.toInt(), warn.iconColor)
+        val ratio = com.mjgate.util.GateFeedbackPalette.contrastRatio(warn.iconColor, warn.bgColor)
+        assertTrue("WARNING contrast must be >= 7.0, was $ratio", ratio >= 7.0)
+
+        val otherBgs = setOf(
+            com.mjgate.util.GateFeedbackPalette.SUCCESS_LAN.bgColor,
+            com.mjgate.util.GateFeedbackPalette.SUCCESS_BLE.bgColor,
+            com.mjgate.util.GateFeedbackPalette.SUCCESS_AP.bgColor,
+            com.mjgate.util.GateFeedbackPalette.SUCCESS_REMOTE.bgColor,
+            com.mjgate.util.GateFeedbackPalette.ERROR.bgColor,
+            com.mjgate.util.GateFeedbackPalette.COOLDOWN.bgColor
+        )
+        assertFalse("WARNING amber must not collide with any existing link/error/cooldown color", warn.bgColor in otherBgs)
+    }
 }

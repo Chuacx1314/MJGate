@@ -312,9 +312,15 @@ class CarDashboardActivity : AppCompatActivity() {
                 val fe = com.mjgate.util.ErrorMessageFormatter.format(e)
                 com.mjgate.util.AppEventLog.record("CMD", "车机看板 CH$ch 失败 code=${fe.code} raw=${e.message.orEmpty()}")
                 UiHelpers.hapticReject(panel)
-                GateButtonFeedback.showError(circle, icon, style)
-                UiHelpers.crossfadeText(binding.tvCarFeedback, fe.shortLine, R.color.mj_danger_coral)
-                scheduleCarFeedbackClear(3600L)
+                if (fe.code == "ERR_COOLDOWN") {
+                    GateButtonFeedback.showCooldownShake(circle, icon, style)
+                    UiHelpers.crossfadeText(binding.tvCarFeedback, "$label · 冷却中，请稍候", R.color.mj_warn_amber)
+                    scheduleCarFeedbackClear(1800L)
+                } else {
+                    GateButtonFeedback.showError(circle, icon, style)
+                    UiHelpers.crossfadeText(binding.tvCarFeedback, fe.shortLine, R.color.mj_danger_coral)
+                    scheduleCarFeedbackClear(3600L)
+                }
             } finally {
                 inFlightChannels.remove(ch)
             }

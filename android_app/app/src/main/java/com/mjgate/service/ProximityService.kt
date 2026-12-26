@@ -979,9 +979,10 @@ class ProximityService : Service() {
                 throw e
             } catch (e: Exception) {
                 val fe = ErrorMessageFormatter.format(e)
+                val isCooldown = fe.code == "ERR_COOLDOWN"
                 AppEventLog.record("CMD", "悬浮球 CH$ch 失败 code=${fe.code} raw=${e.message.orEmpty()}")
                 mainHandler.post {
-                    overlay.showTriggerResult(ch, false, fe.shortLine, link = null)
+                    overlay.showTriggerResult(ch, false, fe.shortLine, link = null, isCooldown = isCooldown)
                 }
             }
         }
