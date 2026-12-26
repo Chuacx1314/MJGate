@@ -34,11 +34,17 @@ object BleScanFallbackPolicy {
     fun shouldPreferLegacy(nowMs: Long = clockMs()): Boolean = nowMs < preferLegacyUntilMs
 
     /**
-     * Android 6.0.1 (API < 24) Bluedroid BluetoothLeScanner frequently stalls with code=2 or
-     * silently returns 0 advertising packets; prefer legacy startLeScan directly on API < 24.
+     * Always tries BluetoothLeScanner first when clean (including Android 6.0.1, where
+     * adapter.startLeScan() can return false in 0ms while BluetoothLeScanner works),
+     * falling back to legacy startLeScan only during the 60s cooldown after code=2/3/5 or 0 packets.
      */
-    fun shouldPreferLegacyForSdk(sdkInt: Int, nowMs: Long = clockMs()): Boolean =
-        sdkInt < 24 || shouldPreferLegacy(nowMs)
+    fun shouldPreferLegacyForSdk(@Suppress("UNUSED_PARAMETER") sdkInt: Int, nowMs: Long = clockMs()): Boolean =
+        shouldPreferLegacy(nowMs)
+
+    /** Clears sticky legacy cooldown immediately if adapter.startLeScan() returns false. */
+    fun recordLegacyStartFailed() {
+        reset()
+    }
 
     fun reset() {
         preferLegacyUntilMs = 0L

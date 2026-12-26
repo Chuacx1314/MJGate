@@ -16,17 +16,17 @@ import javax.net.SocketFactory
 
 class LanHttpTransport {
     private val baseClient = OkHttpClient.Builder()
-        .connectTimeout(1000, TimeUnit.MILLISECONDS)
+        .connectTimeout(1500, TimeUnit.MILLISECONDS)
         .readTimeout(4500, TimeUnit.MILLISECONDS)
         .writeTimeout(4500, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(false)
         .build()
 
     private val probeClient = OkHttpClient.Builder()
-        .connectTimeout(800, TimeUnit.MILLISECONDS)
-        .readTimeout(1000, TimeUnit.MILLISECONDS)
-        .writeTimeout(1000, TimeUnit.MILLISECONDS)
-        .callTimeout(1200, TimeUnit.MILLISECONDS)
+        .connectTimeout(1200, TimeUnit.MILLISECONDS)
+        .readTimeout(1400, TimeUnit.MILLISECONDS)
+        .writeTimeout(1400, TimeUnit.MILLISECONDS)
+        .callTimeout(1800, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(false)
         .build()
 

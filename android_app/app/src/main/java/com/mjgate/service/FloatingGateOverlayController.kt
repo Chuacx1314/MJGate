@@ -62,6 +62,7 @@ class FloatingGateOverlayController(
     private var snapAnimator: ValueAnimator? = null
     private var windowTransitionAnimator: ValueAnimator? = null
     private var activeProfile: GateDeviceProfile? = null
+    private val inFlightChannels = HashSet<Int>()
 
     private val autoCollapseRunnable = Runnable { setExpanded(false) }
     private val hideStatusRunnable = Runnable {
@@ -190,6 +191,7 @@ class FloatingGateOverlayController(
         }
 
         val clickCh1 = View.OnClickListener {
+            if (!inFlightChannels.add(1)) return@OnClickListener
             UiHelpers.hapticTap(it)
             val style = activeProfile?.ch1Style ?: ButtonCircleStyle.WHITE
             channelTargets(view, 1).forEach { (bg, iv) -> GateButtonFeedback.showSending(bg, iv, style) }
@@ -198,6 +200,7 @@ class FloatingGateOverlayController(
             onTriggerChannel(1)
         }
         val clickCh2 = View.OnClickListener {
+            if (!inFlightChannels.add(2)) return@OnClickListener
             UiHelpers.hapticTap(it)
             val style = activeProfile?.ch2Style ?: ButtonCircleStyle.WHITE
             channelTargets(view, 2).forEach { (bg, iv) -> GateButtonFeedback.showSending(bg, iv, style) }
@@ -298,6 +301,7 @@ class FloatingGateOverlayController(
         link: TransportLink? = null,
         isCooldown: Boolean = false
     ) {
+        inFlightChannels.remove(ch)
         val v = rootView ?: return
         val style = if (ch == 1) activeProfile?.ch1Style ?: ButtonCircleStyle.WHITE
         else activeProfile?.ch2Style ?: ButtonCircleStyle.WHITE
@@ -356,6 +360,7 @@ class FloatingGateOverlayController(
     }
 
     private fun removeViewNow(v: View) {
+        inFlightChannels.clear()
         GateButtonFeedback.cancelAll(
             v.findViewById(R.id.bgSysFloatCh1),
             v.findViewById(R.id.bgSysFloatCh2),

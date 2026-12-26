@@ -561,6 +561,7 @@ class LogShareBleTransport(context: Context) {
                 return@withContext found.values.sortedByDescending { it.rssi }
             }
             if (!ok && idx == attempts.lastIndex) {
+                BleScanFallbackPolicy.recordLegacyStartFailed()
                 // Mutual fallback: on Android 6.0.1 startLeScan shares GattService slots and can return false;
                 // give BluetoothLeScanner one final try before reporting failure.
                 if (scanner != null) {

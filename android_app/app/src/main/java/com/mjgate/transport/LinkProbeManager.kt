@@ -8,6 +8,7 @@ import android.os.Build
 import com.mjgate.data.DeviceRepository
 import com.mjgate.model.GateDeviceProfile
 import com.mjgate.model.TransportLink
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -525,34 +527,44 @@ class LinkProbeManager(
         )
     }
 
-    private fun probeLanHost(profile: GateDeviceProfile, host: String): ProbedLink? {
-        val t0 = System.currentTimeMillis()
-        return try {
-            val info = lan.getInfoProbe(host)
-            val dt = System.currentTimeMillis() - t0
-            if (profile.deviceId.isNotBlank() && info.deviceId.isNotBlank() &&
-                !info.deviceId.equals(profile.deviceId, ignoreCase = true)
-            ) {
-                return null
+    private suspend fun probeLanHost(
+        profile: GateDeviceProfile,
+        host: String,
+        retryOnce: Boolean = true
+    ): ProbedLink? {
+        for (attempt in 0..if (retryOnce) 1 else 0) {
+            if (attempt == 1) delay(150L)
+            val t0 = System.currentTimeMillis()
+            try {
+                val info = lan.getInfoProbe(host)
+                val dt = System.currentTimeMillis() - t0
+                if (profile.deviceId.isNotBlank() && info.deviceId.isNotBlank() &&
+                    !info.deviceId.equals(profile.deviceId, ignoreCase = true)
+                ) {
+                    return null
+                }
+                if (info.fw.isNotBlank() && info.fw != "?") {
+                    repo.updateCachedFwVersion(profile.id, info.fw)
+                }
+                return ProbedLink(
+                    link = TransportLink.LAN,
+                    state = LinkProbeState.READY,
+                    latencyMs = dt,
+                    timestampMs = System.currentTimeMillis(),
+                    endpoint = host,
+                    detail = "$host (${dt}ms)"
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Retry once on transient ARP / single-packet Wi-Fi loss (read-only /api/info)
             }
-            if (info.fw.isNotBlank() && info.fw != "?") {
-                repo.updateCachedFwVersion(profile.id, info.fw)
-            }
-            ProbedLink(
-                link = TransportLink.LAN,
-                state = LinkProbeState.READY,
-                latencyMs = dt,
-                timestampMs = System.currentTimeMillis(),
-                endpoint = host,
-                detail = "$host (${dt}ms)"
-            )
-        } catch (_: Exception) {
-            null
         }
+        return null
     }
 
     companion object {
-        const val NET_TTL_MS = 25_000L
+        const val NET_TTL_MS = 60_000L
         const val BLE_TTL_MS = 12_000L
         private const val BLE_SCAN_MS = 2500L
         // Passive scan finds adv in ~100-300ms without connecting; reflect realistic cold GATT handshake (~1.8s)

@@ -97,6 +97,9 @@ class ProximityService : Service() {
     private var lastCarModeFlag: Boolean = false
     private var scanTickIndex: Int = 0
     private var explicitStopRequested = false
+    private val floatingInFlightChannels = java.util.Collections.newSetFromMap(
+        java.util.concurrent.ConcurrentHashMap<Int, Boolean>()
+    )
 
     private val readinessFallbackRunnable = Runnable {
         if (powerState.onPeripheralReady()) {
@@ -950,7 +953,9 @@ class ProximityService : Service() {
     }
 
     private fun triggerFromFloating(ch: Int) {
+        if (!floatingInFlightChannels.add(ch)) return
         val dev = app.repo.getActiveDevice() ?: run {
+            floatingInFlightChannels.remove(ch)
             mainHandler.post { overlay.showTriggerResult(ch, false, "未绑定设备") }
             return
         }
@@ -984,6 +989,8 @@ class ProximityService : Service() {
                 mainHandler.post {
                     overlay.showTriggerResult(ch, false, fe.shortLine, link = null, isCooldown = isCooldown)
                 }
+            } finally {
+                floatingInFlightChannels.remove(ch)
             }
         }
     }

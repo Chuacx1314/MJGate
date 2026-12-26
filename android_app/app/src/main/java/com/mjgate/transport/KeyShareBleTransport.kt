@@ -470,8 +470,17 @@ class KeyShareBleTransport(context: Context) {
         val scanner = try { adapter.bluetoothLeScanner } catch (_: Exception) { null }
         val found = LinkedHashMap<String, DiscoveredShareSender>()
 
-        if (scanner == null || BleScanFallbackPolicy.shouldPreferLegacyForSdk(Build.VERSION.SDK_INT)) {
+        if (scanner == null) {
             return@withContext legacyScanSenders(adapter, timeoutMs, found, onFound)
+        }
+        if (BleScanFallbackPolicy.shouldPreferLegacyForSdk(Build.VERSION.SDK_INT)) {
+            try {
+                return@withContext legacyScanSenders(adapter, timeoutMs, found, onFound)
+            } catch (e: GateApiException) {
+                if (e.code != "ERR_BLE_SCAN") throw e
+                BleScanFallbackPolicy.recordLegacyStartFailed()
+                com.mjgate.util.AppEventLog.record("BLE", "传钥匙 legacy 扫描失败，反试新版 BluetoothLeScanner")
+            }
         }
         val scanFailure = CompletableDeferred<Int>()
         val cb = object : ScanCallback() {

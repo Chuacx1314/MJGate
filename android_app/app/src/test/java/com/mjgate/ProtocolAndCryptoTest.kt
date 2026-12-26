@@ -2424,24 +2424,25 @@ class ProtocolAndCryptoTest {
         com.mjgate.transport.BleScanFallbackPolicy.clockMs = { fakeNow }
         com.mjgate.transport.BleScanFallbackPolicy.reset()
         try {
-            // Android 6.0.1 (API 23) always prefers legacy startLeScan even with clean state
-            assertTrue(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacyForSdk(23))
-            // Android 12 (API 31) defaults to modern BluetoothLeScanner
+            // v2.3.22: both API 23 and API 31 try modern BluetoothLeScanner first when clean
+            assertFalse(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacyForSdk(23))
             assertFalse(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacyForSdk(31))
 
-            // Silent 0-packet fallback switches API 31 to legacy for 60s
+            // Silent 0-packet fallback switches both API 23 & API 31 to legacy for 60s
             com.mjgate.transport.BleScanFallbackPolicy.recordSilentEmptyFallback()
+            assertTrue(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacyForSdk(23))
             assertTrue(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacyForSdk(31))
             fakeNow += com.mjgate.transport.BleScanFallbackPolicy.LEGACY_STICKY_MS - 1L
             assertTrue(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacyForSdk(31))
             fakeNow += 1L
             assertFalse(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacyForSdk(31))
 
-            // reset() immediately clears cooldown while API 23 still prefers legacy
-            com.mjgate.transport.BleScanFallbackPolicy.recordSilentEmptyFallback()
-            com.mjgate.transport.BleScanFallbackPolicy.reset()
-            assertFalse(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacyForSdk(31))
+            // recordLegacyStartFailed() immediately clears cooldown for bidirectional fallback
+            com.mjgate.transport.BleScanFallbackPolicy.recordLegacyFallback(2)
             assertTrue(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacyForSdk(23))
+            com.mjgate.transport.BleScanFallbackPolicy.recordLegacyStartFailed()
+            assertFalse(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacyForSdk(23))
+            assertFalse(com.mjgate.transport.BleScanFallbackPolicy.shouldPreferLegacyForSdk(31))
         } finally {
             com.mjgate.transport.BleScanFallbackPolicy.clockMs = { System.currentTimeMillis() }
             com.mjgate.transport.BleScanFallbackPolicy.reset()
@@ -2502,5 +2503,10 @@ class ProtocolAndCryptoTest {
             com.mjgate.util.GateFeedbackPalette.COOLDOWN.bgColor
         )
         assertFalse("WARNING amber must not collide with any existing link/error/cooldown color", warn.bgColor in otherBgs)
+    }
+
+    @Test
+    fun v2322_netTtlExtendedTo60s() {
+        assertEquals(60_000L, com.mjgate.transport.LinkProbeManager.NET_TTL_MS)
     }
 }
