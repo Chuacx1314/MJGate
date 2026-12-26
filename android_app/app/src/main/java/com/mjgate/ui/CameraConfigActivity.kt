@@ -14,8 +14,10 @@ import com.mjgate.databinding.ActivityCameraConfigBinding
 import com.mjgate.model.GateDeviceProfile
 import com.mjgate.transport.CamProxyAdminClient
 import com.mjgate.transport.Go2RtcClient
+import com.mjgate.util.ClipboardSecurityHelper
 import com.mjgate.util.FeedbackKind
 import com.mjgate.util.SaveButtonState
+import com.mjgate.util.SensitiveAuthHelper
 import com.mjgate.util.UiHelpers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -297,31 +299,54 @@ class CameraConfigActivity : AppCompatActivity() {
             return
         }
 
-        saveResetJob?.cancel()
-        UiHelpers.hapticTap(binding.btnSave)
-        app.repo.upsertDevice(updated)
-        app.snapshotCache.clearDevice(updated.id)
         val adminTokInput = binding.etCamAdminToken.text.toString().trim()
-        if (adminTokInput.isNotEmpty()) {
-            app.prefs.setLocalCamAdminToken(updated.deviceId, adminTokInput)
-            initialAdminCamToken = adminTokInput
+        val secretChanged = binding.etCamHeaderValue.text.toString().trim().isNotEmpty() ||
+            binding.etCamBasicPass.text.toString().isNotEmpty() ||
+            adminTokInput.isNotEmpty() ||
+            updated.camReuseGateAuth != base.camReuseGateAuth
+
+        val commitSave: () -> Unit = {
+            saveResetJob?.cancel()
+            UiHelpers.hapticTap(binding.btnSave)
+            app.repo.upsertDevice(updated)
+            app.snapshotCache.clearDevice(updated.id)
+            if (adminTokInput.isNotEmpty()) {
+                app.prefs.setLocalCamAdminToken(updated.deviceId, adminTokInput)
+                initialAdminCamToken = adminTokInput
+            }
+            app.prefs.cameraPreviewEnabled = previewEnabled
+            app.prefs.cameraDefaultHd = selectedDefaultHd
+
+            initialProfile = updated
+            initialPreviewEnabled = previewEnabled
+            initialDefaultHd = selectedDefaultHd
+            binding.etCamLanUrl.setText(updated.camLanUrl)
+            binding.etCamRemoteUrl.setText(updated.camRemoteUrl)
+            applySecretHints(updated)
+
+            saveResetJob = UiHelpers.setSaveButtonState(binding.btnSave, SaveButtonState.SAVED, lifecycleScope)
+            UiHelpers.hapticConfirm(binding.btnSave)
+            UiHelpers.showFeedback(this, "摄像头配置已保存", FeedbackKind.SUCCESS)
         }
-        app.prefs.cameraPreviewEnabled = previewEnabled
-        app.prefs.cameraDefaultHd = selectedDefaultHd
 
-        initialProfile = updated
-        initialPreviewEnabled = previewEnabled
-        initialDefaultHd = selectedDefaultHd
-        binding.etCamLanUrl.setText(updated.camLanUrl)
-        binding.etCamRemoteUrl.setText(updated.camRemoteUrl)
-        applySecretHints(updated)
-
-        saveResetJob = UiHelpers.setSaveButtonState(binding.btnSave, SaveButtonState.SAVED, lifecycleScope)
-        UiHelpers.hapticConfirm(binding.btnSave)
-        UiHelpers.showFeedback(this, "摄像头配置已保存", FeedbackKind.SUCCESS)
+        if (secretChanged) {
+            SensitiveAuthHelper.requireAuth(
+                activity = this,
+                reason = "保存摄像头鉴权与代理令牌"
+            ) { commitSave() }
+        } else {
+            commitSave()
+        }
     }
 
     private fun openCamTokenManager() {
+        SensitiveAuthHelper.requireAuth(
+            activity = this,
+            reason = "管理 MJCamProxy（:1986）令牌"
+        ) { openCamTokenManagerVerified() }
+    }
+
+    private fun openCamTokenManagerVerified() {
         val base = initialProfile ?: return
         val candidate = buildCandidateProfile(base)
         val adminToken = binding.etCamAdminToken.text.toString().trim()
@@ -373,12 +398,11 @@ class CameraConfigActivity : AppCompatActivity() {
             lifecycleScope.launch {
                 try {
                     val issued = adminClient.issueToken(lanUrl, adminToken, name, role = "viewer", slotHint = null)
-                    val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
                     MaterialAlertDialogBuilder(this@CameraConfigActivity)
                         .setTitle("已签发（仅此一次显示）")
                         .setMessage("名称：${issued.name}\n请立即复制交给对方或填入分享页（关闭后不再回显）：")
                         .setPositiveButton("复制令牌") { _, _ ->
-                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("MJCam Token", issued.token))
+                            ClipboardSecurityHelper.copySensitive(this@CameraConfigActivity, "MJCam Token", issued.token)
                             UiHelpers.showFeedback(this@CameraConfigActivity, "已复制 viewer 令牌", FeedbackKind.SUCCESS)
                         }
                         .setNegativeButton("关闭", null)
@@ -411,7 +435,7 @@ class CameraConfigActivity : AppCompatActivity() {
                             adminClient.deleteToken(lanUrl, adminToken, target.id)
                             UiHelpers.showFeedback(this@CameraConfigActivity, "已删除令牌", FeedbackKind.INFO)
                         }
-                        openCamTokenManager()
+                        openCamTokenManagerVerified()
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {

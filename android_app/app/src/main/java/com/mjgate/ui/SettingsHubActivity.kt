@@ -31,6 +31,7 @@ import com.mjgate.util.AppEventLog
 import com.mjgate.util.BackupUiHelper
 import com.mjgate.util.FeedbackKind
 import java.io.File
+import com.mjgate.util.SensitiveAuthHelper
 import com.mjgate.util.SyncBannerController
 import com.mjgate.util.UiHelpers
 import com.mjgate.widget.GateWidgetProvider
@@ -44,6 +45,7 @@ class SettingsHubActivity : AppCompatActivity() {
     private val app by lazy { application as MJGateApp }
     private var syncJob: Job? = null
     private var suppressCarSwitch = false
+    private var suppressAppLockSwitch = false
     private var pendingExportPassword: String? = null
     private var pendingInstallApk: File? = null
     private val updateManager by lazy { AppUpdateManager(this) }
@@ -100,6 +102,30 @@ class SettingsHubActivity : AppCompatActivity() {
                 }
             }
         }
+        binding.rowShareOwnKey.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            val dev = app.repo.getActiveDevice() ?: return@setOnClickListener
+            SensitiveAuthHelper.requireAuth(
+                activity = this,
+                reason = "分享本机钥匙（MJG1:）"
+            ) {
+                val updUrl = app.prefs.appUpdateUrl.takeUnless {
+                    it.equals(AppPreferences.DEFAULT_UPDATE_URL, ignoreCase = true)
+                }
+                startActivity(
+                    KeyShareQrActivity.createIntent(
+                        context = this,
+                        profile = dev,
+                        slotId = dev.slotId,
+                        role = dev.role,
+                        keyName = dev.keyLabel,
+                        keyB64 = dev.keyB64,
+                        updateUrl = updUrl,
+                        isOwnKey = true
+                    )
+                )
+            }
+        }
         binding.rowRelay.setOnClickListener { startActivity(Intent(this, RelayConfigActivity::class.java)) }
         binding.rowKeys.setOnClickListener { startActivity(Intent(this, KeyManagementActivity::class.java)) }
         binding.rowNetwork.setOnClickListener { startActivity(Intent(this, NetworkHaConfigActivity::class.java)) }
@@ -138,13 +164,65 @@ class SettingsHubActivity : AppCompatActivity() {
         }
         binding.rowQuickAccess.setOnClickListener { startActivity(Intent(this, QuickAccessActivity::class.java)) }
         binding.rowDiagnostics.setOnClickListener { startActivity(Intent(this, DiagnosticsActivity::class.java)) }
-        binding.rowLocalDevices.setOnClickListener { showLocalDeviceDialog() }
+        binding.rowAddDevice.setOnClickListener { startActivity(Intent(this, OnboardingActivity::class.java)) }
         binding.rowBackupRestore.setOnClickListener { showBackupRestoreDialog() }
         binding.rowAppUpdate.setOnClickListener { showAppUpdateDialog() }
-        binding.rowRemoveCurrentDevice.setOnClickListener { confirmRemoveCurrentDevice() }
+        binding.rowRemoveCurrentDevice.setOnClickListener {
+            SensitiveAuthHelper.requireAuth(
+                activity = this,
+                reason = "移除当前设备钥匙"
+            ) { confirmRemoveCurrentDevice() }
+        }
 
         binding.swConfirmTrigger.setOnCheckedChangeListener { _, checked ->
             app.prefs.confirmBeforeTrigger = checked
+        }
+        binding.swAppLock.setOnCheckedChangeListener { _, checked ->
+            if (suppressAppLockSwitch) return@setOnCheckedChangeListener
+            if (checked) {
+                if (!SensitiveAuthHelper.isDeviceProtected(this)) {
+                    MaterialAlertDialogBuilder(this)
+                        .setTitle("建议先设置系统锁屏")
+                        .setMessage("当前设备未设置生物识别或系统锁屏密码，应用锁在无锁屏设备上仅会弹出风险确认提示。仍要开启吗？")
+                        .setNegativeButton("取消") { _, _ ->
+                            suppressAppLockSwitch = true
+                            binding.swAppLock.isChecked = false
+                            suppressAppLockSwitch = false
+                        }
+                        .setPositiveButton("仍要开启") { _, _ ->
+                            app.prefs.appLockEnabled = true
+                            app.authPolicy.unlockApp(android.os.SystemClock.elapsedRealtime())
+                            UiHelpers.showFeedback(this, "已开启应用锁（仅锁 App 页面，不影响悬浮球）", FeedbackKind.SUCCESS)
+                        }
+                        .setOnCancelListener {
+                            suppressAppLockSwitch = true
+                            binding.swAppLock.isChecked = false
+                            suppressAppLockSwitch = false
+                        }
+                        .show()
+                } else {
+                    app.prefs.appLockEnabled = true
+                    app.authPolicy.unlockApp(android.os.SystemClock.elapsedRealtime())
+                    UiHelpers.hapticConfirm(binding.swAppLock)
+                    UiHelpers.showFeedback(this, "已开启应用锁（回到后台自动锁定）", FeedbackKind.SUCCESS)
+                }
+            } else {
+                SensitiveAuthHelper.requireAuth(
+                    activity = this,
+                    reason = "关闭应用锁",
+                    onDenied = {
+                        suppressAppLockSwitch = true
+                        binding.swAppLock.isChecked = true
+                        suppressAppLockSwitch = false
+                    },
+                    onSuccess = {
+                        app.prefs.appLockEnabled = false
+                        app.authPolicy.unlockApp(android.os.SystemClock.elapsedRealtime())
+                        UiHelpers.hapticConfirm(binding.swAppLock)
+                        UiHelpers.showFeedback(this, "已关闭应用锁", FeedbackKind.INFO)
+                    }
+                )
+            }
         }
     }
 
@@ -245,11 +323,14 @@ class SettingsHubActivity : AppCompatActivity() {
             AppPreferences.OVERLAY_PROXIMITY -> "靠近浮现"
             else -> "已关闭"
         }
-        binding.tvRowKeyLabel.text = dev.keyLabel
+        binding.tvRowDeviceCount.text = "共 ${app.repo.getDevices().size} 台"
         binding.tvRowBackupVal.text = "共 ${app.repo.getDevices().size} 台"
         binding.tvRowAppUpdateVal.text = "v${BuildConfig.VERSION_NAME}"
 
         binding.swConfirmTrigger.isChecked = app.prefs.confirmBeforeTrigger
+        suppressAppLockSwitch = true
+        binding.swAppLock.isChecked = app.prefs.appLockEnabled
+        suppressAppLockSwitch = false
     }
 
     private fun formatGeoRowSummary(dev: GateDeviceProfile): String {
@@ -472,37 +553,17 @@ class SettingsHubActivity : AppCompatActivity() {
             .setTitle("本地加密备份与恢复")
             .setItems(options) { _, which ->
                 if (which == 0) {
-                    BackupUiHelper.promptExportPassword(this) { pw ->
-                        pendingExportPassword = pw
-                        exportBackupLauncher.launch(BackupUiHelper.suggestBackupFileName())
+                    SensitiveAuthHelper.requireAuth(
+                        activity = this,
+                        reason = "导出加密备份（.mjgbak）"
+                    ) {
+                        BackupUiHelper.promptExportPassword(this) { pw ->
+                            pendingExportPassword = pw
+                            exportBackupLauncher.launch(BackupUiHelper.suggestBackupFileName())
+                        }
                     }
                 } else {
                     importBackupLauncher.launch(arrayOf("*/*"))
-                }
-            }
-            .show()
-    }
-
-    private fun showLocalDeviceDialog() {
-        val devices = app.repo.getDevices()
-        val dev = app.repo.getActiveDevice() ?: return
-        val actions = arrayOf("重命名当前设备卡片", "添加新设备 / 导入钥匙", "移除本机保存的当前钥匙")
-        MaterialAlertDialogBuilder(this)
-            .setTitle("本机钥匙与设备（共 ${devices.size} 台）")
-            .setItems(actions) { _, which ->
-                when (which) {
-                    0 -> UiHelpers.showTextInputDialog(this, "重命名设备卡片", dev.displayName) { newName ->
-                        if (newName.isNotBlank()) {
-                            val latest = app.repo.getActiveDevice() ?: dev
-                            app.repo.upsertDevice(latest.copy(displayName = newName))
-                            GateWidgetProvider.refreshAll(this)
-                            binding.tvHubDeviceName.text = newName
-                            UiHelpers.hapticConfirm(binding.rowLocalDevices)
-                            UiHelpers.showFeedback(this, "设备卡片已重命名", FeedbackKind.SUCCESS)
-                        }
-                    }
-                    1 -> startActivity(Intent(this, OnboardingActivity::class.java))
-                    2 -> confirmRemoveCurrentDevice()
                 }
             }
             .show()

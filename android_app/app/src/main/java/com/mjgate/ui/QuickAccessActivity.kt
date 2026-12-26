@@ -46,7 +46,9 @@ import com.mjgate.service.CarKeepAliveJobService
 import com.mjgate.service.FytKeepAliveController
 import com.mjgate.service.ProximityService
 import com.mjgate.service.TopwayCarPowerHelper
+import com.mjgate.util.ClipboardSecurityHelper
 import com.mjgate.util.FeedbackKind
+import com.mjgate.util.SensitiveAuthHelper
 import com.mjgate.util.UiHelpers
 import com.mjgate.widget.GateWidgetProvider
 
@@ -783,7 +785,10 @@ class QuickAccessActivity : AppCompatActivity() {
             .setTitle("外部广播安全控制")
             .setItems(actions) { _, which ->
                 when (which) {
-                    0 -> {
+                    0 -> SensitiveAuthHelper.requireAuth(
+                        activity = this,
+                        reason = "生成并复制外部广播 Token"
+                    ) {
                         val tok = GateBroadcastAuth.generateRandomToken(24)
                         app.prefs.intentBroadcastToken = tok
                         copySensitive("MJGate Broadcast Token", tok)
@@ -791,17 +796,25 @@ class QuickAccessActivity : AppCompatActivity() {
                         UiHelpers.showFeedback(this, "已生成新 Token 并复制到剪贴板", FeedbackKind.SUCCESS)
                         refreshUi()
                     }
-                    1 -> UiHelpers.showTextInputDialog(
-                        this,
-                        "设置广播校验 Token",
-                        initial = "",
-                        hint = "输入新 Token（留空并确定则禁用外部广播）",
-                        password = true
-                    ) { tok ->
-                        app.prefs.intentBroadcastToken = tok
-                        refreshUi()
+                    1 -> SensitiveAuthHelper.requireAuth(
+                        activity = this,
+                        reason = "修改外部广播校验 Token"
+                    ) {
+                        UiHelpers.showTextInputDialog(
+                            this,
+                            "设置广播校验 Token",
+                            initial = "",
+                            hint = "输入新 Token（留空并确定则禁用外部广播）",
+                            password = true
+                        ) { tok ->
+                            app.prefs.intentBroadcastToken = tok
+                            refreshUi()
+                        }
                     }
-                    2 -> {
+                    2 -> SensitiveAuthHelper.requireAuth(
+                        activity = this,
+                        reason = "清空外部广播 Token"
+                    ) {
                         app.prefs.intentBroadcastToken = ""
                         UiHelpers.showFeedback(this, "已清空 Token，所有外部广播将被拒绝", FeedbackKind.INFO)
                         refreshUi()
@@ -826,14 +839,7 @@ class QuickAccessActivity : AppCompatActivity() {
     }
 
     private fun copySensitive(label: String, text: String) {
-        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clip = ClipData.newPlainText(label, text)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            clip.description.extras = PersistableBundle().apply {
-                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
-            }
-        }
-        cm.setPrimaryClip(clip)
+        ClipboardSecurityHelper.copySensitive(this, label, text)
     }
 
     private fun canDrawOverlays(): Boolean = try {

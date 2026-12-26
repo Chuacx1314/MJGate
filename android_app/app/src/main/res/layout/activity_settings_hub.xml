@@ -108,6 +108,50 @@
                     android:textSize="13sp" />
             </LinearLayout>
 
+            <!-- Own-key share & migration card (aligned with iOS SettingsRootView) -->
+            <LinearLayout
+                android:id="@+id/rowShareOwnKey"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/mj_row_height"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_card_md"
+                android:clickable="true"
+                android:focusable="true"
+                android:foreground="?attr/selectableItemBackground"
+                android:gravity="center_vertical"
+                android:paddingStart="18dp"
+                android:paddingEnd="14dp">
+
+                <ImageView
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:src="@drawable/ic_key"
+                    app:tint="@color/mj_text_primary" />
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="14dp"
+                    android:layout_weight="1"
+                    android:text="分享本机钥匙（MJG1:）"
+                    android:textColor="@color/mj_text_primary"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:id="@+id/tvShareOwnKeyVal"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="需验证"
+                    android:textColor="@color/mj_text_secondary"
+                    android:textSize="13sp" />
+
+                <ImageView
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:layout_marginStart="6dp"
+                    android:src="@drawable/ic_chevron_right" />
+            </LinearLayout>
+
             <!-- Section 1: ADMIN ONLY -->
             <LinearLayout
                 android:id="@+id/groupAdminSection"
@@ -241,6 +285,18 @@
                 </LinearLayout>
                 <View style="@style/MJGate.RowDivider" />
 
+                <LinearLayout android:layout_width="match_parent" android:layout_height="@dimen/mj_row_height" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="18dp">
+                    <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_lock" app:tint="@color/mj_text_primary" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="生物识别 / 锁屏应用锁" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <androidx.appcompat.widget.SwitchCompat
+                        android:id="@+id/swAppLock"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:thumb="@drawable/switch_thumb"
+                        app:track="@drawable/switch_track" />
+                </LinearLayout>
+                <View style="@style/MJGate.RowDivider" />
+
                 <LinearLayout android:id="@+id/rowDiagnostics" android:layout_width="match_parent" android:layout_height="@dimen/mj_row_height" android:background="?attr/selectableItemBackground" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="14dp">
                     <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_diag" app:tint="@color/mj_text_primary" />
                     <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="硬件连接诊断" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
@@ -249,10 +305,10 @@
                 </LinearLayout>
                 <View style="@style/MJGate.RowDivider" />
 
-                <LinearLayout android:id="@+id/rowLocalDevices" android:layout_width="match_parent" android:layout_height="@dimen/mj_row_height" android:background="?attr/selectableItemBackground" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="14dp">
+                <LinearLayout android:id="@+id/rowAddDevice" android:layout_width="match_parent" android:layout_height="@dimen/mj_row_height" android:background="?attr/selectableItemBackground" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="14dp">
                     <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_phone" app:tint="@color/mj_text_primary" />
-                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="本机钥匙与设备" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
-                    <TextView android:id="@+id/tvRowKeyLabel" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="OwnerPhone" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="添加 / 导入新设备" android:textColor="@color/mj_text_primary" android:textSize="15sp" />
+                    <TextView android:id="@+id/tvRowDeviceCount" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="共 1 台" android:textColor="@color/mj_text_secondary" android:textSize="13sp" />
                     <ImageView android:layout_width="18dp" android:layout_height="18dp" android:layout_marginStart="6dp" android:src="@drawable/ic_chevron_right" />
                 </LinearLayout>
                 <View style="@style/MJGate.RowDivider" />

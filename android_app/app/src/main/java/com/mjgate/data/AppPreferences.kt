@@ -11,6 +11,10 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean("confirm_before_trigger", false)
         set(value) = prefs.edit().putBoolean("confirm_before_trigger", value).apply()
 
+    var appLockEnabled: Boolean
+        get() = prefs.getBoolean("app_lock_enabled", false)
+        set(value) { prefs.edit().putBoolean("app_lock_enabled", value).commit() }
+
     var carModeEnabled: Boolean
         get() = prefs.getBoolean("car_mode_enabled", false)
         set(value) { prefs.edit().putBoolean("car_mode_enabled", value).commit() }

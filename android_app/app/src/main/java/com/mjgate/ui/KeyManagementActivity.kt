@@ -20,6 +20,7 @@ import com.mjgate.model.KeySlotInfo
 import com.mjgate.transport.CamProxyAdminClient
 import com.mjgate.util.AppEventLog
 import com.mjgate.util.FeedbackKind
+import com.mjgate.util.SensitiveAuthHelper
 import com.mjgate.util.SyncBannerController
 import com.mjgate.util.UiHelpers
 import kotlinx.coroutines.CancellationException
@@ -284,7 +285,12 @@ class KeyManagementActivity : AppCompatActivity() {
                             .setTitle("吊销钥匙")
                             .setMessage(confirmMsg)
                             .setNegativeButton("取消", null)
-                            .setPositiveButton("吊销") { _, _ -> revokeKeyAndLinkedCamTokens(dev, slot) }
+                            .setPositiveButton("吊销") { _, _ ->
+                                SensitiveAuthHelper.requireAuth(
+                                    activity = this,
+                                    reason = "吊销 Slot ${slot.slotId} 钥匙"
+                                ) { revokeKeyAndLinkedCamTokens(dev, slot) }
+                            }
                             .show()
                     }
                 }
@@ -419,17 +425,22 @@ class KeyManagementActivity : AppCompatActivity() {
     }
 
     private fun showIssueKeyDialog() {
-        val roles = arrayOf("普通用户（仅开门与本机设置）", "管理员（完整控制与 OTA）")
-        MaterialAlertDialogBuilder(this)
-            .setTitle("选择新钥匙权限")
-            .setItems(roles) { _, which ->
-                val role = if (which == 1) KeyRole.ADMIN else KeyRole.USER
-                UiHelpers.showTextInputDialog(this, "输入设备备注名", "", "例如：车机主屏 / 家人手机") { name ->
-                    val finalName = name.ifBlank { if (role == KeyRole.ADMIN) "AdminDevice" else "UserDevice" }
-                    issueKey(role, finalName)
+        SensitiveAuthHelper.requireAuth(
+            activity = this,
+            reason = "签发新电子钥匙"
+        ) {
+            val roles = arrayOf("普通用户（仅开门与本机设置）", "管理员（完整控制与 OTA）")
+            MaterialAlertDialogBuilder(this)
+                .setTitle("选择新钥匙权限")
+                .setItems(roles) { _, which ->
+                    val role = if (which == 1) KeyRole.ADMIN else KeyRole.USER
+                    UiHelpers.showTextInputDialog(this, "输入设备备注名", "", "例如：车机主屏 / 家人手机") { name ->
+                        val finalName = name.ifBlank { if (role == KeyRole.ADMIN) "AdminDevice" else "UserDevice" }
+                        issueKey(role, finalName)
+                    }
                 }
-            }
-            .show()
+                .show()
+        }
     }
 
     private fun issueKey(role: KeyRole, name: String) {
@@ -447,56 +458,19 @@ class KeyManagementActivity : AppCompatActivity() {
                 )
                 val issued = app.router.parseIssuedKey(res.json)
                 UiHelpers.hapticConfirm(binding.btnIssueKey)
-                val intent = Intent(this@KeyManagementActivity, KeyShareQrActivity::class.java).apply {
-                    putExtra("device_id", dev.deviceId)
-                    putExtra("slot_id", issued.slotId)
-                    putExtra("role", issued.role.wireName())
-                    putExtra("name", issued.name)
-                    putExtra("key_b64", issued.keyB64)
-                    putExtra("static_ip", dev.staticIp)
-                    putExtra("mdns_host", dev.mdnsHost)
-                    putExtra("ap_ssid", dev.apSsid)
-                    putExtra("ap_pass", dev.apPass)
-                    putExtra("display_name", dev.displayName)
-                    putExtra("ch1_label", dev.ch1Label)
-                    putExtra("ch2_label", dev.ch2Label)
-                    putExtra("ch1_icon", dev.ch1Icon)
-                    putExtra("ch2_icon", dev.ch2Icon)
-                    putExtra("ch1_style", dev.ch1Style.wireCode)
-                    putExtra("ch2_style", dev.ch2Style.wireCode)
-                    putExtra("ch1_mode", dev.ch1Mode.wireName)
-                    putExtra("ch2_mode", dev.ch2Mode.wireName)
-                    putExtra("ch1_inching_ms", dev.ch1InchingMs)
-                    putExtra("ch2_inching_ms", dev.ch2InchingMs)
-                    putExtra("remote_url", dev.remoteUrl)
-                    putExtra("remote_header_name", dev.remoteHeaderName)
-                    putExtra("remote_header_value", dev.remoteHeaderValue)
-                    putExtra("cf_access_id", dev.cfAccessClientId)
-                    putExtra("cf_access_secret", dev.cfAccessClientSecret)
-                    if (dev.hasGateLocation()) {
-                        putExtra("gate_lat", dev.gateLat!!)
-                        putExtra("gate_lng", dev.gateLng!!)
-                        putExtra("geofence_radius_m", dev.geofenceRadiusM)
-                    }
-                    putExtra("cam_lan_url", dev.camLanUrl)
-                    putExtra("cam_remote_url", dev.camRemoteUrl)
-                    putExtra("cam_stream_sd", dev.camStreamSd)
-                    putExtra("cam_stream_hd", dev.camStreamHd)
-                    putExtra("cam_header_name", dev.camHeaderName)
-                    putExtra("cam_header_value", dev.camHeaderValue)
-                    putExtra("cam_reuse_gate_auth", dev.camReuseGateAuth)
-                    putExtra("cam_basic_user", dev.camBasicUser)
-                    putExtra("cam_basic_pass", dev.camBasicPass)
-                    if (dev.homeWifis.isNotEmpty()) {
-                        val hwArr = org.json.JSONArray()
-                        for (hw in dev.homeWifis) hwArr.put(hw.toCompactWire())
-                        putExtra("home_wifis_json", hwArr.toString())
-                    }
-                    val updUrl = app.prefs.appUpdateUrl
-                    if (!updUrl.equals(com.mjgate.data.AppPreferences.DEFAULT_UPDATE_URL, ignoreCase = true)) {
-                        putExtra("update_url", updUrl)
-                    }
+                val updUrl = app.prefs.appUpdateUrl.takeUnless {
+                    it.equals(com.mjgate.data.AppPreferences.DEFAULT_UPDATE_URL, ignoreCase = true)
                 }
+                val intent = KeyShareQrActivity.createIntent(
+                    context = this@KeyManagementActivity,
+                    profile = dev,
+                    slotId = issued.slotId,
+                    role = issued.role,
+                    keyName = issued.name,
+                    keyB64 = issued.keyB64,
+                    updateUrl = updUrl,
+                    isOwnKey = false
+                )
                 startActivity(intent)
             } catch (e: CancellationException) {
                 throw e

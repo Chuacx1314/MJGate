@@ -21,8 +21,10 @@ import com.mjgate.model.NetConfigModel
 import com.mjgate.model.NetworkDirtyChecker
 import com.mjgate.model.NetworkFormState
 import com.mjgate.transport.RemoteTunnelTransport
+import com.mjgate.util.ClipboardSecurityHelper
 import com.mjgate.util.FeedbackKind
 import com.mjgate.util.SaveButtonState
+import com.mjgate.util.SensitiveAuthHelper
 import com.mjgate.util.SyncBannerController
 import com.mjgate.util.UiHelpers
 import kotlinx.coroutines.CancellationException
@@ -186,18 +188,16 @@ class NetworkHaConfigActivity : AppCompatActivity() {
     }
 
     private fun generateAndCopyEdgeKey() {
-        val secret = RemoteTunnelTransport.generateEdgeSecret(32)
-        binding.etRemoteHeaderValue.setText(secret)
-        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clip = ClipData.newPlainText("MJGate Edge Key", secret)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            clip.description.extras = PersistableBundle().apply {
-                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
-            }
+        SensitiveAuthHelper.requireAuth(
+            activity = this,
+            reason = "生成并复制远程通道密钥"
+        ) {
+            val secret = RemoteTunnelTransport.generateEdgeSecret(32)
+            binding.etRemoteHeaderValue.setText(secret)
+            ClipboardSecurityHelper.copySensitive(this, "MJGate Edge Key", secret)
+            UiHelpers.hapticConfirm(binding.btnGenRemoteKey)
+            UiHelpers.showFeedback(this, "已生成 32 位随机码并复制，请粘贴至 Cloudflare WAF 规则", FeedbackKind.SUCCESS)
         }
-        cm.setPrimaryClip(clip)
-        UiHelpers.hapticConfirm(binding.btnGenRemoteKey)
-        UiHelpers.showFeedback(this, "已生成 32 位随机码并复制，请粘贴至 Cloudflare WAF 规则", FeedbackKind.SUCCESS)
     }
 
     private fun showSetupGuideDialog() {
@@ -348,6 +348,30 @@ class NetworkHaConfigActivity : AppCompatActivity() {
             UiHelpers.showFeedback(this, "尚未从门控同步最新配置，为防覆盖请先下拉刷新", FeedbackKind.WARN)
             return
         }
+
+        val remoteSecretChanged = binding.etRemoteHeaderValue.text.toString().trim().isNotEmpty() ||
+            binding.etCfAccessId.text.toString().trim().isNotEmpty() ||
+            binding.etCfAccessSecret.text.toString().trim().isNotEmpty() ||
+            (form.remoteHeaderValue != base.remoteHeaderValue) ||
+            (form.cfAccessClientId != base.cfAccessClientId) ||
+            (form.cfAccessClientSecret != base.cfAccessClientSecret)
+
+        if (remoteSecretChanged) {
+            SensitiveAuthHelper.requireAuth(
+                activity = this,
+                reason = "修改远程通道与 Access 密钥"
+            ) { performSaveAll(dev, base, form, diff) }
+        } else {
+            performSaveAll(dev, base, form, diff)
+        }
+    }
+
+    private fun performSaveAll(
+        dev: GateDeviceProfile,
+        base: GateDeviceProfile,
+        form: NetworkFormState,
+        diff: com.mjgate.model.NetworkDirtyDiff
+    ) {
 
         saveResetJob?.cancel()
         UiHelpers.hapticTap(binding.btnSave)

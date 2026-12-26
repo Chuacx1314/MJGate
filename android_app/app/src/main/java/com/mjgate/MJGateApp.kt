@@ -207,8 +207,15 @@ class MJGateApp : Application() {
         private set
     lateinit var cameraSession: com.mjgate.ui.SharedCameraSession
         private set
+    val authPolicy = com.mjgate.util.SensitiveAuthGatePolicy()
 
     private var aliveActivities = 0
+    private var startedActivities = 0
+    private var suppressBgLockCount = 0
+
+    fun suppressNextBackgroundLock() {
+        suppressBgLockCount++
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -220,6 +227,7 @@ class MJGateApp : Application() {
         cameraSession = com.mjgate.ui.SharedCameraSession()
 
         FytKeepAliveController.sync(this, prefs)
+        authPolicy.initForAppLock(prefs.appLockEnabled)
         router.ble.setWarmReuseEnabled(prefs.carModeEnabled && prefs.carBleWarmReuse)
         router.ble.setTopwayQuirkEnabled(TopwayCarPowerHelper.isTopwayServiceInstalled(this))
         if (prefs.carModeEnabled && prefs.floatingOverlayMode != AppPreferences.OVERLAY_OFF) {
@@ -233,10 +241,31 @@ class MJGateApp : Application() {
                 aliveActivities++
             }
 
-            override fun onActivityStarted(activity: Activity) {}
+            override fun onActivityStarted(activity: Activity) {
+                startedActivities++
+                val isAuthScreen = activity is com.mjgate.ui.AppLockActivity ||
+                    activity is com.mjgate.ui.DeviceCredentialConfirmActivity
+                if (!isAuthScreen && authPolicy.shouldRequireAppLock(prefs.appLockEnabled)) {
+                    val lockIntent = android.content.Intent(activity, com.mjgate.ui.AppLockActivity::class.java).apply {
+                        addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    }
+                    activity.startActivity(lockIntent)
+                }
+            }
+
             override fun onActivityResumed(activity: Activity) {}
             override fun onActivityPaused(activity: Activity) {}
-            override fun onActivityStopped(activity: Activity) {}
+
+            override fun onActivityStopped(activity: Activity) {
+                startedActivities = (startedActivities - 1).coerceAtLeast(0)
+                if (startedActivities == 0 && !activity.isChangingConfigurations) {
+                    if (suppressBgLockCount > 0) {
+                        suppressBgLockCount--
+                    } else {
+                        authPolicy.invalidateOnBackground(prefs.appLockEnabled)
+                    }
+                }
+            }
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
 
             override fun onActivityDestroyed(activity: Activity) {

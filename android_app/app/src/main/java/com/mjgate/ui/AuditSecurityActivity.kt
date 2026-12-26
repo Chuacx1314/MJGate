@@ -119,7 +119,12 @@ class AuditSecurityActivity : AppCompatActivity() {
                 .setTitle("恢复出厂设置")
                 .setMessage("警告：此操作将清空全部 16 槽位电子钥匙及网络配置并重启。")
                 .setNegativeButton("取消", null)
-                .setPositiveButton("确认清空") { _, _ -> sendSimpleAdmin("factory_reset", "已触发恢复出厂") }
+                .setPositiveButton("确认清空") { _, _ ->
+                    com.mjgate.util.SensitiveAuthHelper.requireAuth(
+                        activity = this,
+                        reason = "恢复门控出厂设置"
+                    ) { sendSimpleAdmin("factory_reset", "已触发恢复出厂") }
+                }
                 .show()
         }
 

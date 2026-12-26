@@ -1,9 +1,6 @@
 package com.mjgate.ui
 
 import android.Manifest
-import android.content.ClipData
-import android.content.ClipDescription
-import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -11,7 +8,6 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
-import android.os.PersistableBundle
 import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
@@ -37,8 +33,10 @@ import com.mjgate.model.ShareToken
 import com.mjgate.transport.KeyShareBleTransport
 import com.mjgate.transport.KeyShareClassicBtTransport
 import com.mjgate.transport.RemoteTunnelTransport
+import com.mjgate.util.ClipboardSecurityHelper
 import com.mjgate.util.FeedbackKind
 import com.mjgate.util.QrUtils
+import com.mjgate.util.SensitiveAuthHelper
 import com.mjgate.util.UiHelpers
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -85,6 +83,9 @@ class KeyShareQrActivity : AppCompatActivity() {
     private var issuedViewerCamToken = ""
     private var homeWifis: List<HomeWifiEntry> = emptyList()
     private var updateUrl: String? = null
+    private var isOwnKey = false
+    private var rescueExpanded = false
+    private var rescueKeyRevealed = false
     private var currentToken = ""
     private var currentBitmap: Bitmap? = null
     private var bleSenderSession: KeyShareBleTransport.SenderSession? = null
@@ -161,12 +162,21 @@ class KeyShareQrActivity : AppCompatActivity() {
             }
         }.orEmpty()
         updateUrl = intent.getStringExtra("update_url")?.takeIf { it.isNotBlank() }
+        isOwnKey = intent.getBooleanExtra(EXTRA_IS_OWN_KEY, false)
 
         binding.btnBack.setOnClickListener { finish() }
         binding.btnDone.setOnClickListener { finish() }
 
+        if (isOwnKey) {
+            binding.tvSharePageTitle.text = "分享本机钥匙"
+            binding.cardOwnKeyWarning.visibility = View.VISIBLE
+            binding.tvShareKeyOnceHint.text = "请妥善保管；如怀疑泄露请立即由管理员吊销该槽位"
+        }
+
         binding.tvShareKeyName.text = keyName
         binding.tvShareRolePill.text = "${role.displayName()} · Slot $slotId"
+        binding.tvRescueMeta.text = "设备 ID：$deviceId · 槽位：$slotId · 角色：${if (role == KeyRole.ADMIN) "A (ADMIN)" else "U (USER)"}"
+        updateRescueKeyUi()
         val hasRemote = remoteUrl.isNotBlank()
         val hasGeo = gateLat != null && gateLng != null
         val hasCam = (camLanUrl.isNotBlank() || camRemoteUrl.isNotBlank()) &&
@@ -239,18 +249,21 @@ class KeyShareQrActivity : AppCompatActivity() {
         updateCamViewerMintUi()
 
         binding.btnCopyToken.setOnClickListener {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val clip = ClipData.newPlainText("MJGate Key", currentToken)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                clip.description.extras = PersistableBundle().apply {
-                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
-                }
+            SensitiveAuthHelper.requireAuth(
+                activity = this,
+                reason = "复制 MJG1 钥匙分享口令"
+            ) {
+                ClipboardSecurityHelper.copySensitive(this, "MJGate Key", currentToken)
+                UiHelpers.toast(this, "已复制加密分享口令")
             }
-            cm.setPrimaryClip(clip)
-            UiHelpers.toast(this, "已复制加密分享口令")
         }
 
-        binding.btnSaveQr.setOnClickListener { saveQrToGallery() }
+        binding.btnSaveQr.setOnClickListener {
+            SensitiveAuthHelper.requireAuth(
+                activity = this,
+                reason = "保存钥匙二维码到相册"
+            ) { saveQrToGallery() }
+        }
         binding.qrShareFrame.setOnClickListener {
             val bmp = currentBitmap ?: return@setOnClickListener
             UiHelpers.hapticTap(it)
@@ -264,24 +277,75 @@ class KeyShareQrActivity : AppCompatActivity() {
         binding.btnSendReverseQr.setOnClickListener {
             UiHelpers.hapticTap(it)
             if (currentToken.isBlank()) return@setOnClickListener
-            startActivity(
-                Intent(this, ReverseQrScanActivity::class.java).apply {
-                    putExtra("share_token", currentToken)
-                }
-            )
+            SensitiveAuthHelper.requireAuth(
+                activity = this,
+                reason = "通过局域网直传钥匙"
+            ) {
+                startActivity(
+                    Intent(this, ReverseQrScanActivity::class.java).apply {
+                        putExtra("share_token", currentToken)
+                    }
+                )
+            }
         }
         binding.btnSendBleShare.setOnClickListener {
             UiHelpers.hapticTap(it)
-            if (bleShareTransport.hasAdvertisePermissions()) {
-                startBleShareSession()
-            } else {
-                val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    arrayOf(Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT)
+            SensitiveAuthHelper.requireAuth(
+                activity = this,
+                reason = "通过蓝牙近场发送钥匙"
+            ) {
+                if (bleShareTransport.hasAdvertisePermissions()) {
+                    startBleShareSession()
                 } else {
-                    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+                    val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        arrayOf(Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT)
+                    } else {
+                        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+                    }
+                    bleAdvPermLauncher.launch(perms)
                 }
-                bleAdvPermLauncher.launch(perms)
             }
+        }
+
+        binding.rowRescueToggle.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            rescueExpanded = !rescueExpanded
+            binding.groupRescueContent.visibility = if (rescueExpanded) View.VISIBLE else View.GONE
+            binding.tvRescueToggleState.text = if (rescueExpanded) "收起" else "展开"
+            if (!rescueExpanded) {
+                rescueKeyRevealed = false
+                updateRescueKeyUi()
+            }
+        }
+        binding.btnToggleRescueKey.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            if (rescueKeyRevealed) {
+                rescueKeyRevealed = false
+                updateRescueKeyUi()
+            } else {
+                SensitiveAuthHelper.requireAuth(
+                    activity = this,
+                    reason = "查看 Base64 原始密钥"
+                ) {
+                    rescueKeyRevealed = true
+                    updateRescueKeyUi()
+                }
+            }
+        }
+        binding.btnCopyRescueKey.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            SensitiveAuthHelper.requireAuth(
+                activity = this,
+                reason = "复制 Base64 原始密钥"
+            ) {
+                ClipboardSecurityHelper.copySensitive(this, "MJGate Key Base64", keyB64)
+                UiHelpers.showFeedback(this, "已复制 Base64 密钥（敏感内容）", FeedbackKind.SUCCESS)
+            }
+        }
+        binding.btnCopyRescueDeviceId.setOnClickListener {
+            UiHelpers.hapticTap(it)
+            ClipboardSecurityHelper.copySensitive(this, "MJGate Device ID", deviceId)
+            UiHelpers.showFeedback(this, "已复制设备 ID", FeedbackKind.SUCCESS)
         }
 
         rebuildToken()
@@ -539,6 +603,11 @@ class KeyShareQrActivity : AppCompatActivity() {
         }
     }
 
+    private fun updateRescueKeyUi() {
+        binding.tvRescueKeyB64.text = if (rescueKeyRevealed) keyB64 else "••••••••••••••••••••••••"
+        binding.btnToggleRescueKey.text = if (rescueKeyRevealed) "隐藏密钥" else "显示密钥"
+    }
+
     private fun saveQrToGallery() {
         val bmp = currentBitmap ?: return
         try {
@@ -558,6 +627,70 @@ class KeyShareQrActivity : AppCompatActivity() {
             UiHelpers.toast(this, "已保存二维码至相册")
         } catch (e: Exception) {
             UiHelpers.toast(this, "保存失败：${e.message}")
+        }
+    }
+
+    companion object {
+        const val EXTRA_IS_OWN_KEY = "is_own_key"
+
+        fun createIntent(
+            context: Context,
+            profile: GateDeviceProfile,
+            slotId: Int,
+            role: KeyRole,
+            keyName: String,
+            keyB64: String,
+            updateUrl: String?,
+            isOwnKey: Boolean
+        ): Intent = Intent(context, KeyShareQrActivity::class.java).apply {
+            putExtra(EXTRA_IS_OWN_KEY, isOwnKey)
+            putExtra("device_id", profile.deviceId)
+            putExtra("slot_id", slotId)
+            putExtra("role", role.wireName())
+            putExtra("name", keyName)
+            putExtra("key_b64", keyB64)
+            putExtra("static_ip", profile.staticIp)
+            putExtra("mdns_host", profile.mdnsHost)
+            putExtra("ap_ssid", profile.apSsid)
+            putExtra("ap_pass", profile.apPass)
+            putExtra("display_name", profile.displayName)
+            putExtra("ch1_label", profile.ch1Label)
+            putExtra("ch2_label", profile.ch2Label)
+            putExtra("ch1_icon", profile.ch1Icon)
+            putExtra("ch2_icon", profile.ch2Icon)
+            putExtra("ch1_style", profile.ch1Style.wireCode)
+            putExtra("ch2_style", profile.ch2Style.wireCode)
+            putExtra("ch1_mode", profile.ch1Mode.wireName)
+            putExtra("ch2_mode", profile.ch2Mode.wireName)
+            putExtra("ch1_inching_ms", profile.ch1InchingMs)
+            putExtra("ch2_inching_ms", profile.ch2InchingMs)
+            putExtra("remote_url", profile.remoteUrl)
+            putExtra("remote_header_name", profile.remoteHeaderName)
+            putExtra("remote_header_value", profile.remoteHeaderValue)
+            putExtra("cf_access_id", profile.cfAccessClientId)
+            putExtra("cf_access_secret", profile.cfAccessClientSecret)
+            if (profile.hasGateLocation()) {
+                putExtra("gate_lat", profile.gateLat!!)
+                putExtra("gate_lng", profile.gateLng!!)
+                putExtra("geofence_radius_m", profile.geofenceRadiusM)
+            }
+            putExtra("cam_lan_url", profile.camLanUrl)
+            putExtra("cam_remote_url", profile.camRemoteUrl)
+            putExtra("cam_stream_sd", profile.camStreamSd)
+            putExtra("cam_stream_hd", profile.camStreamHd)
+            putExtra("cam_header_name", profile.camHeaderName)
+            putExtra("cam_header_value", profile.camHeaderValue)
+            putExtra("cam_reuse_gate_auth", profile.camReuseGateAuth)
+            putExtra("cam_basic_user", profile.camBasicUser)
+            putExtra("cam_basic_pass", profile.camBasicPass)
+            if (profile.homeWifis.isNotEmpty()) {
+                val hwArr = org.json.JSONArray()
+                for (hw in profile.homeWifis) hwArr.put(hw.toCompactWire())
+                putExtra("home_wifis_json", hwArr.toString())
+            }
+            if (!updateUrl.isNullOrBlank()) {
+                putExtra("update_url", updateUrl)
+            }
         }
     }
 }
