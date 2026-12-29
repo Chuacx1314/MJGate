@@ -34,13 +34,31 @@ final class BleClientManager: NSObject, @unchecked Sendable {
     private var central: CBCentralManager!
     private let stateLock = NSLock()
 
-    // Cached state for diagnostics
-    private(set) var lastRssi: Int?
-    private(set) var lastMtu: Int = 23
-    private(set) var lastStatusFlags: UInt8?
+    // Cached state for diagnostics (protected by stateLock)
+    private var _lastRssi: Int?
+    private var _lastMtu: Int = 23
+    private var _lastStatusFlags: UInt8?
+
+    var lastRssi: Int? {
+        stateLock.lock(); defer { stateLock.unlock() }; return _lastRssi
+    }
+    var lastMtu: Int {
+        stateLock.lock(); defer { stateLock.unlock() }; return _lastMtu
+    }
+    var lastStatusFlags: UInt8? {
+        stateLock.lock(); defer { stateLock.unlock() }; return _lastStatusFlags
+    }
+    private func setDiag(rssi: Int? = nil, mtu: Int? = nil, flags: UInt8? = nil) {
+        stateLock.lock()
+        if let rssi { _lastRssi = rssi }
+        if let mtu { _lastMtu = mtu }
+        if let flags { _lastStatusFlags = flags }
+        stateLock.unlock()
+    }
 
     // Power-on waiters
     private var powerWaiters: [CheckedContinuation<CBManagerState, Never>] = []
+    private var powerTimer: DispatchWorkItem?
 
     // Active probe
     private var probeTargetId: String?
@@ -120,6 +138,11 @@ final class BleClientManager: NSObject, @unchecked Sendable {
                     return
                 }
                 self.probeTimer?.cancel()
+                if let prevProbe = self.probeDone {
+                    self.probeDone = nil
+                    self.probeTargetId = nil
+                    prevProbe(BleProbeOutcome(found: false, scanMs: 0, rssi: nil, statusFlags: nil, detail: "被新探测取代"))
+                }
                 self.probeTargetId = targetUpper
                 self.probeStartedAtMs = Self.nowMs()
                 self.probeDone = { [weak self] outcome in
@@ -181,18 +204,22 @@ final class BleClientManager: NSObject, @unchecked Sendable {
                 self.txReassembler.reset()
                 self.txStartedAtMs = Self.nowMs()
                 self.txCompletion = { [weak self] result in
-                    guard let self else { return }
-                    self.txTimer?.cancel()
-                    self.txTimer = nil
-                    let p = self.txPeripheral
-                    self.txPeripheral = nil
-                    self.txCompletion = nil
-                    self.txBuildFrame = nil
-                    self.txOnBeforeSend = nil
-                    self.txPendingChunks = []
-                    self.central.stopScan()
-                    if let p {
-                        self.central.cancelPeripheralConnection(p)
+                    if let self {
+                        self.txTimer?.cancel()
+                        self.txTimer = nil
+                        let p = self.txPeripheral
+                        self.txPeripheral = nil
+                        self.txCompletion = nil
+                        self.txBuildFrame = nil
+                        self.txOnBeforeSend = nil
+                        self.txInfoChar = nil
+                        self.txWriteChar = nil
+                        self.txNotifyChar = nil
+                        self.txPendingChunks = []
+                        self.central.stopScan()
+                        if let p {
+                            self.central.cancelPeripheralConnection(p)
+                        }
                     }
                     cont.resume(with: result)
                 }
@@ -207,8 +234,7 @@ final class BleClientManager: NSObject, @unchecked Sendable {
                 if let targetUpper,
                    let cached = self.discoveredPeripherals[targetUpper],
                    (Self.nowMs() - cached.seenAtMs) <= 15_000 {
-                    self.lastRssi = cached.rssi
-                    self.lastStatusFlags = cached.flags
+                    self.setDiag(rssi: cached.rssi, flags: cached.flags)
                     self.connect(to: cached.peripheral)
                 } else {
                     self.central.scanForPeripherals(withServices: [self.serviceUUID], options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
@@ -218,11 +244,7 @@ final class BleClientManager: NSObject, @unchecked Sendable {
     }
 
     private func waitForPoweredOn(timeoutMs: Int) async -> CBManagerState {
-        let current = central.state
-        if current != .unknown && current != .resetting {
-            return current
-        }
-        return await withCheckedContinuation { cont in
+        await withCheckedContinuation { cont in
             queue.async { [weak self] in
                 guard let self else {
                     cont.resume(returning: .unknown)
@@ -234,12 +256,16 @@ final class BleClientManager: NSObject, @unchecked Sendable {
                     return
                 }
                 self.powerWaiters.append(cont)
-                self.queue.asyncAfter(deadline: .now() + .milliseconds(timeoutMs)) { [weak self] in
+                self.powerTimer?.cancel()
+                let tw = DispatchWorkItem { [weak self] in
                     guard let self, !self.powerWaiters.isEmpty else { return }
                     let waiters = self.powerWaiters
                     self.powerWaiters.removeAll()
+                    self.powerTimer = nil
                     waiters.forEach { $0.resume(returning: self.central.state) }
                 }
+                self.powerTimer = tw
+                self.queue.asyncAfter(deadline: .now() + .milliseconds(timeoutMs), execute: tw)
             }
         }
     }
@@ -274,6 +300,11 @@ final class BleClientManager: NSObject, @unchecked Sendable {
         }
         txChunkIndex += 1
         let writeType: CBCharacteristicWriteType = writeChar.properties.contains(.write) ? .withResponse : .withoutResponse
+        if writeType == .withoutResponse && !peripheral.canSendWriteWithoutResponse {
+            // Rewind index and wait for peripheralIsReady(toSendWriteWithoutResponse:).
+            txChunkIndex -= 1
+            return
+        }
         peripheral.writeValue(chunk, for: writeChar, type: writeType)
         if writeType == .withoutResponse && txChunkIndex < txPendingChunks.count {
             sendNextChunk(on: peripheral)
@@ -288,6 +319,8 @@ final class BleClientManager: NSObject, @unchecked Sendable {
 extension BleClientManager: CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         if central.state != .unknown && central.state != .resetting && !powerWaiters.isEmpty {
+            powerTimer?.cancel()
+            powerTimer = nil
             let waiters = powerWaiters
             powerWaiters.removeAll()
             waiters.forEach { $0.resume(returning: central.state) }
@@ -313,37 +346,34 @@ extension BleClientManager: CBCentralManagerDelegate {
             discoveredPeripherals[mfrMac] = (peripheral, rssiVal, svcFlags, Self.nowMs())
         }
 
-        // Probe completion
+        // Probe completion — strictly match target MAC when mfr data is present or required.
         if let target = probeTargetId, let cb = probeDone {
-            let matches = (mfrMac == target) || (mfrMac == nil)
-            if matches {
-                let dt = Self.nowMs() - probeStartedAtMs
-                lastRssi = rssiVal
-                lastStatusFlags = svcFlags
-                cb(BleProbeOutcome(found: true, scanMs: dt, rssi: rssiVal, statusFlags: svcFlags, detail: "RSSI \(rssiVal) dBm"))
-            }
+            guard mfrMac == target else { return }
+            let dt = Self.nowMs() - probeStartedAtMs
+            setDiag(rssi: rssiVal, flags: svcFlags)
+            cb(BleProbeOutcome(found: true, scanMs: dt, rssi: rssiVal, statusFlags: svcFlags, detail: "RSSI \(rssiVal) dBm"))
             return
         }
 
         // Active GATT connection match
         if txCompletion != nil && txPeripheral == nil {
             if let target = txTargetId {
-                guard mfrMac == target || mfrMac == nil else { return }
+                guard mfrMac == target else { return }
             } else if txPairMode {
                 // In pair mode, prefer devices with PAIR_OPEN bit when advertising flags are present.
                 if let flags = svcFlags, (flags & GateBleConstants.flagPairOpen) == 0 {
                     return
                 }
             }
-            lastRssi = rssiVal
-            lastStatusFlags = svcFlags
+            setDiag(rssi: rssiVal, flags: svcFlags)
             connect(to: peripheral)
         }
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        let mtu = peripheral.maximumWriteValueLength(for: .withResponse) + 3
-        lastMtu = max(23, mtu)
+        let woLen = peripheral.maximumWriteValueLength(for: .withoutResponse)
+        let mtu = woLen > 0 ? (woLen + 3) : 23
+        setDiag(mtu: max(23, min(mtu, 243)))
         peripheral.discoverServices([serviceUUID])
     }
 
@@ -412,13 +442,15 @@ extension BleClientManager: CBPeripheralDelegate {
         if characteristic.uuid == infoUUID {
             do {
                 let pkt = try GateBleConstants.parseInfoChallenge(data)
-                lastStatusFlags = pkt.statusFlags
+                setDiag(flags: pkt.statusFlags)
                 if let target = txTargetId, pkt.deviceId != target {
                     finishTx(with: .failure(GateApiError(code: "ERR_BLE_WRONG_DEVICE", detail: "设备 ID 不匹配 (\(pkt.deviceId))")))
                     return
                 }
-                if pkt.isLockedOut {
-                    finishTx(with: .failure(GateApiError(code: "ERR_LOCKED_OUT", detail: "门控处于安全退避锁定中")))
+                // Firmware v1.0.13+: BLE_FLAG_LOCKED_OUT tracks pair_bind PIN lockout only;
+                // normal slot commands use independent (source, slot_id) buckets.
+                if txPairMode && pkt.isLockedOut {
+                    finishTx(with: .failure(GateApiError(code: "ERR_LOCKED_OUT", detail: "配对码错误次数过多，安全退避锁定中")))
                     return
                 }
                 if txPairMode && !pkt.isPairOpen {
@@ -430,9 +462,9 @@ extension BleClientManager: CBPeripheralDelegate {
                     return
                 }
                 let frame = try builder(pkt.nonce)
-                let maxWrite = max(20, peripheral.maximumWriteValueLength(for: .withResponse))
-                let effectiveMtu = min(maxWrite + 3, 243)
-                lastMtu = effectiveMtu
+                let woLen = peripheral.maximumWriteValueLength(for: .withoutResponse)
+                let effectiveMtu = min(max(23, woLen > 0 ? woLen + 3 : 23), 243)
+                setDiag(mtu: effectiveMtu)
                 txPendingChunks = BleChunker.chunk(frame, mtu: effectiveMtu)
                 txChunkIndex = 0
                 sendNextChunk(on: peripheral)
@@ -465,5 +497,11 @@ extension BleClientManager: CBPeripheralDelegate {
         if txChunkIndex < txPendingChunks.count {
             sendNextChunk(on: peripheral)
         }
+    }
+
+    func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
+        guard txPeripheral?.identifier == peripheral.identifier,
+              txChunkIndex < txPendingChunks.count else { return }
+        sendNextChunk(on: peripheral)
     }
 }

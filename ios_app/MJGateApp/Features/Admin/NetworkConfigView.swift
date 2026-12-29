@@ -111,9 +111,9 @@ struct NetworkConfigView: View {
                     Button("生成") {
                         let secret = Self.generateEdgeSecret()
                         form.remoteHeaderValue = secret
-                        UIPasteboard.general.string = secret
+                        SensitivePasteboard.copy(secret, expirationSeconds: 300)
                         HapticsManager.shared.successDoublePulse()
-                        setFeedback("已生成 32 位随机码并复制，请填入 Cloudflare WAF 规则", error: false)
+                        setFeedback("已生成 32 位随机码并复制（5 分钟后过期），请填入 Cloudflare WAF 规则", error: false)
                     }
                     .font(.caption.weight(.semibold))
                 }

@@ -231,11 +231,13 @@ public enum GateCrypto {
     /// Monotonic counter allocation matching Android DeviceRepository.allocateNextCounter.
     public static func computeNextCounter(lastSentCounter: UInt64, nowEpochSec: Int64) -> UInt32 {
         let epoch = UInt64(max(Int64(1), min(nowEpochSec, Int64(0xFFFFFFFE))))
-        let next = min(max(lastSentCounter + 1, epoch), UInt64(0xFFFFFFFF))
+        let (inc, overflow) = lastSentCounter.addingReportingOverflow(1)
+        let next = overflow ? UInt64(0xFFFFFFFF) : min(max(inc, epoch), UInt64(0xFFFFFFFF))
         return UInt32(next)
     }
 
     public static func randomBytes(count: Int) -> Data {
+        guard count > 0 else { return Data() }
         var bytes = [UInt8](repeating: 0, count: count)
         let status = SecRandomCopyBytes(kSecRandomDefault, count, &bytes)
         if status == errSecSuccess {

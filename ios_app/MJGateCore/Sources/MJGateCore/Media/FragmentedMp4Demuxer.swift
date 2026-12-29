@@ -24,12 +24,26 @@ public enum CameraErrorFormatter {
                 withTemplate: "$1://***@"
             )
         }
-        // Redact sensitive key/header assignments if ever surfaced in an error string (incl. Basic/Bearer schemes).
-        if let rx = try? NSRegularExpression(pattern: #"(?i)(x-gate-key|cf-access-client-secret|cf-access-client-id|authorization)\s*[:=]\s*((?:basic|bearer)\s+)?[^\s,;]+"#) {
+        // Redact sensitive key/header assignments & query/token secrets (incl. X-Cam-Token, X-MJGate-Auth, Basic/Bearer, MJG1:/MJGR1:).
+        if let rx = try? NSRegularExpression(pattern: #"(?i)(x-gate-key|x-cam-token|x-mjgate-auth|cam_token|cf-access-client-secret|cf-access-client-id|authorization)\s*[:=]\s*((?:basic|bearer)\s+)?[^\s,;]+"#) {
             text = rx.stringByReplacingMatches(
                 in: text,
                 range: NSRange(text.startIndex..., in: text),
                 withTemplate: "$1: ***"
+            )
+        }
+        if let rx = try? NSRegularExpression(pattern: #"(?i)([?&](?:t|token|cam_token)=)[^&\s,;]+"#) {
+            text = rx.stringByReplacingMatches(
+                in: text,
+                range: NSRange(text.startIndex..., in: text),
+                withTemplate: "$1***"
+            )
+        }
+        if let rx = try? NSRegularExpression(pattern: #"(?i)(MJG1:|MJGR1:)[A-Za-z0-9_\-+=]+"#) {
+            text = rx.stringByReplacingMatches(
+                in: text,
+                range: NSRange(text.startIndex..., in: text),
+                withTemplate: "$1***"
             )
         }
         if text.count > 600 {
@@ -272,7 +286,7 @@ public enum NalUnitParser {
 
         // Only emit filtered buffer when we stripped param sets AND kept actual slice data.
         let filtered: Data
-        if didStripAny && !keptChunks.isEmpty {
+        if didStripAny && !keptChunks.isEmpty && pos == bytes.count {
             var out = Data()
             out.reserveCapacity(sampleData.count)
             for r in keptChunks {
@@ -494,17 +508,23 @@ public final class FragmentedMp4Demuxer: @unchecked Sendable {
             let entryCount = Int(readU32(bytes, at: stsd.payloadRange.lowerBound + 4))
             guard entryCount >= 1 else { continue }
             let entries = try parseBoxes(bytes, range: (stsd.payloadRange.lowerBound + 8)..<stsd.payloadRange.upperBound)
-            guard let entry = entries.first else { continue }
+            guard !entries.isEmpty else { continue }
 
             let defaults = trexByTrack[trackId] ?? TrackDefaults()
 
             if handlerType == "vide", foundVideo == nil {
-                if let v = try parseVideoEntry(bytes, entry: entry, trackId: trackId, timescale: timescale, tkhdW: tkhdW, tkhdH: tkhdH, defaults: defaults) {
-                    foundVideo = v
+                for entry in entries {
+                    if let v = try parseVideoEntry(bytes, entry: entry, trackId: trackId, timescale: timescale, tkhdW: tkhdW, tkhdH: tkhdH, defaults: defaults) {
+                        foundVideo = v
+                        break
+                    }
                 }
             } else if handlerType == "soun", foundAudio == nil {
-                if let a = try parseAudioEntry(bytes, entry: entry, trackId: trackId, timescale: timescale, defaults: defaults) {
-                    foundAudio = a
+                for entry in entries {
+                    if let a = try parseAudioEntry(bytes, entry: entry, trackId: trackId, timescale: timescale, defaults: defaults) {
+                        foundAudio = a
+                        break
+                    }
                 }
             }
         }
@@ -805,18 +825,43 @@ public final class FragmentedMp4Demuxer: @unchecked Sendable {
                 guard rp.count >= 8 else { continue }
                 let ver = bytes[rp.lowerBound]
                 let trunFlags = readU32(bytes, at: rp.lowerBound) & 0x00FF_FFFF
-                let sampleCount = Int(readU32(bytes, at: rp.lowerBound + 4))
+                let rawSampleCount = readU32(bytes, at: rp.lowerBound + 4)
+                guard rawSampleCount <= 100_000 else {
+                    throw Mp4DemuxError.corruptBox("trun sampleCount 过大 (\(rawSampleCount))")
+                }
+                let sampleCount = Int(rawSampleCount)
                 var p = rp.lowerBound + 8
 
-                if (trunFlags & 0x000001) != 0, p + 4 <= rp.upperBound {
+                if (trunFlags & 0x000001) != 0 {
+                    guard p + 4 <= rp.upperBound else {
+                        throw Mp4DemuxError.corruptBox("trun data_offset 截断")
+                    }
                     let dataOffset = Int64(readI32(bytes, at: p))
-                    runningOffset = (hasExplicitBase ? baseDataOffset : 0) + dataOffset
+                    let base = hasExplicitBase ? baseDataOffset : 0
+                    let (newOff, overflow) = base.addingReportingOverflow(dataOffset)
+                    guard !overflow else { throw Mp4DemuxError.corruptBox("trun data_offset 溢出") }
+                    runningOffset = newOff
                     p += 4
                 }
                 var firstSampleFlags: UInt32?
-                if (trunFlags & 0x000004) != 0, p + 4 <= rp.upperBound {
+                if (trunFlags & 0x000004) != 0 {
+                    guard p + 4 <= rp.upperBound else {
+                        throw Mp4DemuxError.corruptBox("trun first_sample_flags 截断")
+                    }
                     firstSampleFlags = readU32(bytes, at: p)
                     p += 4
+                }
+
+                var stride = 0
+                if (trunFlags & 0x000100) != 0 { stride += 4 }
+                if (trunFlags & 0x000200) != 0 { stride += 4 }
+                if (trunFlags & 0x000400) != 0 { stride += 4 }
+                if (trunFlags & 0x000800) != 0 { stride += 4 }
+                if stride > 0 {
+                    let available = max(0, rp.upperBound - p)
+                    guard sampleCount <= available / stride else {
+                        throw Mp4DemuxError.corruptBox("trun 样本数据截断 (count=\(sampleCount), avail=\(available))")
+                    }
                 }
 
                 for i in 0..<sampleCount {
@@ -843,17 +888,23 @@ public final class FragmentedMp4Demuxer: @unchecked Sendable {
                         p += 4
                     }
 
+                    let (pts, ptsOverflow) = dtsCursor.addingReportingOverflow(ctsOffset)
+                    guard !ptsOverflow else { throw Mp4DemuxError.corruptBox("样本 PTS 溢出") }
                     specs.append(PendingSampleSpec(
                         trackId: trackId,
                         byteOffsetInMoofSpace: runningOffset,
                         size: sz,
                         dts: dtsCursor,
-                        pts: dtsCursor + ctsOffset,
+                        pts: pts,
                         duration: dur,
                         flags: sFlags
                     ))
-                    runningOffset += Int64(sz)
-                    dtsCursor += Int64(dur)
+                    let (nextRun, runOverflow) = runningOffset.addingReportingOverflow(Int64(sz))
+                    guard !runOverflow else { throw Mp4DemuxError.corruptBox("样本偏移溢出") }
+                    runningOffset = nextRun
+                    let (nextDts, dtsOverflow) = dtsCursor.addingReportingOverflow(Int64(dur))
+                    guard !dtsOverflow else { throw Mp4DemuxError.corruptBox("样本 DTS 溢出") }
+                    dtsCursor = nextDts
                 }
             }
             nextDtsByTrack[trackId] = dtsCursor
@@ -873,9 +924,9 @@ public final class FragmentedMp4Demuxer: @unchecked Sendable {
         events.reserveCapacity(moof.samples.count)
 
         for spec in moof.samples {
-            let localStart = spec.byteOffsetInMoofSpace - mdatPayloadOffsetFromMoof
-            let localEnd = localStart + Int64(spec.size)
-            guard localStart >= 0, localEnd <= Int64(payloadBytes.count), spec.size > 0 else {
+            let (localStart, startOverflow) = spec.byteOffsetInMoofSpace.subtractingReportingOverflow(mdatPayloadOffsetFromMoof)
+            let (localEnd, endOverflow) = localStart.addingReportingOverflow(Int64(spec.size))
+            guard !startOverflow, !endOverflow, localStart >= 0, localEnd <= Int64(payloadBytes.count), spec.size > 0 else {
                 // Skip out-of-range sample cleanly if trun had missing default size, else throw on clear corruption.
                 if spec.size == 0 { continue }
                 throw Mp4DemuxError.corruptBox("样本偏移越界 (start=\(localStart), len=\(spec.size), mdat=\(payloadBytes.count))")
@@ -889,7 +940,7 @@ public final class FragmentedMp4Demuxer: @unchecked Sendable {
                     data: sampleData,
                     dts: spec.dts,
                     pts: spec.pts,
-                    duration: spec.duration > 0 ? spec.duration : (v.timescale / 20),
+                    duration: spec.duration > 0 ? spec.duration : max(1, v.timescale / 20),
                     timescale: v.timescale,
                     isSync: !isNonSync
                 )))

@@ -45,6 +45,7 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
     private var activePps: [Data] = []
     private var videoFormatDesc: CMVideoFormatDescription?
     private var audioFormatDesc: CMAudioFormatDescription?
+    private var cachedImageFormat: CMVideoFormatDescription?
     private var vtSession: VTDecompressionSession?
     private var hasSyncedKeyframe = false
     private var hasAnchoredClock = false
@@ -53,6 +54,7 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
     private var httpStatusCode = 0
     private var bytesReceived: Int64 = 0
     private var audioAttached = false
+    private var audioSessionFailedUntilMs: Int64 = 0
     private var isMutedState = true
     private var audioSessionActive = false
     private var timeoutWorkItem: DispatchWorkItem?
@@ -92,7 +94,10 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
             if let pb = self.lastPixelBuffer {
                 let snapPts = self.lastPts
                 let snapDur = self.lastDuration
-                DispatchQueue.main.async {
+                let bindGen = self.currentGeneration()
+                DispatchQueue.main.async { [weak self, weak layer] in
+                    guard let self, let layer, self.isCurrent(bindGen) else { return }
+                    guard self.isActiveDisplayLayer(layer) else { return }
                     self.enqueuePixelBuffer(pb, pts: snapPts, duration: snapDur, to: layer, displayImmediately: true)
                 }
             }
@@ -186,6 +191,8 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
         demuxQueue.async { [weak self] in
             guard let self else { return }
             let layerToClear = self.activeDisplayLayer
+            self.synchronizer.setRate(0, time: .zero)
+            self.audioRenderer.flush()
             self.resetStreamStateLocked()
             if let layer = layerToClear {
                 DispatchQueue.main.async {
@@ -194,8 +201,6 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
                 }
             }
         }
-        synchronizer.setRate(0, time: .zero)
-        audioRenderer.flush()
     }
 
     // MARK: - URLSessionDataDelegate
@@ -452,6 +457,7 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
                             displayImmediately = true
                         }
                     } else if drift < Self.behindDriftLimitSec {
+                        if audioAttached { audioRenderer.flush() }
                         synchronizer.setRate(1.0, time: CMTime(seconds: max(0, ptsSec - Self.unmutedLeadSec), preferredTimescale: 90_000))
                     }
                 }
@@ -507,13 +513,27 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
         to layer: AVSampleBufferDisplayLayer,
         displayImmediately: Bool
     ) {
-        var imgFormat: CMVideoFormatDescription?
-        let fmtSt = CMVideoFormatDescriptionCreateForImageBuffer(
-            allocator: kCFAllocatorDefault,
-            imageBuffer: pixelBuffer,
-            formatDescriptionOut: &imgFormat
-        )
-        guard fmtSt == noErr, let fd = imgFormat else { return }
+        let pbW = CVPixelBufferGetWidth(pixelBuffer)
+        let pbH = CVPixelBufferGetHeight(pixelBuffer)
+        var fd = cachedImageFormat
+        if let existing = fd {
+            let dims = CMVideoFormatDescriptionGetDimensions(existing)
+            if Int(dims.width) != pbW || Int(dims.height) != pbH {
+                fd = nil
+            }
+        }
+        if fd == nil {
+            var created: CMVideoFormatDescription?
+            let fmtSt = CMVideoFormatDescriptionCreateForImageBuffer(
+                allocator: kCFAllocatorDefault,
+                imageBuffer: pixelBuffer,
+                formatDescriptionOut: &created
+            )
+            guard fmtSt == noErr, let validFd = created else { return }
+            cachedImageFormat = validFd
+            fd = validFd
+        }
+        guard let fd else { return }
         var timing = CMSampleTimingInfo(
             duration: duration.isValid ? duration : .invalid,
             presentationTimeStamp: displayImmediately ? .invalid : pts,
@@ -757,11 +777,14 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
 
     private func attachAudioRendererIfNeeded() {
         guard !audioAttached, audioFormatDesc != nil else { return }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        guard nowMs >= audioSessionFailedUntilMs else { return }
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
             try AVAudioSession.sharedInstance().setActive(true)
             audioSessionActive = true
         } catch {
+            audioSessionFailedUntilMs = nowMs + 2_000
             return
         }
         audioRenderer.flush()
@@ -826,7 +849,12 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
     }
 
     private func fail(gen: UInt64, code: String, detail: String) {
-        guard isCurrent(gen) else { return }
+        stateLock.lock()
+        guard generation == gen else {
+            stateLock.unlock()
+            return
+        }
+        stateLock.unlock()
         stop()
         let formatted = CameraErrorFormatter.format(code: code, detail: detail)
         callbacks.onBuffering(false)
@@ -846,6 +874,8 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
         activePps = []
         videoFormatDesc = nil
         audioFormatDesc = nil
+        cachedImageFormat = nil
+        audioSessionFailedUntilMs = 0
         lastPixelBuffer = nil
         lastPts = .invalid
         lastDuration = .invalid
@@ -869,6 +899,16 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
         let g = generation
         stateLock.unlock()
         return g
+    }
+
+    private func currentGeneration() -> UInt64 {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return generation
+    }
+
+    private func isActiveDisplayLayer(_ layer: AVSampleBufferDisplayLayer) -> Bool {
+        activeDisplayLayer === layer
     }
 
     private func isCurrent(_ gen: UInt64) -> Bool {
@@ -904,8 +944,8 @@ final class NativeMp4PlayerEngine: NSObject, URLSessionDataDelegate, @unchecked 
 
     private func mapHttpDetail(_ status: Int) -> String {
         switch status {
-        case 401: return "go2rtc 账号或密码错误（401）"
-        case 403: return "被 WAF 拦截（403），请检查 X-Gate-Key 与白名单"
+        case 401: return "缺少监控令牌或令牌无效/已吊销（401）"
+        case 403: return "被 WAF 拦截或监控令牌无效/已吊销（403），请检查 X-Gate-Key 与 X-Cam-Token"
         case 404: return "视频流不存在（404），请核对流名"
         case 502, 522, 524, 530: return "远程隧道在线，但 go2rtc 离线或超时（\(status)）"
         default: return "HTTP \(status)"

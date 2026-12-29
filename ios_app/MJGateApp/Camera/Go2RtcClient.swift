@@ -78,9 +78,16 @@ final class Go2RtcClient: @unchecked Sendable {
     private let isWifiActiveProvider: () -> Bool
     private let localCamTokenProvider: (String) -> String
 
+    private let redirectDelegate = NoRedirectDelegate()
     private lazy var lanProbeSession: URLSession = makeSession(reqTimeout: 0.9, resTimeout: 1.2)
     private lazy var snapshotSession: URLSession = makeSession(reqTimeout: 16.0, resTimeout: 20.0)
     private lazy var streamsListSession: URLSession = makeSession(reqTimeout: 3.5, resTimeout: 4.5)
+
+    deinit {
+        lanProbeSession.invalidateAndCancel()
+        snapshotSession.invalidateAndCancel()
+        streamsListSession.invalidateAndCancel()
+    }
 
     init(
         location: LocationManager,
@@ -99,7 +106,7 @@ final class Go2RtcClient: @unchecked Sendable {
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.urlCache = nil
         cfg.httpShouldSetCookies = false
-        return URLSession(configuration: cfg)
+        return URLSession(configuration: cfg, delegate: redirectDelegate, delegateQueue: nil)
     }
 
     func resolveEndpoint(
@@ -138,12 +145,12 @@ final class Go2RtcClient: @unchecked Sendable {
         }
 
         // MJCamProxy (:1986) intentionally returns 403 on /api/streams to prevent RTSP credential leaks,
-        // which still confirms the LAN endpoint is alive and reachable.
+        // which still confirms the LAN endpoint is alive and reachable. Probe WITHOUT auth headers first
+        // so we never leak X-Cam-Token / Admin fallback on a foreign Wi-Fi.
         let lanHeaders = Go2RtcUrlBuilder.buildHeaders(profile: profile, isRemote: false, fallbackCamToken: fallbackTok)
         if let url = URL(string: Go2RtcUrlBuilder.buildStreamsListUrl(baseUrl: lanBase)) {
             var req = URLRequest(url: url)
             req.httpMethod = "GET"
-            lanHeaders.forEach { req.setValue($1, forHTTPHeaderField: $0) }
             if let (_, resp) = try? await lanProbeSession.data(for: req),
                let http = resp as? HTTPURLResponse,
                http.statusCode == 200 || http.statusCode == 401 || http.statusCode == 403 {

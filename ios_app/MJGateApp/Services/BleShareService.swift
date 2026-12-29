@@ -28,37 +28,60 @@ final class BleSharePeripheral: NSObject, @unchecked Sendable {
     private var notifyQueue: [Data] = []
     private var subscribedCentral: CBCentral?
     private var pendingStart = false
+    private var lockedInternal = false
+    private var completedInternal = false
+
+    deinit {
+        manager?.stopAdvertising()
+    }
 
     func start(shareToken: String) {
-        self.shareToken = shareToken
-        self.sessionPin = BleShareProtocol.generateSessionPin()
-        self.sessionNonce = BleShareProtocol.generateNonce()
-        self.failedAttempts = 0
-        self.isLocked = false
-        self.transferredSuccessfully = false
-        self.reqReassembler.reset()
-        self.notifyQueue.removeAll()
-        self.statusText = "正在初始化蓝牙广播..."
-        self.pendingStart = true
+        let pin = BleShareProtocol.generateSessionPin()
+        let nonce = BleShareProtocol.generateNonce()
+        DispatchQueue.main.async {
+            self.sessionPin = pin
+            self.isLocked = false
+            self.transferredSuccessfully = false
+            self.statusText = "正在初始化蓝牙广播..."
+        }
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.shareToken = shareToken
+            self.sessionPin = pin
+            self.sessionNonce = nonce
+            self.failedAttempts = 0
+            self.lockedInternal = false
+            self.completedInternal = false
+            self.reqReassembler.reset()
+            self.notifyQueue.removeAll()
+            self.pendingStart = true
 
-        if manager == nil {
-            manager = CBPeripheralManager(delegate: self, queue: queue)
-        } else if manager?.state == .poweredOn {
-            queue.async { [weak self] in self?.setupAndAdvertise() }
+            if self.manager == nil {
+                self.manager = CBPeripheralManager(delegate: self, queue: self.queue)
+            } else if self.manager?.state == .poweredOn {
+                self.setupAndAdvertise()
+            } else if let mgr = self.manager, mgr.state != .unknown && mgr.state != .resetting {
+                DispatchQueue.main.async {
+                    self.isAdvertising = false
+                    self.statusText = mgr.state == .unauthorized ? "请在系统设置授权蓝牙" : "请先开启系统蓝牙"
+                }
+            }
         }
     }
 
     func stop() {
-        pendingStart = false
         queue.async { [weak self] in
             guard let self else { return }
+            self.pendingStart = false
+            self.shareToken = ""
             self.manager?.stopAdvertising()
             self.manager?.removeAllServices()
             self.notifyQueue.removeAll()
             self.subscribedCentral = nil
+            let done = self.completedInternal
             DispatchQueue.main.async {
                 self.isAdvertising = false
-                if !self.transferredSuccessfully {
+                if !done {
                     self.statusText = "已停止广播"
                 }
             }
@@ -149,8 +172,15 @@ extension BleSharePeripheral: CBPeripheralManagerDelegate {
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didSubscribeTo characteristic: CBCharacteristic) {
-        if characteristic.uuid == respUUID {
+        if characteristic.uuid == respUUID && subscribedCentral == nil {
             subscribedCentral = central
+        }
+    }
+
+    func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didUnsubscribeFrom characteristic: CBCharacteristic) {
+        if characteristic.uuid == respUUID && subscribedCentral?.identifier == central.identifier {
+            subscribedCentral = nil
+            notifyQueue.removeAll()
         }
     }
 
@@ -179,17 +209,14 @@ extension BleSharePeripheral: CBPeripheralManagerDelegate {
                 continue
             }
             peripheral.respond(to: req, withResult: .success)
-            if isLocked {
+            if completedInternal {
+                continue
+            }
+            if lockedInternal {
                 sendResponsePackets([BleShareProtocol.makeLockedMarker()])
                 continue
             }
-            let frame: Data
-            if let reassembled = reqReassembler.feed(value) {
-                frame = reassembled
-            } else if value.count >= GateCrypto.minFrameLength && value.first == GateCrypto.protoVersion {
-                // Allow unchunked single-packet requests from clients with large MTU.
-                frame = value
-            } else {
+            guard let frame = reqReassembler.feed(value) else {
                 continue
             }
             let ok = BleShareProtocol.verifyPullRequest(pin: sessionPin, expectedNonce: sessionNonce, reqFrame: frame)
@@ -197,14 +224,16 @@ extension BleSharePeripheral: CBPeripheralManagerDelegate {
                 failedAttempts += 1
                 let remaining = max(0, BleShareProtocol.maxPinAttempts - failedAttempts)
                 if remaining == 0 {
-                    DispatchQueue.main.async {
-                        self.isLocked = true
-                        self.statusText = "错误次数过多，本次广播已锁定"
+                    lockedInternal = true
+                    shareToken = ""
+                    DispatchQueue.main.async { [weak self] in
+                        self?.isLocked = true
+                        self?.statusText = "错误次数过多，本次广播已锁定"
                     }
                     sendResponsePackets([BleShareProtocol.makeLockedMarker()])
                 } else {
-                    DispatchQueue.main.async {
-                        self.statusText = "配对码错误，剩余 \(remaining) 次机会"
+                    DispatchQueue.main.async { [weak self] in
+                        self?.statusText = "配对码错误，剩余 \(remaining) 次机会"
                     }
                     sendResponsePackets([BleShareProtocol.makeAuthFailedMarker(remainingAttempts: remaining)])
                 }
@@ -215,12 +244,18 @@ extension BleSharePeripheral: CBPeripheralManagerDelegate {
                 let mtu = min((subscribedCentral?.maximumUpdateValueLength ?? 20) + 3, 243)
                 let packets = BleChunker.chunk(respFrame, mtu: max(23, mtu))
                 sendResponsePackets(packets)
-                DispatchQueue.main.async {
-                    self.transferredSuccessfully = true
-                    self.statusText = "✓ 已安全发送钥匙"
+                completedInternal = true
+                shareToken = ""
+                peripheral.stopAdvertising()
+                DispatchQueue.main.async { [weak self] in
+                    self?.transferredSuccessfully = true
+                    self?.isAdvertising = false
+                    self?.statusText = "✓ 已安全发送钥匙"
                 }
             } catch {
-                DispatchQueue.main.async { self.statusText = "打包失败：\(error.localizedDescription)" }
+                DispatchQueue.main.async { [weak self] in
+                    self?.statusText = "打包失败：\(error.localizedDescription)"
+                }
             }
         }
     }

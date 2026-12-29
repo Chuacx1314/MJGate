@@ -185,7 +185,7 @@ public struct ShareToken: Equatable, Sendable {
             if !camReuseGateAuth {
                 j["cra"] = false
                 let chn = camHeaderName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if !chn.isEmpty && chn.caseInsensitiveCompare(GateDeviceProfile.defaultRemoteHeader) != .orderedSame {
+                if !chn.isEmpty && chn.caseInsensitiveCompare(CamProxyDefaults.headerName) != .orderedSame {
                     j["chn"] = chn
                 }
                 setNonBlank("chv", camHeaderValue)
@@ -313,7 +313,10 @@ public struct ShareToken: Equatable, Sendable {
         guard let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             throw MJGateCoreError.invalidFormat("分享口令 JSON 格式无效")
         }
-        let v = (j["v"] as? NSNumber)?.intValue ?? 0
+        guard let vNum = j["v"] as? NSNumber, CFGetTypeID(vNum) != CFBooleanGetTypeID() else {
+            throw MJGateCoreError.invalidFormat("不支持的口令版本")
+        }
+        let v = vNum.intValue
         guard v == 1 else {
             throw MJGateCoreError.invalidFormat("不支持的口令版本: v=\(v)")
         }
@@ -324,9 +327,11 @@ public struct ShareToken: Equatable, Sendable {
         guard id.count == 12, id.allSatisfy({ ("0"..."9").contains($0) || ("A"..."F").contains($0) }) else {
             throw MJGateCoreError.invalidFormat("无效的设备 ID: \(id)")
         }
-        guard let slotId = (j["s"] as? NSNumber)?.intValue, (0...15).contains(slotId) else {
+        guard let slotNum = j["s"] as? NSNumber, CFGetTypeID(slotNum) != CFBooleanGetTypeID(),
+              (0...15).contains(slotNum.intValue) else {
             throw MJGateCoreError.invalidFormat("无效槽位号")
         }
+        let slotId = slotNum.intValue
         guard let roleRaw = (j["r"] as? String)?.uppercased() else {
             throw MJGateCoreError.invalidFormat("缺少角色字段")
         }
@@ -350,16 +355,19 @@ public struct ShareToken: Equatable, Sendable {
             guard let s = j[key] as? String, !s.isEmpty else { return nil }
             return s
         }
-        let rawLat = (j["lat"] as? NSNumber)?.doubleValue
-        let rawLng = (j["lng"] as? NSNumber)?.doubleValue
+        let latNum = (j["lat"] as? NSNumber).flatMap { CFGetTypeID($0) != CFBooleanGetTypeID() ? $0 : nil }
+        let lngNum = (j["lng"] as? NSNumber).flatMap { CFGetTypeID($0) != CFBooleanGetTypeID() ? $0 : nil }
+        let rawLat = latNum?.doubleValue
+        let rawLng = lngNum?.doubleValue
         let validGeo: Bool
-        if let lat = rawLat, let lng = rawLng {
+        if let lat = rawLat, let lng = rawLng, lat.isFinite, lng.isFinite {
             validGeo = (-90.0...90.0).contains(lat) && (-180.0...180.0).contains(lng)
         } else {
             validGeo = false
         }
-        let rad = (validGeo && j["rad"] != nil)
-            ? GateDeviceProfile.clampGeofenceRadius((j["rad"] as? NSNumber)?.intValue ?? GateDeviceProfile.defaultGeofenceRadiusM)
+        let radNum = (j["rad"] as? NSNumber).flatMap { CFGetTypeID($0) != CFBooleanGetTypeID() ? $0 : nil }
+        let rad = (validGeo && radNum != nil)
+            ? GateDeviceProfile.clampGeofenceRadius(radNum!.intValue)
             : nil
 
         var hws: [HomeWifiEntry]? = nil

@@ -110,7 +110,7 @@ struct HomeView: View {
             }
 
             // Hidden keyboard shortcut buttons for iPadOS Magic Keyboard / Mac
-            if !appModel.showAddDevice && !appModel.showSettings {
+            if !appModel.showAddDevice && !appModel.showSettings && !appModel.showCameraFullscreen {
                 keyboardShortcuts
             }
         }

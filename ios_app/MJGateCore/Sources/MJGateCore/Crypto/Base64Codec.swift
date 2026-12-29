@@ -9,7 +9,9 @@ public enum Base64Codec {
         let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "\r", with: "")
             .replacingOccurrences(of: "\n", with: "")
-        guard let data = Data(base64Encoded: cleaned, options: [.ignoreUnknownCharacters]) else {
+            .replacingOccurrences(of: "\t", with: "")
+            .replacingOccurrences(of: " ", with: "")
+        guard let data = Data(base64Encoded: cleaned) else {
             throw MJGateCoreError.invalidFormat("无效的 Base64 数据")
         }
         return data

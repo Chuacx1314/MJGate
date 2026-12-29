@@ -32,6 +32,10 @@ final class LiveActivityManager {
 
     func showTriggerSending(profile: GateDeviceProfile, channel: Int, store: DeviceStore) {
         guard store.liveActivityEnabled, store.liveActivityInchingReceipt, areActivitiesEnabled else { return }
+        if let existing = findActivity(deviceId: profile.deviceId, channel: channel, isDemo: false),
+           existing.content.state.kind == .latchOpen {
+            return
+        }
         let state = GateActivityAttributes.ContentState(
             kind: .triggerReceipt,
             statusText: "发送中...",
@@ -60,6 +64,10 @@ final class LiveActivityManager {
         store: DeviceStore
     ) {
         guard store.liveActivityEnabled, store.liveActivityInchingReceipt, areActivitiesEnabled else { return }
+        if let existing = findActivity(deviceId: profile.deviceId, channel: channel, isDemo: false),
+           existing.content.state.kind == .latchOpen {
+            return
+        }
         let state = GateActivityAttributes.ContentState(
             kind: .triggerReceipt,
             statusText: message,
@@ -147,6 +155,10 @@ final class LiveActivityManager {
     func showCooldown(profile: GateDeviceProfile, channel: Int, durationMs: Int, statusPrefix: String? = nil, store: DeviceStore) {
         guard store.liveActivityEnabled, store.liveActivityCooldown, areActivitiesEnabled else { return }
         guard durationMs >= 1000 else { return }
+        if let existing = findActivity(deviceId: profile.deviceId, channel: channel, isDemo: false),
+           existing.content.state.kind == .latchOpen {
+            return
+        }
         let now = Date()
         let endDate = now.addingTimeInterval(Double(durationMs) / 1000.0)
         let text = statusPrefix.map { "\($0) · 冷却中" } ?? "冷却保护中"

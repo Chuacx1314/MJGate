@@ -11,12 +11,13 @@ struct QRCodeImageView: View {
     var fullscreenTitle: String = "扫描二维码"
 
     @State private var showFullscreen = false
+    @State private var cachedQR: UIImage?
+    private static let sharedCIContext = CIContext()
 
     var body: some View {
-        let img = Self.makeQR(from: content, scale: 8)
         VStack(spacing: 8) {
             Group {
-                if let uiImage = img {
+                if let uiImage = cachedQR {
                     Image(uiImage: uiImage)
                         .interpolation(.none)
                         .resizable()
@@ -32,18 +33,21 @@ struct QRCodeImageView: View {
             .background(Color.white, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .shadow(color: .black.opacity(0.14), radius: 12, x: 0, y: 6)
             .onTapGesture {
-                if allowFullscreen && img != nil {
+                if allowFullscreen && cachedQR != nil {
                     HapticsManager.shared.selection()
                     showFullscreen = true
                 }
             }
 
-            if allowFullscreen && img != nil {
+            if allowFullscreen && cachedQR != nil {
                 Text(content.count > 700 ? "内容较长，点击放大高亮或改用蓝牙 / MJGR1: 直传" : "点击二维码可全屏高亮放大（20–30cm 扫码）")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
+        }
+        .task(id: content) {
+            cachedQR = Self.makeQR(from: content, scale: 8)
         }
         .fullScreenCover(isPresented: $showFullscreen) {
             QRFullscreenModalView(title: fullscreenTitle, content: content)
@@ -52,13 +56,12 @@ struct QRCodeImageView: View {
 
     fileprivate static func makeQR(from string: String, scale: CGFloat) -> UIImage? {
         guard !string.isEmpty, let data = string.data(using: .utf8) else { return nil }
-        let context = CIContext()
         let filter = CIFilter.qrCodeGenerator()
         filter.message = data
         filter.correctionLevel = string.count > 700 ? "L" : "M"
         guard let output = filter.outputImage else { return nil }
         let scaled = output.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        guard let cg = context.createCGImage(scaled, from: scaled.extent) else { return nil }
+        guard let cg = sharedCIContext.createCGImage(scaled, from: scaled.extent) else { return nil }
         return UIImage(cgImage: cg)
     }
 }
@@ -95,19 +98,21 @@ private struct QRFullscreenModalView: View {
         .contentShape(Rectangle())
         .onTapGesture { dismiss() }
         .onAppear {
-            if let screen = UIApplication.shared.connectedScenes
-                .compactMap({ $0 as? UIWindowScene }).first?.screen {
+            if let screen = Self.activeScreen() {
                 prevBrightness = screen.brightness
                 screen.brightness = max(screen.brightness, 0.92)
             }
         }
         .onDisappear {
-            if let prev = prevBrightness,
-               let screen = UIApplication.shared.connectedScenes
-                .compactMap({ $0 as? UIWindowScene }).first?.screen {
+            if let prev = prevBrightness, let screen = Self.activeScreen() {
                 screen.brightness = prev
             }
         }
+    }
+
+    private static func activeScreen() -> UIScreen? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return (scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)?.screen
     }
 }
 
@@ -155,11 +160,12 @@ struct QRScannerSheetView: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 10)
-                            .background(.ultraThinMaterial, in: Capsule())
+                            .background(Color.black.opacity(0.68), in: Capsule())
                             .padding(.bottom, 40)
                     }
                 }
             }
+            .environment(\.colorScheme, .dark)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -193,6 +199,11 @@ private final class QRScannerViewController: UIViewController, AVCaptureMetadata
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private var delivered = false
     private let sessionQueue = DispatchQueue(label: "com.mjgate.qrscanner")
+    private var disappeared = false
+
+    deinit {
+        session.stopRunning()
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -207,6 +218,7 @@ private final class QRScannerViewController: UIViewController, AVCaptureMetadata
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        disappeared = true
         sessionQueue.async { [weak self] in
             self?.session.stopRunning()
         }
@@ -219,10 +231,13 @@ private final class QRScannerViewController: UIViewController, AVCaptureMetadata
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
                 DispatchQueue.main.async {
+                    guard let self, !self.disappeared, self.isViewLoaded, self.view.window != nil, !self.isBeingDismissed else {
+                        return
+                    }
                     if granted {
-                        self?.configureSession()
+                        self.configureSession()
                     } else {
-                        self?.onError?("请在系统设置中允许 MJGate 使用相机扫描二维码。")
+                        self.onError?("请在系统设置中允许 MJGate 使用相机扫描二维码。")
                     }
                 }
             }

@@ -26,7 +26,9 @@ final class AppUpdateService: @unchecked Sendable {
         cfg.timeoutIntervalForResource = 15
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.urlCache = nil
-        let session = URLSession(configuration: cfg)
+        cfg.httpShouldSetCookies = false
+        let redirectDelegate = NoRedirectDelegate()
+        let session = URLSession(configuration: cfg, delegate: redirectDelegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
 
         var req = URLRequest(url: url)
@@ -60,6 +62,9 @@ final class AppUpdateService: @unchecked Sendable {
         }
         if http.statusCode == 404 && apiUrlStr.localizedCaseInsensitiveContains("api.github.com") {
             throw GateApiError(code: "ERR_UPDATE_EMPTY", detail: "该仓库暂无已发布的 iOS Release")
+        }
+        if (301...308).contains(http.statusCode) {
+            throw GateApiError(code: "ERR_UPDATE_REDIRECT", detail: "更新源发生重定向 (HTTP \(http.statusCode))，已拒绝跟随以防泄露鉴权头")
         }
         guard (200...299).contains(http.statusCode) else {
             throw GateApiError(code: "ERR_UPDATE_HTTP", detail: "检查更新失败（HTTP \(http.statusCode)）")

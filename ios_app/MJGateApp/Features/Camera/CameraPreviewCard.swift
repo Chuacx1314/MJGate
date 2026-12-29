@@ -239,9 +239,10 @@ struct CameraPreviewCard: View {
                 .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.7)
         }
         .shadow(color: .black.opacity(0.24), radius: 14, y: 6)
-        .task(id: device.id) {
-            if loadedDeviceId != device.id {
-                loadedDeviceId = device.id
+        .task(id: "\(device.id)|\(device.camLanUrl)|\(device.camRemoteUrl)|\(device.camStreamSd)|\(device.camStreamHd)|\(device.camReuseGateAuth)|\(device.camHeaderName)") {
+            let key = "\(device.id)|\(device.camLanUrl)|\(device.camRemoteUrl)|\(device.camStreamSd)|\(device.camStreamHd)|\(device.camReuseGateAuth)|\(device.camHeaderName)"
+            if loadedDeviceId != key {
+                loadedDeviceId = key
                 isHd = appModel.store.cameraDefaultHd
                 let s = device.resolveCameraStream(preferHd: isHd)
                 await loadSnapshot(stream: s, forceNetwork: true)

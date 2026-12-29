@@ -22,6 +22,23 @@ extension Color {
     static let mjRemoteLavender = Color(hex: 0xB497F0)
     static let mjCharcoal = Color(hex: 0x131314)
 
+    /// High-contrast adaptive text colors meeting WCAG AA in both Light and Dark mode.
+    static let mjSageText = Color(UIColor { tc in
+        tc.userInterfaceStyle == .dark
+            ? UIColor(red: 0x6D / 255.0, green: 0xD5 / 255.0, blue: 0x8C / 255.0, alpha: 1.0)
+            : UIColor(red: 0x1B / 255.0, green: 0x7A / 255.0, blue: 0x3D / 255.0, alpha: 1.0)
+    })
+    static let mjAmberText = Color(UIColor { tc in
+        tc.userInterfaceStyle == .dark
+            ? UIColor(red: 0xE2 / 255.0, green: 0xA0 / 255.0, blue: 0x3F / 255.0, alpha: 1.0)
+            : UIColor(red: 0x8F / 255.0, green: 0x5A / 255.0, blue: 0x08 / 255.0, alpha: 1.0)
+    })
+    static let mjCoralText = Color(UIColor { tc in
+        tc.userInterfaceStyle == .dark
+            ? UIColor(red: 0xE5 / 255.0, green: 0x6B / 255.0, blue: 0x6F / 255.0, alpha: 1.0)
+            : UIColor(red: 0xB4 / 255.0, green: 0x2F / 255.0, blue: 0x34 / 255.0, alpha: 1.0)
+    })
+
     /// Android v2.3.10 unified per-link semantic color mapping.
     static func mjLinkColor(for link: TransportLink) -> Color {
         switch link {
@@ -31,6 +48,18 @@ extension Color {
         case .remote: return .mjRemoteLavender
         case .offline: return .secondary.opacity(0.55)
         }
+    }
+}
+
+enum SensitivePasteboard {
+    static func copy(_ secret: String, expirationSeconds: TimeInterval = 120) {
+        UIPasteboard.general.setItems(
+            [["public.utf8-plain-text": secret]],
+            options: [
+                .localOnly: true,
+                .expirationDate: Date().addingTimeInterval(expirationSeconds)
+            ]
+        )
     }
 }
 
@@ -123,7 +152,8 @@ struct AdaptiveGlassCardModifier: ViewModifier {
     @available(iOS 26.0, *)
     private func glassSpec() -> Glass {
         var g = Glass.regular
-        if let tint { g = g.tint(tint) }
+        // Always apply translucent alpha so iOS 26 Liquid Glass never turns into a solid opaque block.
+        if let tint { g = g.tint(tint.opacity(colorScheme == .dark ? 0.18 : 0.12)) }
         if interactive { g = g.interactive() }
         return g
     }
@@ -162,7 +192,7 @@ struct AdaptiveGlassCapsuleModifier: ViewModifier {
     @available(iOS 26.0, *)
     private func glassSpec() -> Glass {
         var g = Glass.regular
-        if let tint { g = g.tint(tint) }
+        if let tint { g = g.tint(tint.opacity(colorScheme == .dark ? 0.22 : 0.14)) }
         if interactive { g = g.interactive() }
         return g
     }
@@ -198,36 +228,11 @@ extension View {
     }
 
     @ViewBuilder
-    func adaptiveProminentGlassButton() -> some View {
-        modifier(AdaptiveProminentGlassStyleModifier())
-    }
-
-    @ViewBuilder
     func adaptiveGlassButton() -> some View {
         if #available(iOS 26.0, *) {
             self.buttonStyle(.glass)
         } else {
             self.buttonStyle(.bordered)
-        }
-    }
-}
-
-private struct AdaptiveProminentGlassStyleModifier: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
-
-    func body(content: Content) -> some View {
-        let fill: Color = (colorScheme == .dark) ? .white : .mjCharcoal
-        let ink: Color = (colorScheme == .dark) ? .mjCharcoal : .white
-        if #available(iOS 26.0, *) {
-            content
-                .tint(fill)
-                .foregroundStyle(ink)
-                .buttonStyle(.glassProminent)
-        } else {
-            content
-                .tint(fill)
-                .foregroundStyle(ink)
-                .buttonStyle(.borderedProminent)
         }
     }
 }

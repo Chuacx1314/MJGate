@@ -321,13 +321,13 @@ private struct ShortcutsConfigView: View {
                 } else {
                     Text("已启用校验 Token（已安全保存于钥匙串）")
                         .font(.footnote)
-                        .foregroundStyle(Color.mjSage)
+                        .foregroundStyle(Color.mjSageText)
                     Button("复制 CH1 触发 URL") {
-                        UIPasteboard.general.string = "mjgate://trigger?ch=1&t=\(token)"
+                        SensitivePasteboard.copy("mjgate://trigger?ch=1&t=\(token)", expirationSeconds: 120)
                         copied = true
                     }
                     Button("复制 CH2 触发 URL") {
-                        UIPasteboard.general.string = "mjgate://trigger?ch=2&t=\(token)"
+                        SensitivePasteboard.copy("mjgate://trigger?ch=2&t=\(token)", expirationSeconds: 120)
                         copied = true
                     }
                 }
@@ -339,6 +339,7 @@ private struct ShortcutsConfigView: View {
                     Button("清空并禁用外部触发", role: .destructive) {
                         appModel.store.clearShortcutToken()
                         token = ""
+                        copied = false
                     }
                 }
                 if copied {

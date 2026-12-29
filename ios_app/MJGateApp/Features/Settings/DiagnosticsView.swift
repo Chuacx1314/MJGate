@@ -151,6 +151,7 @@ struct DiagnosticsView: View {
                                 Label(copiedEventLog ? "已复制" : "复制日志", systemImage: copiedEventLog ? "checkmark" : "doc.on.doc")
                                     .font(.caption.weight(.semibold))
                             }
+                            .buttonStyle(.borderless)
                             Button(role: .destructive) {
                                 AppEventLog.shared.clear()
                                 eventEntries = []
@@ -159,24 +160,21 @@ struct DiagnosticsView: View {
                                 Label("清空", systemImage: "trash")
                                     .font(.caption.weight(.semibold))
                             }
+                            .buttonStyle(.borderless)
                             Spacer()
                             Button("刷新") {
                                 eventEntries = AppEventLog.shared.snapshot()
                             }
                             .font(.caption.weight(.semibold))
+                            .buttonStyle(.borderless)
                         }
                         if eventEntries.isEmpty {
                             Text("暂无运行记录")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         } else {
-                            let df: DateFormatter = {
-                                let f = DateFormatter()
-                                f.dateFormat = "HH:mm:ss"
-                                return f
-                            }()
                             ForEach(eventEntries.prefix(40)) { e in
-                                Text("[\(df.string(from: e.timestamp))] [\(e.tag)] \(e.message)")
+                                Text("[\(Self.logTimeFormatter.string(from: e.timestamp))] [\(e.tag)] \(e.message)")
                                     .font(.system(.caption2, design: .monospaced))
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -196,6 +194,13 @@ struct DiagnosticsView: View {
             }
         }
     }
+
+    private static let logTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
 
     private func runProbes(_ dev: GateDeviceProfile) async {
         isProbing = true

@@ -28,8 +28,9 @@ struct GateControlCard: View {
     @State private var pulseActive = false
     @State private var popScale: CGFloat = 1.0
     @State private var shakeOffset: CGFloat = 0
-    @State private var isPressing = false
+    @GestureState private var isPressing = false
     @State private var holdStarted = false
+    @State private var animTask: Task<Void, Never>?
 
     var body: some View {
         Group {
@@ -46,9 +47,27 @@ struct GateControlCard: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(title)\(badgeText.map { "，\($0)" } ?? "")")
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction { onTap() }
+        .accessibilityAction {
+            if mode != .momentaryHold { onTap() }
+        }
         .onChange(of: visualState) { _, next in
             handleStateTransition(next)
+        }
+        .onChange(of: isPressing) { _, pressing in
+            if pressing && !holdStarted && mode == .momentaryHold {
+                holdStarted = true
+                onHoldStart()
+            } else if !pressing && holdStarted {
+                holdStarted = false
+                onHoldStop()
+            }
+        }
+        .onDisappear {
+            animTask?.cancel()
+            if holdStarted {
+                holdStarted = false
+                onHoldStop()
+            }
         }
     }
 
@@ -67,13 +86,18 @@ struct GateControlCard: View {
             .padding(24)
 
             if let badgeText, !badgeText.isEmpty {
+                let badgeTint: Color? = (visualState == .cooldown) ? nil : successColor
+                let badgeInk: Color = {
+                    if visualState == .cooldown { return .secondary }
+                    return colorScheme == .dark ? successColor : .primary
+                }()
                 Text(badgeText)
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
-                    .foregroundStyle(visualState == .cooldown ? Color.secondary : Color.mjSage)
+                    .foregroundStyle(badgeInk)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .adaptiveGlassCapsule(tint: visualState == .cooldown ? nil : .mjSage)
+                    .adaptiveGlassCapsule(tint: badgeTint)
                     .padding(16)
                     .transition(.opacity.combined(with: .scale(scale: 0.9)))
             }
@@ -89,21 +113,8 @@ struct GateControlCard: View {
 
     private var holdGesture: some Gesture {
         DragGesture(minimumDistance: 0)
-            .onChanged { _ in
-                if !isPressing {
-                    isPressing = true
-                    if !holdStarted {
-                        holdStarted = true
-                        onHoldStart()
-                    }
-                }
-            }
-            .onEnded { _ in
-                isPressing = false
-                if holdStarted {
-                    holdStarted = false
-                    onHoldStop()
-                }
+            .updating($isPressing) { _, state, _ in
+                state = true
             }
     }
 
@@ -151,7 +162,11 @@ struct GateControlCard: View {
         case .error:
             return (.mjCoral, .white, Color.white.opacity(0.28), Color.mjCoral.opacity(0.42))
         case .cooldown:
-            return (Color(hex: 0x3C3F43), Color(hex: 0x9AA0A6), Color.white.opacity(0.08), Color.black.opacity(0.22))
+            if colorScheme == .dark {
+                return (Color(hex: 0x3C3F43), Color(hex: 0x9AA0A6), Color.white.opacity(0.08), Color.black.opacity(0.22))
+            } else {
+                return (Color(hex: 0xE1E3E6), Color(hex: 0x5F6368), Color.black.opacity(0.06), Color.black.opacity(0.08))
+            }
         case .idle:
             if circleStyle == .white {
                 return (.white, Color(hex: 0x131314), Color.black.opacity(colorScheme == .dark ? 0.0 : 0.06), Color.black.opacity(colorScheme == .dark ? 0.36 : 0.12))
@@ -162,6 +177,8 @@ struct GateControlCard: View {
     }
 
     private func handleStateTransition(_ next: GateButtonVisualState) {
+        animTask?.cancel()
+        animTask = nil
         switch next {
         case .sending:
             pulseActive = false
@@ -174,7 +191,9 @@ struct GateControlCard: View {
             withAnimation(.spring(response: 0.22, dampingFraction: 0.5)) {
                 popScale = 1.06
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+            animTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(180))
+                guard !Task.isCancelled else { return }
                 withAnimation(.easeOut(duration: 0.20)) {
                     popScale = 1.0
                 }
@@ -182,14 +201,16 @@ struct GateControlCard: View {
         case .error:
             pulseActive = false
             popScale = 1.0
-            Task { @MainActor in
+            animTask = Task { @MainActor in
                 let offsets: [CGFloat] = [-5, 5, -3.5, 3.5, -1.5, 0]
                 for x in offsets {
+                    guard !Task.isCancelled else { return }
                     withAnimation(.linear(duration: 0.045)) {
                         shakeOffset = x
                     }
                     try? await Task.sleep(for: .milliseconds(45))
                 }
+                shakeOffset = 0
             }
         default:
             withAnimation(.easeInOut(duration: 0.28)) {

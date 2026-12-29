@@ -36,7 +36,8 @@ final class TransportRouter: @unchecked Sendable {
         location: location,
         isWifiActiveProvider: { [weak self] in
             guard let self else { return false }
-            return !self.hasReceivedPathUpdate || self.hasWifiOrEthernet
+            let st = self.pathSnapshot()
+            return !st.received || st.wifi
         },
         localCamTokenProvider: { [weak self] deviceId in
             self?.store.localCamAdminToken(for: deviceId) ?? ""
@@ -52,6 +53,40 @@ final class TransportRouter: @unchecked Sendable {
     private(set) var hasWifiOrEthernet = false
     private(set) var hasCellular = false
     private(set) var hasInternet = false
+
+    deinit {
+        pathMonitor.cancel()
+    }
+
+    private func pathSnapshot() -> (received: Bool, wifi: Bool, internet: Bool) {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return (hasReceivedPathUpdate, hasWifiOrEthernet, hasInternet)
+    }
+
+    private func setLastLinkLabel(_ label: String) {
+        DispatchQueue.main.async { [weak store] in
+            store?.lastLinkLabel = label
+        }
+    }
+
+    private static func isPreConnectError(_ error: Error) -> Bool {
+        let ns = error as NSError
+        guard ns.domain == NSURLErrorDomain else { return false }
+        switch ns.code {
+        case NSURLErrorCannotFindHost,
+             NSURLErrorCannotConnectToHost,
+             NSURLErrorDNSLookupFailed,
+             NSURLErrorNotConnectedToInternet,
+             NSURLErrorNetworkConnectionLost,
+             NSURLErrorInternationalRoamingOff,
+             NSURLErrorCallIsActive,
+             NSURLErrorDataNotAllowed:
+            return true
+        default:
+            return false
+        }
+    }
 
     init(store: DeviceStore) {
         self.store = store
@@ -151,11 +186,12 @@ final class TransportRouter: @unchecked Sendable {
                 let json = try GateCommandCodec.parseJsonObject(respStr)
                 try GateCommandCodec.throwIfError(json)
                 let res = CommandExecutionResult(json: json, link: link, rssi: nil, latencyMs: Self.nowMs() - t0, endpoint: host)
-                store.lastLinkLabel = link == .ap ? "AP" : "LAN · \(host)"
+                setLastLinkLabel(link == .ap ? "AP" : "LAN · \(host)")
                 cacheFw(res)
                 return res
             } catch let err as GateApiError {
-                if LinkDispatchPlanner.isTerminalDeviceError(err.code) { throw err }
+                // Firmware v1.0.13+ buckets lockouts per (source, slot_id); let AUTO try another link on ERR_LOCKED_OUT.
+                if err.code != "ERR_LOCKED_OUT" && LinkDispatchPlanner.isTerminalDeviceError(err.code) { throw err }
                 if mutating && frameSent {
                     throw GateApiError(code: "ERR_DELIVERY_UNKNOWN", detail: "指令已发出但未收到回执，为防双触发已停止重试")
                 }
@@ -164,7 +200,7 @@ final class TransportRouter: @unchecked Sendable {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                if mutating && frameSent {
+                if mutating && frameSent && !Self.isPreConnectError(error) {
                     throw GateApiError(code: "ERR_DELIVERY_UNKNOWN", detail: "指令已发出但回执中断，为防双触发已停止重试")
                 }
                 errors.append("\(link.shortCode)(\(host)): \(error.localizedDescription)")
@@ -204,11 +240,11 @@ final class TransportRouter: @unchecked Sendable {
                 let json = try GateCommandCodec.parseJsonObject(respStr)
                 try GateCommandCodec.throwIfError(json)
                 let res = CommandExecutionResult(json: json, link: .remote, rssi: nil, latencyMs: Self.nowMs() - t0, endpoint: HttpTransport.extractHostDisplay(profile.remoteUrl))
-                store.lastLinkLabel = "REM"
+                setLastLinkLabel("REM")
                 cacheFw(res)
                 return res
             } catch let err as GateApiError {
-                if LinkDispatchPlanner.isTerminalDeviceError(err.code) { throw err }
+                if err.code != "ERR_LOCKED_OUT" && LinkDispatchPlanner.isTerminalDeviceError(err.code) { throw err }
                 if mutating && frameSent {
                     throw GateApiError(code: "ERR_DELIVERY_UNKNOWN", detail: "远程指令已发出但未收到回执，为防双触发已停止重试")
                 }
@@ -218,7 +254,7 @@ final class TransportRouter: @unchecked Sendable {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                if mutating && frameSent {
+                if mutating && frameSent && !Self.isPreConnectError(error) {
                     throw GateApiError(code: "ERR_DELIVERY_UNKNOWN", detail: "远程指令已发出但回执中断，为防双触发已停止重试")
                 }
                 errors.append("REM: \(error.localizedDescription)")
@@ -244,11 +280,11 @@ final class TransportRouter: @unchecked Sendable {
                 let json = try GateCommandCodec.parseJsonObject(respStr)
                 try GateCommandCodec.throwIfError(json)
                 let res = CommandExecutionResult(json: json, link: .ble, rssi: ex.rssi, latencyMs: ex.totalMs, endpoint: profile.deviceId)
-                store.lastLinkLabel = "BLE"
+                setLastLinkLabel("BLE")
                 cacheFw(res)
                 return res
             } catch let err as GateApiError {
-                if LinkDispatchPlanner.isTerminalDeviceError(err.code) { throw err }
+                if err.code != "ERR_LOCKED_OUT" && LinkDispatchPlanner.isTerminalDeviceError(err.code) { throw err }
                 if mutating && frameSent {
                     throw GateApiError(code: "ERR_DELIVERY_UNKNOWN", detail: "蓝牙指令已发出但未收到回执，为防双触发已停止重试")
                 }
@@ -283,7 +319,8 @@ final class TransportRouter: @unchecked Sendable {
             throw GateApiError(code: "ERR_UNREACHABLE", detail: errors.joined(separator: "；"))
         case .auto:
             // 0. Fast check for active SoftAP gateway only when Wi-Fi is active and no internet (or path unknown).
-            if allowSoftAp && (!hasReceivedPathUpdate || (hasWifiOrEthernet && !hasInternet)),
+            let pathSt = pathSnapshot()
+            if allowSoftAp && (!pathSt.received || (pathSt.wifi && !pathSt.internet)),
                let apInfo = try? await http.getLanInfo(host: "192.168.4.1", probe: true, fastSoftApCheck: true),
                apInfo.deviceId.caseInsensitiveCompare(profile.deviceId) == .orderedSame {
                 if let r = try await tryLanHost("192.168.4.1", link: .ap) { return r }
@@ -488,7 +525,7 @@ final class TransportRouter: @unchecked Sendable {
                 return json
             } catch let err as GateApiError {
                 lastError = err
-                if ["ERR_FORBIDDEN", "ERR_LOCKED_OUT", "ERR_OTA_FAILED"].contains(err.code) {
+                if LinkDispatchPlanner.isTerminalDeviceError(err.code) || err.code == "ERR_DELIVERY_UNKNOWN" {
                     throw err
                 }
             } catch {
@@ -557,83 +594,97 @@ final class TransportRouter: @unchecked Sendable {
 
     private func raceOrderedLinks(profile: GateDeviceProfile, excluding: Set<TransportLink>) async -> [ProbedLink] {
         await withCheckedContinuation { cont in
-            let lock = NSLock()
-            var pending: Set<TransportLink> = Set([.lan, .ble, .remote]).subtracting(excluding)
-            var completed: [TransportLink: ProbedLink] = [:]
-            var finished = false
-            var graceScheduled = false
+            final class RaceState: @unchecked Sendable {
+                let lock = NSLock()
+                var pending: Set<TransportLink>
+                var completed: [TransportLink: ProbedLink] = [:]
+                var finished = false
+                var graceScheduled = false
+                var graceWork: DispatchWorkItem?
+                var tasks: [Task<Void, Never>] = []
+                init(pending: Set<TransportLink>) { self.pending = pending }
+            }
+            let rs = RaceState(pending: Set([.lan, .ble, .remote]).subtracting(excluding))
 
-            func finishNow() {
-                lock.lock()
-                guard !finished else { lock.unlock(); return }
-                finished = true
-                let ready = completed.values.filter { $0.state == .ready && !excluding.contains($0.link) }
+            @Sendable func finishNow() {
+                rs.lock.lock()
+                guard !rs.finished else { rs.lock.unlock(); return }
+                rs.finished = true
+                let gw = rs.graceWork
+                rs.graceWork = nil
+                let toCancel = rs.tasks
+                rs.tasks.removeAll()
+                let ready = rs.completed.values.filter { $0.state == .ready && !excluding.contains($0.link) }
                 let ordered = LinkDispatchPlanner.sortReadyLinks(ready, preferHttp: true)
-                lock.unlock()
+                rs.lock.unlock()
+                gw?.cancel()
+                toCancel.forEach { $0.cancel() }
                 cont.resume(returning: ordered)
             }
 
-            func record(_ probe: ProbedLink) {
+            @Sendable func record(_ probe: ProbedLink) {
                 self.cacheLock.lock()
                 var map = self.probeCache[profile.id] ?? [:]
                 map[probe.link] = probe
                 self.probeCache[profile.id] = map
                 self.cacheLock.unlock()
 
-                lock.lock()
-                pending.remove(probe.link)
-                completed[probe.link] = probe
+                rs.lock.lock()
+                rs.pending.remove(probe.link)
+                rs.completed[probe.link] = probe
 
-                if finished {
-                    lock.unlock()
+                if rs.finished {
+                    rs.lock.unlock()
                     return
                 }
                 if probe.state == .ready && probe.link == .lan {
-                    // Highest priority ready immediately!
-                    lock.unlock()
+                    rs.lock.unlock()
                     finishNow()
                     return
                 }
-                if probe.state == .ready && probe.link == .remote && !pending.contains(.lan) {
-                    lock.unlock()
+                if probe.state == .ready && probe.link == .remote && !rs.pending.contains(.lan) {
+                    rs.lock.unlock()
                     finishNow()
                     return
                 }
                 if probe.state == .ready && probe.link == .ble {
-                    if !LinkDispatchPlanner.shouldWaitForHttpGrace(winner: probe, pendingLinks: pending) {
-                        lock.unlock()
+                    if !LinkDispatchPlanner.shouldWaitForHttpGrace(winner: probe, pendingLinks: rs.pending) {
+                        rs.lock.unlock()
                         finishNow()
                         return
                     }
-                    if !graceScheduled {
-                        graceScheduled = true
-                        lock.unlock()
-                        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(Int(LinkDispatchPlanner.httpGraceMs))) {
-                            finishNow()
-                        }
+                    if !rs.graceScheduled {
+                        rs.graceScheduled = true
+                        let gw = DispatchWorkItem { finishNow() }
+                        rs.graceWork = gw
+                        rs.lock.unlock()
+                        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(Int(LinkDispatchPlanner.httpGraceMs)), execute: gw)
                         return
                     }
                 }
-                if pending.isEmpty {
-                    lock.unlock()
+                if rs.pending.isEmpty {
+                    rs.lock.unlock()
                     finishNow()
                     return
                 }
-                lock.unlock()
+                rs.lock.unlock()
             }
 
-            if pending.isEmpty {
+            if rs.pending.isEmpty {
                 finishNow()
                 return
             }
-            if pending.contains(.lan) {
-                Task { record(await self.probeLanFast(profile: profile)) }
+            if rs.pending.contains(.lan) {
+                let t = Task { record(await self.probeLanFast(profile: profile)) }
+                rs.lock.lock(); rs.tasks.append(t); rs.lock.unlock()
             }
-            if pending.contains(.remote) {
-                Task { record(await self.probeRemoteFast(profile: profile)) }
+            if rs.pending.contains(.remote) {
+                let t = Task { record(await self.probeRemoteFast(profile: profile)) }
+                rs.lock.lock(); rs.tasks.append(t); rs.lock.unlock()
             }
-            if pending.contains(.ble) {
-                Task { record(await self.probeBlePassive(profile: profile)) }
+            if rs.pending.contains(.ble) {
+                let t = Task { record(await self.probeBlePassive(profile: profile)) }
+                rs.lock.lock(); rs.tasks.append(t); rs.lock.unlock()
             }
         }
     }
@@ -665,7 +716,8 @@ final class TransportRouter: @unchecked Sendable {
             }
         }
         // Always allow Bonjour discovery when path hasn't settled yet or Wi-Fi/Ethernet is active.
-        if !hasReceivedPathUpdate || hasWifiOrEthernet {
+        let pSt = pathSnapshot()
+        if !pSt.received || pSt.wifi {
             if let discovered = await bonjour.discoverIPv4(targetDeviceId: profile.deviceId, timeoutMs: 1600) {
                 let t0 = Self.nowMs()
                 do {

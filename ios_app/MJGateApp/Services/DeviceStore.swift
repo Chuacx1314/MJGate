@@ -164,14 +164,22 @@ final class DeviceStore: @unchecked Sendable {
 
     func setActiveDevice(id: String) {
         lock.lock()
-        defer { lock.unlock() }
-        activeDeviceId = id
         defaults.set(id, forKey: Self.activeIdKey)
+        lock.unlock()
+        if Thread.isMainThread {
+            activeDeviceId = id
+        } else {
+            DispatchQueue.main.async { self.activeDeviceId = id }
+        }
     }
 
     func upsertDevice(_ profile: GateDeviceProfile, setActive: Bool = false) {
         lock.lock()
-        var list = devices
+        guard let existingList = loadDevicesCheckedLocked() else {
+            lock.unlock()
+            return
+        }
+        var list = existingList
         if let idx = list.firstIndex(where: { $0.id == profile.id }) {
             let existing = list[idx]
             if existing.keyB64 == profile.keyB64 {
@@ -204,8 +212,21 @@ final class DeviceStore: @unchecked Sendable {
 
     func deleteDevice(id: String) {
         lock.lock()
-        let list = devices.filter { $0.id != id }
+        guard let existingList = loadDevicesCheckedLocked() else {
+            lock.unlock()
+            return
+        }
+        let removedDevId = existingList.first(where: { $0.id == id })?.deviceId.uppercased()
+        let list = existingList.filter { $0.id != id }
         saveDevicesLocked(list)
+        // Clean up orphaned Admin cam_token when no remaining profile references that deviceId.
+        if let removedDevId,
+           !list.contains(where: { $0.deviceId.uppercased() == removedDevId }),
+           var camMap = loadStringMapCheckedLocked(account: Self.camAdminTokensAccount) {
+            if camMap.removeValue(forKey: removedDevId) != nil {
+                saveStringMapLocked(camMap, account: Self.camAdminTokensAccount)
+            }
+        }
         let nextActive = (activeDeviceId == id) ? list.first?.id : activeDeviceId
         if let nextActive {
             defaults.set(nextActive, forKey: Self.activeIdKey)
@@ -230,7 +251,10 @@ final class DeviceStore: @unchecked Sendable {
     /// guaranteeing `lastSentCounter` is never rolled back.
     func updateDeviceProfile(id: String, transform: (inout GateDeviceProfile) -> Void) {
         lock.lock()
-        var list = loadDevicesLocked()
+        guard var list = loadDevicesCheckedLocked() else {
+            lock.unlock()
+            return
+        }
         guard let idx = list.firstIndex(where: { $0.id == id }) else {
             lock.unlock()
             return
@@ -249,9 +273,9 @@ final class DeviceStore: @unchecked Sendable {
     func allocateNextCounter(profileId: String) -> UInt32 {
         lock.lock()
         defer { lock.unlock() }
-        var list = loadDevicesLocked()
         let nowSec = Int64(Date().timeIntervalSince1970)
-        guard let idx = list.firstIndex(where: { $0.id == profileId }) else {
+        guard var list = loadDevicesCheckedLocked(),
+              let idx = list.firstIndex(where: { $0.id == profileId }) else {
             return GateCrypto.computeNextCounter(lastSentCounter: 0, nowEpochSec: nowSec)
         }
         let next = GateCrypto.computeNextCounter(lastSentCounter: list[idx].lastSentCounter, nowEpochSec: nowSec)
@@ -417,7 +441,7 @@ final class DeviceStore: @unchecked Sendable {
         let val = token.trimmingCharacters(in: .whitespacesAndNewlines)
         lock.lock()
         defer { lock.unlock() }
-        var map = loadStringMapLocked(account: Self.camAdminTokensAccount)
+        guard var map = loadStringMapCheckedLocked(account: Self.camAdminTokensAccount) else { return }
         if val.isEmpty {
             map.removeValue(forKey: key)
         } else {
@@ -445,13 +469,23 @@ final class DeviceStore: @unchecked Sendable {
 
     // MARK: - Keychain Serialization
 
-    private func loadDevicesLocked() -> [GateDeviceProfile] {
-        guard let raw = keychain.getString(account: Self.devicesAccount),
-              let data = raw.data(using: .utf8),
-              let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else {
-            return []
+    /// Returns `nil` ONLY when Keychain read fails with a non-`NotFound` error (so callers never overwrite valid data).
+    private func loadDevicesCheckedLocked() -> [GateDeviceProfile]? {
+        switch keychain.getStringResult(account: Self.devicesAccount) {
+        case .failure:
+            return nil
+        case .success(let raw):
+            guard let raw else { return [] }
+            guard let data = raw.data(using: .utf8),
+                  let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else {
+                return nil
+            }
+            return arr.compactMap { try? GateDeviceProfile.fromJsonObject($0) }
         }
-        return arr.compactMap { try? GateDeviceProfile.fromJsonObject($0) }
+    }
+
+    private func loadDevicesLocked() -> [GateDeviceProfile] {
+        loadDevicesCheckedLocked() ?? devices
     }
 
     private func saveDevicesLocked(_ list: [GateDeviceProfile]) {
@@ -463,13 +497,22 @@ final class DeviceStore: @unchecked Sendable {
         _ = keychain.setString(str, account: Self.devicesAccount)
     }
 
-    private func loadStringMapLocked(account: String) -> [String: String] {
-        guard let raw = keychain.getString(account: account),
-              let data = raw.data(using: .utf8),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: String] else {
-            return [:]
+    private func loadStringMapCheckedLocked(account: String) -> [String: String]? {
+        switch keychain.getStringResult(account: account) {
+        case .failure:
+            return nil
+        case .success(let raw):
+            guard let raw else { return [:] }
+            guard let data = raw.data(using: .utf8),
+                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: String] else {
+                return nil
+            }
+            return obj
         }
-        return obj
+    }
+
+    private func loadStringMapLocked(account: String) -> [String: String] {
+        loadStringMapCheckedLocked(account: account) ?? [:]
     }
 
     private func saveStringMapLocked(_ map: [String: String], account: String) {

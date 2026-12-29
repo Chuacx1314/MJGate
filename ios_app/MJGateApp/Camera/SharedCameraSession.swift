@@ -33,19 +33,20 @@ final class SharedCameraSession {
 
     private var handoffTicket: CameraHandoffTicket?
     private var watchdogTask: Task<Void, Never>?
+    private var sessionGen: UInt64 = 0
 
     init() {
         self.engine = NativeMp4PlayerEngine(
             callbacks: .init(
                 onBuffering: { [weak self] buffering in
                     Task { @MainActor [weak self] in
-                        guard let self else { return }
+                        guard let self, self.isPlaying || buffering else { return }
                         self.isBuffering = buffering
                     }
                 },
                 onFirstFrame: { [weak self] in
                     Task { @MainActor [weak self] in
-                        guard let self else { return }
+                        guard let self, self.isPlaying else { return }
                         self.hasReceivedFirstFrame = true
                         self.isBuffering = false
                         self.errorMessage = nil
@@ -54,8 +55,9 @@ final class SharedCameraSession {
                 },
                 onError: { [weak self] message in
                     Task { @MainActor [weak self] in
-                        guard let self else { return }
+                        guard let self, self.isPlaying || self.isBuffering else { return }
                         let failedDevId = self.activeDeviceId.isEmpty ? self.errorDeviceId : self.activeDeviceId
+                        self.sessionGen &+= 1
                         self.engine.stop()
                         self.isPlaying = false
                         self.isBuffering = false
@@ -89,6 +91,8 @@ final class SharedCameraSession {
         owner: CameraSurfaceOwner = .preview
     ) async {
         stop(clearError: true)
+        sessionGen &+= 1
+        let myGen = sessionGen
         let stream = profile.resolveCameraStream(preferHd: preferHd)
         guard !stream.isEmpty else {
             errorDeviceId = profile.deviceId
@@ -108,19 +112,20 @@ final class SharedCameraSession {
 
         do {
             let ep = try await go2rtc.resolveEndpoint(for: profile)
+            guard self.sessionGen == myGen, !Task.isCancelled else {
+                if self.sessionGen == myGen { stop(clearError: true) }
+                return
+            }
             guard let upstreamUrl = URL(string: Go2RtcUrlBuilder.buildMp4StreamUrl(baseUrl: ep.baseUrl, streamName: stream)) else {
                 throw GateApiError(code: "ERR_CAM_BAD_URL", detail: "视频流地址无效")
-            }
-            guard !Task.isCancelled else {
-                stop(clearError: true)
-                return
             }
             isRemote = ep.isRemote
             isPlaying = true
             engine.start(url: upstreamUrl, headers: ep.headers, muted: muted)
         } catch is CancellationError {
-            stop(clearError: true)
+            if self.sessionGen == myGen { stop(clearError: true) }
         } catch let apiErr as GateApiError {
+            guard self.sessionGen == myGen else { return }
             isBuffering = false
             isPlaying = false
             hasReceivedFirstFrame = false
@@ -129,6 +134,7 @@ final class SharedCameraSession {
             activeDeviceId = ""
             activeStreamName = ""
         } catch {
+            guard self.sessionGen == myGen else { return }
             isBuffering = false
             isPlaying = false
             hasReceivedFirstFrame = false

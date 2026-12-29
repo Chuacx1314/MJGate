@@ -22,24 +22,31 @@ final class BonjourBrowser: @unchecked Sendable {
     func discoverIPv4(targetDeviceId: String?, timeoutMs: Int = 1200) async -> String? {
         let targetUpper = targetDeviceId?.uppercased()
         return await withCheckedContinuation { cont in
-            let stateLock = NSLock()
-            var finished = false
-            var browser: NWBrowser?
-            var resolver: NWConnection?
+            final class State: @unchecked Sendable {
+                let lock = NSLock()
+                var finished = false
+                var browser: NWBrowser?
+                var resolver: NWConnection?
+                var timeoutWork: DispatchWorkItem?
+            }
+            let st = State()
 
-            func finish(_ ip: String?) {
-                stateLock.lock()
-                guard !finished else {
-                    stateLock.unlock()
+            @Sendable func finish(_ ip: String?) {
+                st.lock.lock()
+                guard !st.finished else {
+                    st.lock.unlock()
                     return
                 }
-                finished = true
-                let b = browser
-                let r = resolver
-                browser = nil
-                resolver = nil
-                stateLock.unlock()
+                st.finished = true
+                let b = st.browser
+                let r = st.resolver
+                let t = st.timeoutWork
+                st.browser = nil
+                st.resolver = nil
+                st.timeoutWork = nil
+                st.lock.unlock()
 
+                t?.cancel()
                 r?.cancel()
                 b?.cancel()
                 cont.resume(returning: ip)
@@ -49,32 +56,31 @@ final class BonjourBrowser: @unchecked Sendable {
             params.includePeerToPeer = false
             let descriptor = NWBrowser.Descriptor.bonjourWithTXTRecord(type: "_mjgate._tcp", domain: nil)
             let b = NWBrowser(for: descriptor, using: params)
-            stateLock.lock()
-            browser = b
-            stateLock.unlock()
+            st.lock.lock()
+            st.browser = b
+            st.lock.unlock()
 
             b.browseResultsChangedHandler = { [weak self] results, _ in
                 for result in results {
-                    var matches = true
                     var foundId: String?
                     if case let .bonjour(txt) = result.metadata, let idVal = txt["id"] {
                         foundId = idVal.uppercased()
-                        if let targetUpper, !targetUpper.isEmpty, foundId != targetUpper {
-                            matches = false
-                        }
                     }
-                    guard matches else { continue }
+                    if let targetUpper, !targetUpper.isEmpty {
+                        // Strictly match TXT id when targetDeviceId is specified.
+                        guard foundId == targetUpper else { continue }
+                    }
 
                     // Resolve endpoint via a short-lived TCP connection to obtain IPv4 literal.
                     let conn = NWConnection(to: result.endpoint, using: .tcp)
-                    stateLock.lock()
-                    if resolver != nil || finished {
-                        stateLock.unlock()
+                    st.lock.lock()
+                    if st.resolver != nil || st.finished {
+                        st.lock.unlock()
                         conn.cancel()
                         continue
                     }
-                    resolver = conn
-                    stateLock.unlock()
+                    st.resolver = conn
+                    st.lock.unlock()
 
                     conn.stateUpdateHandler = { state in
                         if case .ready = state,
@@ -90,11 +96,17 @@ final class BonjourBrowser: @unchecked Sendable {
                                 finish(hostStr)
                                 return
                             }
+                            // Ready on IPv6-only endpoint — release resolver so discovery can continue.
+                            st.lock.lock()
+                            st.resolver = nil
+                            st.lock.unlock()
+                            conn.cancel()
+                            return
                         }
                         if case .failed = state {
-                            stateLock.lock()
-                            resolver = nil
-                            stateLock.unlock()
+                            st.lock.lock()
+                            st.resolver = nil
+                            st.lock.unlock()
                             conn.cancel()
                         }
                     }
@@ -108,10 +120,12 @@ final class BonjourBrowser: @unchecked Sendable {
                     finish(nil)
                 }
             }
+            let tw = DispatchWorkItem { finish(nil) }
+            st.lock.lock()
+            st.timeoutWork = tw
+            st.lock.unlock()
             b.start(queue: queue)
-            queue.asyncAfter(deadline: .now() + .milliseconds(timeoutMs)) {
-                finish(nil)
-            }
+            queue.asyncAfter(deadline: .now() + .milliseconds(timeoutMs), execute: tw)
         }
     }
 

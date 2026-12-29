@@ -1,4 +1,5 @@
 import MJGateCore
+import os
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -104,7 +105,11 @@ struct OtaCenterView: View {
                     Task { await startOta() }
                 } label: {
                     HStack(spacing: 6) {
-                        if isWorking { ProgressView().controlSize(.mini) }
+                        if isWorking {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(.gray)
+                        }
                         Text(isWorking ? "正在升级..." : "开始升级")
                     }
                     .frame(maxWidth: .infinity)
@@ -157,7 +162,16 @@ struct OtaCenterView: View {
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
             do {
+                if let fileSize = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                   fileSize > 8 * 1024 * 1024 {
+                    setFeedback("固件文件超过 8MB 限制", error: true)
+                    return
+                }
                 let data = try Data(contentsOf: url)
+                guard data.count <= 8 * 1024 * 1024 else {
+                    setFeedback("固件文件超过 8MB 限制", error: true)
+                    return
+                }
                 selectedFileName = url.lastPathComponent
                 selectedData = data
                 selectedSha256 = GateCrypto.sha256Hex(data)
@@ -194,12 +208,24 @@ struct OtaCenterView: View {
             defer { isWorking = false }
             progressPct = 0
             do {
+                let finishedFlag = OSAllocatedUnfairLock(initialState: false)
                 _ = try await appModel.router.uploadOtaFirmware(
                     profile: dev,
                     firmwareData: data,
-                    onStage: { msg in Task { @MainActor in self.stageText = msg } },
-                    onProgress: { pct in Task { @MainActor in self.progressPct = pct } }
+                    onStage: { msg in
+                        Task { @MainActor in
+                            guard !finishedFlag.withLock({ $0 }) else { return }
+                            self.stageText = msg
+                        }
+                    },
+                    onProgress: { pct in
+                        Task { @MainActor in
+                            guard !finishedFlag.withLock({ $0 }) else { return }
+                            self.progressPct = pct
+                        }
+                    }
                 )
+                finishedFlag.withLock { $0 = true }
                 progressPct = 100
                 stageText = "校验通过，设备将在 1.5 秒后重启"
                 HapticsManager.shared.successDoublePulse()
@@ -213,8 +239,11 @@ struct OtaCenterView: View {
         } else {
             let url = urlInput.trimmingCharacters(in: .whitespacesAndNewlines)
             let sha = shaInput.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard !url.isEmpty, sha.count == 64 else {
-                setFeedback("请填写有效 URL 与 64 位 SHA-256", error: true)
+            let lowerUrl = url.lowercased()
+            let validScheme = lowerUrl.hasPrefix("https://") || lowerUrl.hasPrefix("http://")
+            let validSha = sha.count == 64 && sha.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
+            guard validScheme, validSha else {
+                setFeedback("请填写以 http(s):// 开头的有效 URL 与 64 位十六进制 SHA-256", error: true)
                 return
             }
             isWorking = true

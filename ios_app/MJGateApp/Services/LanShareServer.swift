@@ -13,57 +13,73 @@ final class LanShareServer: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "com.mjgate.lanshare.server")
     private var listener: NWListener?
+    private var activeConnections: [NWConnection] = []
     private var session: ReverseSharePayload?
     private var onTokenReceived: ((String) -> Void)?
 
     func start(onTokenReceived: @escaping (String) -> Void) {
-        stop()
-        self.onTokenReceived = onTokenReceived
         let ips = Self.collectLocalIPv4s()
         guard !ips.isEmpty else {
-            statusText = "未检测到局域网 IPv4 地址（请连接同一 Wi-Fi）"
+            DispatchQueue.main.async {
+                self.statusText = "未检测到局域网 IPv4 地址（请连接同一 Wi-Fi）"
+            }
             return
         }
-        do {
-            let params = NWParameters.tcp
-            params.allowLocalEndpointReuse = true
-            let l = try NWListener(using: params, on: .any)
-            self.listener = l
-            l.stateUpdateHandler = { [weak self] state in
-                guard let self else { return }
-                switch state {
-                case .ready:
-                    if let port = l.port?.rawValue {
-                        let s = ReverseSharePayload.createSession(port: Int(port), candidateIps: ips)
-                        self.session = s
-                        let qr = (try? s.encode()) ?? ""
-                        DispatchQueue.main.async {
-                            self.qrPayloadString = qr
-                            self.isRunning = true
-                            self.statusText = "等待发送端扫码推送（\(ips.first ?? ""):\(port)）"
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.stopOnQueue()
+            self.onTokenReceived = onTokenReceived
+            do {
+                let params = NWParameters.tcp
+                params.allowLocalEndpointReuse = true
+                let l = try NWListener(using: params, on: .any)
+                self.listener = l
+                l.stateUpdateHandler = { [weak self] state in
+                    guard let self else { return }
+                    switch state {
+                    case .ready:
+                        if let port = l.port?.rawValue {
+                            let s = ReverseSharePayload.createSession(port: Int(port), candidateIps: ips)
+                            self.session = s
+                            let qr = (try? s.encode()) ?? ""
+                            DispatchQueue.main.async {
+                                self.qrPayloadString = qr
+                                self.isRunning = true
+                                self.statusText = "等待发送端扫码推送（\(ips.first ?? ""):\(port)）"
+                            }
                         }
+                    case .failed(let err):
+                        DispatchQueue.main.async {
+                            self.isRunning = false
+                            self.statusText = "启动监听失败：\(err.localizedDescription)"
+                        }
+                    default:
+                        break
                     }
-                case .failed(let err):
-                    DispatchQueue.main.async {
-                        self.isRunning = false
-                        self.statusText = "启动监听失败：\(err.localizedDescription)"
-                    }
-                default:
-                    break
+                }
+                l.newConnectionHandler = { [weak self] conn in
+                    self?.handleConnection(conn)
+                }
+                l.start(queue: self.queue)
+            } catch {
+                DispatchQueue.main.async {
+                    self.statusText = "无法打开本地端口：\(error.localizedDescription)"
                 }
             }
-            l.newConnectionHandler = { [weak self] conn in
-                self?.handleConnection(conn)
-            }
-            l.start(queue: queue)
-        } catch {
-            statusText = "无法打开本地端口：\(error.localizedDescription)"
         }
     }
 
     func stop() {
+        queue.async { [weak self] in
+            self?.stopOnQueue()
+        }
+    }
+
+    private func stopOnQueue() {
         listener?.cancel()
         listener = nil
+        activeConnections.forEach { $0.cancel() }
+        activeConnections.removeAll()
         session = nil
         onTokenReceived = nil
         DispatchQueue.main.async {
@@ -73,18 +89,42 @@ final class LanShareServer: @unchecked Sendable {
     }
 
     private func handleConnection(_ conn: NWConnection) {
+        activeConnections.append(conn)
         conn.start(queue: queue)
+        let timeoutWork = DispatchWorkItem { [weak self, weak conn] in
+            conn?.cancel()
+            if let conn {
+                self?.activeConnections.removeAll { $0 === conn }
+            }
+        }
+        queue.asyncAfter(deadline: .now() + .seconds(8), execute: timeoutWork)
+
         var accumulated = Data()
         func readMore() {
             conn.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self] chunk, _, isComplete, error in
-                guard let self else { conn.cancel(); return }
-                if let chunk { accumulated.append(chunk) }
-                if let parsed = Self.tryParseHttpPost(accumulated) {
-                    self.processRequest(path: parsed.path, body: parsed.body, on: conn)
+                guard let self else {
+                    timeoutWork.cancel()
+                    conn.cancel()
                     return
                 }
-                if isComplete || error != nil || accumulated.count > 32_768 {
+                if let chunk { accumulated.append(chunk) }
+                switch Self.tryParseHttpPost(accumulated) {
+                case .parsed(let path, let body):
+                    timeoutWork.cancel()
+                    self.processRequest(path: path, body: body, on: conn)
+                    return
+                case .malformed:
+                    timeoutWork.cancel()
                     conn.cancel()
+                    self.activeConnections.removeAll { $0 === conn }
+                    return
+                case .incomplete:
+                    break
+                }
+                if isComplete || error != nil || accumulated.count > 32_768 {
+                    timeoutWork.cancel()
+                    conn.cancel()
+                    self.activeConnections.removeAll { $0 === conn }
                     return
                 }
                 readMore()
@@ -101,9 +141,16 @@ final class LanShareServer: @unchecked Sendable {
         do {
             let (token, reqNonce) = try ReverseSharePayload.openPushFrame(session: session, frame: body)
             let ack = try ReverseSharePayload.sealAckFrame(session: session, reqNonce: reqNonce)
-            sendHttpResponse(conn, status: "200 OK", contentType: "application/octet-stream", body: ack)
             let cb = onTokenReceived
+            // Consume session immediately so replay/duplicate pushes are rejected.
+            self.session = nil
+            self.onTokenReceived = nil
+            self.listener?.cancel()
+            self.listener = nil
+            sendHttpResponse(conn, status: "200 OK", contentType: "application/octet-stream", body: ack)
             DispatchQueue.main.async {
+                self.isRunning = false
+                self.qrPayloadString = ""
                 self.statusText = "✓ 已收到并校验钥匙"
                 cb?(token)
             }
@@ -116,33 +163,47 @@ final class LanShareServer: @unchecked Sendable {
         let header = "HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
         var packet = Data(header.utf8)
         packet.append(body)
-        conn.send(content: packet, completion: .contentProcessed { _ in
-            conn.cancel()
+        conn.send(content: packet, completion: .contentProcessed { [weak self, weak conn] _ in
+            conn?.cancel()
+            if let conn {
+                self?.queue.async {
+                    self?.activeConnections.removeAll { $0 === conn }
+                }
+            }
         })
     }
 
-    private static func tryParseHttpPost(_ data: Data) -> (path: String, body: Data)? {
+    private enum ParseResult {
+        case incomplete
+        case malformed
+        case parsed(path: String, body: Data)
+    }
+
+    private static func tryParseHttpPost(_ data: Data) -> ParseResult {
         let separator = Data("\r\n\r\n".utf8)
-        guard let range = data.range(of: separator) else { return nil }
+        guard let range = data.range(of: separator) else { return .incomplete }
         let headerData = data.subdata(in: 0..<range.lowerBound)
-        guard let headerStr = String(data: headerData, encoding: .utf8) else { return nil }
+        guard let headerStr = String(data: headerData, encoding: .utf8) else { return .malformed }
         let lines = headerStr.components(separatedBy: "\r\n")
-        guard let requestLine = lines.first else { return nil }
+        guard let requestLine = lines.first else { return .malformed }
         let parts = requestLine.split(separator: " ")
-        guard parts.count >= 2, parts[0] == "POST" else { return nil }
+        guard parts.count >= 2, parts[0] == "POST" else { return .malformed }
         let path = String(parts[1]).components(separatedBy: "?").first ?? String(parts[1])
         var contentLength = 0
         for line in lines.dropFirst() {
             if line.lowercased().hasPrefix("content-length:") {
                 let val = line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)
-                contentLength = Int(val) ?? 0
+                guard let len = Int(val), len >= 0, len <= 32_768 else {
+                    return .malformed
+                }
+                contentLength = len
             }
         }
         let bodyStart = range.upperBound
         let available = data.count - bodyStart
-        guard available >= contentLength else { return nil }
+        guard available >= contentLength else { return .incomplete }
         let body = data.subdata(in: bodyStart..<(bodyStart + contentLength))
-        return (path, body)
+        return .parsed(path: path, body: body)
     }
 
     static func collectLocalIPv4s() -> [String] {

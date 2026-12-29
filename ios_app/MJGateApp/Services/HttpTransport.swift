@@ -1,7 +1,8 @@
 import Foundation
 import MJGateCore
 
-private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+/// Shared no-redirect delegate so HTTP 301..308 responses are never silently followed with custom auth headers.
+final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -9,7 +10,6 @@ private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        // Return nil so 301..308 redirects (e.g. Cloudflare Access login pages) are inspected directly.
         completionHandler(nil)
     }
 }
@@ -53,6 +53,14 @@ final class HttpTransport: @unchecked Sendable {
     private lazy var lanCmdSession = makeSession(timeout: 5.0)
     private lazy var remoteProbeSession = makeSession(timeout: 6.0)
     private lazy var remoteCmdSession = makeSession(timeout: 8.0)
+
+    deinit {
+        softApFastProbeSession.invalidateAndCancel()
+        lanProbeSession.invalidateAndCancel()
+        lanCmdSession.invalidateAndCancel()
+        remoteProbeSession.invalidateAndCancel()
+        remoteCmdSession.invalidateAndCancel()
+    }
 
     private func makeSession(timeout: TimeInterval) -> URLSession {
         let cfg = URLSessionConfiguration.ephemeral
@@ -116,7 +124,7 @@ final class HttpTransport: @unchecked Sendable {
             let errCode = (j?["err"] as? String) ?? "ERR_HTTP_\(http.statusCode)"
             let retryMs = (j?["retry_ms"] as? NSNumber)?.int64Value ?? 0
             let detail = errCode == "ERR_LOCKED_OUT"
-                ? formatLockout(max(retryMs, 10_000))
+                ? formatLockout(retryMs > 0 ? retryMs : 10_000)
                 : ((j?["msg"] as? String) ?? "HTTP \(http.statusCode)")
             throw GateApiError(code: errCode, detail: detail, retryMs: retryMs)
         }
@@ -231,7 +239,7 @@ final class HttpTransport: @unchecked Sendable {
         if [400, 401, 403, 429].contains(http.statusCode) || ctype.localizedCaseInsensitiveContains("json") {
             if let j = try? parseJsonDict(data), let err = j["err"] as? String {
                 let retryMs = (j["retry_ms"] as? NSNumber)?.int64Value ?? 0
-                let detail = err == "ERR_LOCKED_OUT" ? formatLockout(max(retryMs, 10_000)) : ((j["msg"] as? String) ?? "HTTP \(http.statusCode)")
+                let detail = err == "ERR_LOCKED_OUT" ? formatLockout(retryMs > 0 ? retryMs : 10_000) : ((j["msg"] as? String) ?? "HTTP \(http.statusCode)")
                 throw GateApiError(code: err, detail: detail, retryMs: retryMs)
             }
             if http.statusCode == 403 {
@@ -244,6 +252,9 @@ final class HttpTransport: @unchecked Sendable {
         }
         guard (200...299).contains(http.statusCode) else {
             throw GateApiError(code: "ERR_REMOTE_HTTP", detail: "POST \(path) HTTP \(http.statusCode)")
+        }
+        if ctype.localizedCaseInsensitiveContains("text/plain") {
+            throw GateApiError(code: "ERR_REMOTE_HTTP", detail: "HTTP \(http.statusCode) 返回非协议内容")
         }
         guard data.count >= GateCrypto.minFrameLength else {
             throw GateApiError(code: "ERR_REMOTE_HTTP", detail: "设备返回不完整响应 (\(data.count)B)")
@@ -309,6 +320,9 @@ final class HttpTransport: @unchecked Sendable {
         }
         let ctype = http.value(forHTTPHeaderField: "Content-Type") ?? ""
         if ctype.localizedCaseInsensitiveContains("octet-stream") {
+            guard data.count >= GateCrypto.minFrameLength else {
+                throw GateApiError(code: "ERR_OTA_FAILED", detail: "OTA 响应帧不完整 (\(data.count)B)")
+            }
             return data
         }
         let bodyStr = String(data: data, encoding: .utf8) ?? ""
@@ -333,8 +347,12 @@ final class HttpTransport: @unchecked Sendable {
     static func cleanBaseURL(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !trimmed.isEmpty else { return nil }
-        if trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://") {
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("https://") {
             return trimmed
+        }
+        if lower.hasPrefix("http://") {
+            return nil // Refuse cleartext remote transport carrying X-Gate-Key / CF-Access-*
         }
         return "https://\(trimmed)"
     }
@@ -362,11 +380,18 @@ final class HttpTransport: @unchecked Sendable {
     }
 
     private func makeLanURL(host: String, path: String) throws -> URL {
-        let clean = host
+        var clean = host
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "http://", with: "", options: .caseInsensitive)
             .replacingOccurrences(of: "https://", with: "", options: .caseInsensitive)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if let slash = clean.firstIndex(of: "/") {
+            clean = String(clean[..<slash])
+        }
+        clean = clean.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        // Bracket bare IPv6 literals if pasted without brackets.
+        if clean.contains(":") && !clean.hasPrefix("[") && clean.filter({ $0 == ":" }).count >= 2 {
+            clean = "[\(clean)]"
+        }
         guard !clean.isEmpty, let url = URL(string: "http://\(clean)\(path)") else {
             throw GateApiError(code: "ERR_BAD_PARAM", detail: "无效局域网地址: \(host)")
         }

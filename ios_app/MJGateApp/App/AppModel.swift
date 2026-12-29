@@ -100,19 +100,60 @@ final class AppModel {
     }
 
     func drainPendingIntent() {
-        guard let ch = PendingIntentBus.shared.consume() else { return }
         guard !store.appLockEnabled || isUnlocked else { return }
+        guard let ch = PendingIntentBus.shared.consume() else { return }
         Task { await triggerChannel(ch, bypassConfirm: true) }
     }
 
     func drainPendingActivityAction() {
-        guard let action = PendingActivityActionBus.shared.consume() else { return }
-        if action.isDemo {
+        if let peeked = PendingActivityActionBus.shared.peek(), peeked.isDemo {
+            _ = PendingActivityActionBus.shared.consume()
             liveActivity.endAllDemoActivities()
             return
         }
         guard !store.appLockEnabled || isUnlocked else { return }
-        Task { await triggerChannel(action.channel, bypassConfirm: true) }
+        guard let action = PendingActivityActionBus.shared.consume() else { return }
+        let target: GateDeviceProfile?
+        if action.deviceId.isEmpty {
+            target = store.activeDevice
+        } else {
+            target = store.devices.first(where: { $0.deviceId.caseInsensitiveCompare(action.deviceId) == .orderedSame })
+        }
+        guard let target else {
+            showBanner("未找到对应门控设备", tone: .error, restoreAfterSec: 3.0)
+            return
+        }
+        if action.actionKind == "close" {
+            Task { await closeChannel(action.channel, on: target) }
+        } else {
+            store.setActiveDevice(id: target.id)
+            Task { await triggerChannel(action.channel, bypassConfirm: true) }
+        }
+    }
+
+    private func closeChannel(_ ch: Int, on profile: GateDeviceProfile) async {
+        let label = profile.channelLabel(ch)
+        setVisual(.sending, for: ch)
+        showBanner("\(label) · 关闭中...", tone: .sending, restoreAfterSec: nil)
+        do {
+            let res = try await router.executeCommand(profile: profile, cmd: "relay_set", args: ["ch": ch, "on": false])
+            activeLink = res.link
+            if profile.id == store.activeDevice?.id {
+                if ch == 1 { ch1LastLink = res.link } else { ch2LastLink = res.link }
+                setBadge(nil, for: ch)
+                setVisual(.success, for: ch, restoreAfterSec: 1.2)
+            }
+            liveActivity.updateLatchState(profile: profile, channel: ch, isOpen: false, store: store)
+            liveActivity.updateCountdownState(profile: profile, channel: ch, remainingMs: 0, store: store)
+            showBanner("✓ \(label) · 已关闭", tone: .success, link: res.link, restoreAfterSec: 1.5)
+            HapticsManager.shared.successDoublePulse()
+        } catch {
+            if profile.id == store.activeDevice?.id {
+                setVisual(.error, for: ch, restoreAfterSec: 1.2)
+            }
+            showBanner("\(label) · 关闭失败：\(error.localizedDescription)", tone: .error, restoreAfterSec: 3.0)
+            HapticsManager.shared.errorThud()
+        }
     }
 
     func authenticateFaceId(reason: String = "验证身份以解锁 MJGate") async {
@@ -120,11 +161,17 @@ final class AppModel {
         var err: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else {
             isUnlocked = true
+            drainPendingIntent()
+            drainPendingActivityAction()
             return
         }
         do {
             let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
             isUnlocked = ok
+            if ok {
+                drainPendingIntent()
+                drainPendingActivityAction()
+            }
         } catch {
             isUnlocked = false
         }
@@ -201,15 +248,15 @@ final class AppModel {
             activeLink = res.link
             if ch == 1 { ch1LastLink = res.link } else { ch2LastLink = res.link }
             lastStatusError = nil
-            setVisual(.success, for: ch, restoreAfterSec: 1.2)
+            let cooldownMs = profile.channelCooldownMs(ch)
+            let isInchingCooldown = cooldownMs >= 1000 && profile.channelMode(ch) == .inching
+            setVisual(.success, for: ch, restoreAfterSec: isInchingCooldown ? nil : 1.2)
             HapticsManager.shared.successDoublePulse()
             let summary = "✓ \(label) · \(res.link.shortCode) \(res.latencyMs)ms"
             store.lastEventText = "最近：\(label) · \(res.link.shortCode) \(res.latencyMs)ms"
             AppEventLog.shared.record("CMD", "CH\(ch) 成功 link=\(res.link.shortCode) rtt=\(res.latencyMs)ms")
             showBanner(summary, tone: .success, link: res.link, restoreAfterSec: 1.5)
 
-            let cooldownMs = profile.channelCooldownMs(ch)
-            let isInchingCooldown = cooldownMs >= 1000 && profile.channelMode(ch) == .inching
             if let isOn = res.json["on"] as? Bool, profile.channelMode(ch) == .latch {
                 setBadge(isOn ? "当前吸合" : nil, for: ch)
                 liveActivity.updateLatchState(profile: profile, channel: ch, isOpen: isOn, store: store)
@@ -272,24 +319,41 @@ final class AppModel {
     }
 
     func holdStop(_ ch: Int) {
+        let wasHolding = (holdTask != nil)
         holdTask?.cancel()
         holdTask = nil
         setBadge(nil, for: ch)
-        setVisual(.idle, for: ch)
+        if wasHolding {
+            setVisual(.idle, for: ch)
+        }
         guard let profile = store.activeDevice else { return }
         Task {
-            _ = try? await router.executeCommand(profile: profile, cmd: "relay_hold_stop", args: ["ch": ch])
-            showBanner("✓ \(profile.channelLabel(ch)) · 已松开", tone: .success, restoreAfterSec: 1.2)
+            let res = try? await router.executeCommand(profile: profile, cmd: "relay_hold_stop", args: ["ch": ch])
+            if wasHolding, let res {
+                showBanner("✓ \(profile.channelLabel(ch)) · 已松开", tone: .success, link: res.link, restoreAfterSec: 1.2)
+            }
         }
     }
 
     func switchDevice(to profile: GateDeviceProfile) {
         guard store.activeDeviceId != profile.id else { return }
+        holdTask?.cancel()
+        holdTask = nil
+        ch1ResetTask?.cancel()
+        ch2ResetTask?.cancel()
+        cooldownTasks.values.forEach { $0.cancel() }
+        cooldownTasks.removeAll()
+        cameraSession.stop(clearError: true)
         store.setActiveDevice(id: profile.id)
         deviceStatus = nil
         activeLink = .offline
+        ch1Visual = .idle
+        ch2Visual = .idle
+        ch1LastLink = nil
+        ch2LastLink = nil
         ch1Badge = nil
         ch2Badge = nil
+        bannerLink = nil
         HapticsManager.shared.selection()
         Task { await refreshStatus(silent: true) }
     }

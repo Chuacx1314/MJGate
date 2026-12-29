@@ -48,7 +48,7 @@ struct GateMapPickerView: View {
                     Section {
                         Label(feedbackText, systemImage: feedbackIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                             .font(.footnote)
-                            .foregroundStyle(feedbackIsError ? Color.mjCoral : Color.mjSage)
+                            .foregroundStyle(feedbackIsError ? Color.mjCoralText : Color.mjSageText)
                     }
                 }
 
@@ -89,6 +89,7 @@ struct GateMapPickerView: View {
                                 Label("使用当前位置", systemImage: "location.fill")
                             }
                         }
+                        .buttonStyle(.borderless)
                         .disabled(isLocating)
 
                         Spacer()
@@ -98,6 +99,7 @@ struct GateMapPickerView: View {
                                 selectedCoord = nil
                                 feedbackText = nil
                             }
+                            .buttonStyle(.borderless)
                         }
                     }
                 } footer: {

@@ -10,7 +10,7 @@ final class KeychainStore: @unchecked Sendable {
 
     private init() {}
 
-    func getString(account: String) -> String? {
+    func getStringResult(account: String) -> Result<String?, OSStatus> {
         lock.lock()
         defer { lock.unlock() }
         let query: [String: Any] = [
@@ -22,10 +22,20 @@ final class KeychainStore: @unchecked Sendable {
         ]
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else {
-            return nil
+        if status == errSecItemNotFound {
+            return .success(nil)
         }
-        return String(data: data, encoding: .utf8)
+        guard status == errSecSuccess, let data = result as? Data else {
+            return .failure(status)
+        }
+        return .success(String(data: data, encoding: .utf8))
+    }
+
+    func getString(account: String) -> String? {
+        switch getStringResult(account: account) {
+        case .success(let value): return value
+        case .failure: return nil
+        }
     }
 
     @discardableResult
@@ -45,6 +55,9 @@ final class KeychainStore: @unchecked Sendable {
         let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if updateStatus == errSecSuccess {
             return true
+        }
+        guard updateStatus == errSecItemNotFound else {
+            return false
         }
         var addQuery = query
         addQuery[kSecValueData as String] = data

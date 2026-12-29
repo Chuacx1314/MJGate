@@ -249,15 +249,17 @@ struct AddDeviceView: View {
                     }
                     .disabled(isPushingLan)
 
-                    if showBleSender && bleSharePeripheral.isAdvertising {
+                    if showBleSender {
                         VStack(spacing: 10) {
-                            Text(bleSharePeripheral.sessionPin)
-                                .font(.system(size: 36, weight: .bold, design: .monospaced))
-                                .tracking(6)
-                                .foregroundStyle(.primary)
+                            if bleSharePeripheral.isAdvertising {
+                                Text(bleSharePeripheral.sessionPin)
+                                    .font(.system(size: 36, weight: .bold, design: .monospaced))
+                                    .tracking(6)
+                                    .foregroundStyle(.primary)
+                            }
                             Text(bleSharePeripheral.statusText)
                                 .font(.footnote)
-                                .foregroundStyle(bleSharePeripheral.transferredSuccessfully ? Color.mjSage : .secondary)
+                                .foregroundStyle(bleSharePeripheral.transferredSuccessfully ? Color.mjSageText : .secondary)
                             Button("停止蓝牙广播", role: .destructive) {
                                 stopBleSender()
                             }
@@ -365,6 +367,7 @@ struct AddDeviceView: View {
         do {
             let tok = try await bleShareCentral.pullShareToken(pin: bleReceivePin)
             importToken(tok)
+        } catch is CancellationError {
         } catch {
             setStatus(error.localizedDescription, error: true)
         }

@@ -78,7 +78,9 @@ struct AppUpdateView: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    if let url = URL(string: info.downloadUrl) {
+                    if let url = URL(string: info.downloadUrl),
+                       let scheme = url.scheme?.lowercased(),
+                       scheme == "https" || scheme == "http" {
                         PrimaryGlassButton {
                             openURL(url)
                         } label: {

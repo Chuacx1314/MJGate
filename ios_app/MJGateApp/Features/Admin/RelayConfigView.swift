@@ -301,6 +301,19 @@ struct RelayConfigView: View {
                 let res1 = try await appModel.router.executeCommand(profile: cur1, cmd: "relay_config_set", args: args1, allowSoftAp: false)
                 lastLink = res1.link.shortCode
                 lastMs = res1.latencyMs
+                // Persist CH1 immediately so a failure on CH2/linkage never desyncs UI from hardware.
+                if var lc = loadedConfig, !lc.channels.isEmpty {
+                    lc.channels[0] = channels[0]
+                    loadedConfig = lc
+                }
+                let savedCh1 = channels[0]
+                appModel.store.updateDeviceProfile(id: dev.id) { p in
+                    p.ch1Label = savedCh1.label
+                    p.ch1Mode = savedCh1.mode
+                    p.ch1InchingMs = savedCh1.inchingMs
+                    p.ch1CooldownMs = savedCh1.cooldownMs
+                    p.ch1CountdownSec = savedCh1.countdownSec
+                }
             }
             if diff.ch2Changed || diff.linkageChanged {
                 let args2 = GateCommandCodec.buildRelayChannelArgs(channels[1], includeLinkage: diff.linkageChanged, linkage: linkage)

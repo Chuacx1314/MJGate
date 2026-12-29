@@ -88,6 +88,7 @@ public enum LinkDispatchPlanner {
              "ERR_NONCE_INVALID",
              "ERR_BAD_PARAM",
              "ERR_PAIR_CLOSED",
+             "ERR_SLOT_FULL",
              "ERR_OTA_FAILED",
              "ERR_REMOTE_ACCESS",
              "ERR_REMOTE_FORBIDDEN",
@@ -101,7 +102,26 @@ public enum LinkDispatchPlanner {
 
     public static func isMutatingCommand(_ cmd: String) -> Bool {
         switch cmd {
-        case "relay_trigger", "relay_set", "relay_countdown", "factory_reset", "reboot":
+        case "relay_trigger",
+             "relay_set",
+             "relay_countdown",
+             "relay_hold_start",
+             "relay_hold_stop",
+             "relay_config_set",
+             "net_set",
+             "mqtt_set",
+             "periph_set",
+             "key_add",
+             "key_del",
+             "key_rename",
+             "key_reset_counts",
+             "setup_pin",
+             "ota_url",
+             "ota_confirm",
+             "ota_upload",
+             "led_demo",
+             "factory_reset",
+             "reboot":
             return true
         default:
             return false
@@ -139,7 +159,7 @@ public enum ShortcutAuth {
         let chRaw = items.first(where: { $0.name == "ch" })?.value ?? ""
         guard let ch = Int(chRaw), (1...2).contains(ch) else { return nil }
         let dev = items.first(where: { $0.name == "dev" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let token = items.first(where: { $0.name == "t" || $0.name == "token" })?.value ?? ""
+        let token = items.first(where: { ($0.name == "t" || $0.name == "token") && !($0.value ?? "").isEmpty })?.value ?? ""
         return TriggerRequest(channel: ch, deviceHint: dev?.isEmpty == true ? nil : dev, token: token)
     }
 }

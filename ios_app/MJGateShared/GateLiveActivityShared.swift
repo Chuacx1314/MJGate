@@ -65,8 +65,19 @@ public struct GateActivityAttributes: ActivityAttributes, Sendable {
 /// Main-process action bridge for Live Activity buttons (zero App Group needed!).
 public final class PendingActivityActionBus: @unchecked Sendable {
     public struct Action: Sendable {
+        public let deviceId: String
         public let channel: Int
+        public let actionKind: String // "close" or "trigger"
         public let isDemo: Bool
+        public let enqueuedAt: Date
+
+        public init(deviceId: String, channel: Int, actionKind: String, isDemo: Bool, enqueuedAt: Date = Date()) {
+            self.deviceId = deviceId
+            self.channel = channel
+            self.actionKind = actionKind
+            self.isDemo = isDemo
+            self.enqueuedAt = enqueuedAt
+        }
     }
 
     public static let shared = PendingActivityActionBus()
@@ -77,18 +88,31 @@ public final class PendingActivityActionBus: @unchecked Sendable {
 
     private init() {}
 
-    public func enqueue(channel: Int, isDemo: Bool) {
+    public func enqueue(deviceId: String, channel: Int, actionKind: String, isDemo: Bool) {
+        let clampedCh = (1...2).contains(channel) ? channel : 1
         lock.lock()
-        pending = Action(channel: channel, isDemo: isDemo)
+        pending = Action(deviceId: deviceId, channel: clampedCh, actionKind: actionKind, isDemo: isDemo)
         lock.unlock()
         NotificationCenter.default.post(name: Self.actionNotification, object: nil)
+    }
+
+    public func peek() -> Action? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let item = pending else { return nil }
+        if Date().timeIntervalSince(item.enqueuedAt) > 15 {
+            pending = nil
+            return nil
+        }
+        return item
     }
 
     public func consume() -> Action? {
         lock.lock()
         defer { lock.unlock() }
-        let item = pending
+        guard let item = pending else { return nil }
         pending = nil
+        if Date().timeIntervalSince(item.enqueuedAt) > 15 { return nil }
         return item
     }
 }
@@ -99,24 +123,39 @@ public struct GateLiveActivityActionIntent: LiveActivityIntent {
     public static var description = IntentDescription("打开 MJGate 并执行实时活动中的快捷操作。")
     public static var openAppWhenRun: Bool = true
 
+    @Parameter(title: "设备 ID")
+    public var deviceId: String
+
     @Parameter(title: "通道")
     public var channel: Int
+
+    @Parameter(title: "操作类型")
+    public var actionKind: String
 
     @Parameter(title: "演示模式")
     public var isDemo: Bool
 
     public init() {
+        self.deviceId = ""
         self.channel = 1
+        self.actionKind = "trigger"
         self.isDemo = false
     }
 
-    public init(channel: Int, isDemo: Bool) {
-        self.channel = channel
+    public init(deviceId: String = "", channel: Int, actionKind: String = "trigger", isDemo: Bool) {
+        self.deviceId = deviceId
+        self.channel = (1...2).contains(channel) ? channel : 1
+        self.actionKind = actionKind
         self.isDemo = isDemo
     }
 
     public func perform() async throws -> some IntentResult {
-        PendingActivityActionBus.shared.enqueue(channel: channel, isDemo: isDemo)
+        PendingActivityActionBus.shared.enqueue(
+            deviceId: deviceId,
+            channel: channel,
+            actionKind: actionKind,
+            isDemo: isDemo
+        )
         return .result()
     }
 }

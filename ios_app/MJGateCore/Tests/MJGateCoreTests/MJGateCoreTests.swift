@@ -920,4 +920,92 @@ final class MJGateCoreTests: XCTestCase {
         XCTAssertEqual(GateFeedbackPalette.success(for: .ap).bgHex, 0x5EC4C4)
         XCTAssertEqual(GateFeedbackPalette.success(for: .ble).bgHex, 0x7FB2D4)
     }
+
+    // MARK: - v1.4.1 Full-Audit Regression Guards
+
+    func testV141AuditRegressionGuards() throws {
+        // 1. Default camHeaderName is X-Cam-Token and legacy X-Gate-Key NEVER overwrites WAF header on remote HTTPS.
+        let keyB64 = Base64Codec.encode(Data(repeating: 9, count: 16))
+        let fresh = GateDeviceProfile(id: "D_0", deviceId: "844693E6F7E0", slotId: 0, role: .admin, keyB64: keyB64)
+        XCTAssertEqual(fresh.camHeaderName, "X-Cam-Token")
+
+        var legacy = fresh
+        legacy.remoteUrl = "https://gate.example.com"
+        legacy.remoteHeaderName = "X-Gate-Key"
+        legacy.remoteHeaderValue = "waf-secret"
+        legacy.camReuseGateAuth = false
+        legacy.camHeaderName = "X-Gate-Key" // simulated pre-v1.4.1 default
+        legacy.camHeaderValue = "cam-secret"
+        let hdrs = Go2RtcUrlBuilder.buildHeaders(profile: legacy, isRemote: true)
+        XCTAssertEqual(hdrs["X-Gate-Key"], "waf-secret")
+        XCTAssertEqual(hdrs["X-Cam-Token"], "cam-secret")
+
+        // 2. Counter overflow & negative JSON counter cannot crash.
+        XCTAssertEqual(GateCrypto.computeNextCounter(lastSentCounter: UInt64.max, nowEpochSec: 1_700_000_000), 0xFFFFFFFF)
+        var obj = fresh.toJsonObject()
+        obj["lastSentCounter"] = -5
+        let safeProf = try GateDeviceProfile.fromJsonObject(obj)
+        XCTAssertEqual(safeProf.lastSentCounter, 0)
+
+        // 3. Base64Codec rejects corrupted characters strictly.
+        XCTAssertThrowsError(try Base64Codec.decode("AAAA!@@@"))
+
+        // 4. BackupCrypto validates iterations bounds & rejects boolean version.
+        XCTAssertThrowsError(try BackupCrypto.encryptBackup(plaintextJson: "{}", password: "password123", iterations: 10))
+        XCTAssertThrowsError(try BackupCrypto.decryptBackup(envelopeJson: #"{"magic":"MJGATE_BACKUP","v":true,"kdf":"PBKDF2-HMAC-SHA256","iter":120000,"salt":"AAAAAAAAAAAAAAAAAAAAAA==","iv":"AAAAAAAAAAAAAAAA","ct":"AAAAAAAAAAAAAAAAAAAAAA=="}"#, password: "pw"))
+
+        // 5. LinkDispatchPlanner treats admin/hold write commands as mutating.
+        for cmd in ["key_add", "key_del", "relay_hold_start", "relay_config_set", "net_set", "ota_url", "led_demo"] {
+            XCTAssertTrue(LinkDispatchPlanner.isMutatingCommand(cmd), "Expected mutating: \(cmd)")
+        }
+
+        // 6. CameraErrorFormatter.sanitize strips X-Cam-Token, X-MJGate-Auth, query tokens & MJG1:.
+        let leaked = "err X-Cam-Token: cam_999 X-MJGate-Auth=auth_888 mjgate://trigger?ch=1&t=short_777 MJG1:abc_DEF-123"
+        let clean = CameraErrorFormatter.sanitize(leaked)
+        XCTAssertFalse(clean.contains("cam_999"))
+        XCTAssertFalse(clean.contains("auth_888"))
+        XCTAssertFalse(clean.contains("short_777"))
+        XCTAssertFalse(clean.contains("abc_DEF-123"))
+
+        // 7. FloatingDockMath sanitizes NaN & clamps collapsed tab on narrow canvas.
+        let nanPlace = DockPlacement(xFraction: .nan, yFraction: .nan)
+        XCTAssertEqual(nanPlace.xFraction, 1.0)
+        XCTAssertEqual(nanPlace.yFraction, 0.56)
+        let tabNarrow = FloatingDockMath.collapsedTabCenter(
+            dockedRight: true, yFraction: 0.5,
+            canvasWidth: 80, canvasHeight: 400,
+            safeInsets: DockSafeInsets(leading: 50, trailing: 50, top: 0, bottom: 0)
+        )
+        XCTAssertGreaterThanOrEqual(tabNarrow.x, 0)
+        XCTAssertLessThanOrEqual(tabNarrow.x, 80)
+
+        // 8. AppUpdateParser ignores prereleases & matches ios-v case-insensitively.
+        let relJson = #"""
+        [
+          {"tag_name":"ios-v2.0.0-beta.1","draft":false,"prerelease":true,"assets":[{"name":"b.ipa","browser_download_url":"https://example.com/b.ipa"}]},
+          {"tag_name":"IOS-v1.5.0","draft":false,"prerelease":false,"assets":[{"name":"s.ipa","browser_download_url":"https://example.com/s.ipa","digest":"SHA256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}
+        ]
+        """#
+        let rel = try AppUpdateParser.parseReleasesArray(sourceUrl: "https://api.github.com/repos/a/b/releases", body: relJson)
+        XCTAssertEqual(rel.versionName, "1.5.0")
+        XCTAssertEqual(rel.sha256, String(repeating: "a", count: 64))
+
+        // 9. FragmentedMp4Demuxer rejects absurd trun sampleCount without OOM.
+        func box(_ type: String, _ payload: Data) -> Data {
+            var d = Data()
+            var sz = UInt32(payload.count + 8).bigEndian
+            withUnsafeBytes(of: &sz) { d.append(contentsOf: $0) }
+            d.append(contentsOf: Array(type.utf8))
+            d.append(payload)
+            return d
+        }
+        let maliciousTrun = box("trun", Data([0, 0, 0x02, 0, 0x7F, 0xFF, 0xFF, 0xFF])) // sample_size_present, count=2^31-1
+        let tfhd = box("tfhd", Data([0, 0, 0, 0, 0, 0, 0, 1]))
+        let maliciousMoof = box("moof", box("traf", tfhd + maliciousTrun))
+        XCTAssertThrowsError(try FragmentedMp4Demuxer().append(maliciousMoof))
+
+        // 10. CamProxyTokenParser.replacePortWith1986 doesn't corrupt :19840 or empty host.
+        XCTAssertEqual(CamProxyTokenParser.replacePortWith1986("http://192.168.0.250:1984"), "http://192.168.0.250:1986")
+        XCTAssertEqual(CamProxyTokenParser.replacePortWith1986("http://:1984"), "http://:1984")
+    }
 }

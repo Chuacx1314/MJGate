@@ -211,7 +211,7 @@ struct KeyManagementView: View {
                 return !dev.camLanUrl.isEmpty && !appModel.store.localCamAdminToken(for: dev.deviceId).isEmpty
             }()
             Text(hasLink
-                 ? "吊销后持有该槽位钥匙的手机将立即失效，并同步删除 :1986 代理中关联该槽位的 viewer 监控令牌（Slot 0 / admin 不受影响）。"
+                 ? "吊销后持有该槽位钥匙的手机将立即失效；如为普通用户，还将同步删除 :1986 代理中关联该槽位的 viewer 监控令牌（Slot 0 / admin 不受影响）。"
                  : "吊销后持有该槽位钥匙的手机将立即无法开门。")
         }
         .confirmationDialog("清零全部槽位使用次数？", isPresented: $showResetAllConfirm, titleVisibility: .visible) {
@@ -254,24 +254,32 @@ struct KeyManagementView: View {
             let issued = try GateCommandCodec.parseIssuedKey(res.json)
             let latestProfile = appModel.store.device(matching: dev.id) ?? dev
             let updateOpt = appModel.store.updateUrl.isEmpty ? nil : appModel.store.updateUrl
+            let adminCamTok = appModel.store.localCamAdminToken(for: latestProfile.deviceId)
+            // Never leak the Admin's own camHeaderValue into a newly issued slot's initial QR!
+            var shareProfile = latestProfile
+            if issued.role == .user || !adminCamTok.isEmpty {
+                shareProfile.camHeaderValue = ""
+                if !latestProfile.camReuseGateAuth {
+                    shareProfile.camHeaderName = CamProxyDefaults.headerName
+                }
+            }
             let shareTok = try ShareToken.fromDeviceProfile(
-                latestProfile,
+                shareProfile,
                 slotId: issued.slotId,
                 role: issued.role,
                 keyName: issued.name,
                 keyB64: issued.keyB64,
                 updateUrl: updateOpt
             ).encode()
-            let adminCamTok = appModel.store.localCamAdminToken(for: latestProfile.deviceId)
             if latestProfile.hasCameraConfig && !latestProfile.camLanUrl.isEmpty {
                 issuedCamContext = CamViewerMintContext(
                     deviceId: latestProfile.deviceId,
                     slotId: issued.slotId,
                     keyName: issued.name,
-                    camLanUrl: latestProfile.camLanUrl,
+                    camLanUrl: CamProxyTokenParser.replacePortWith1986(latestProfile.camLanUrl),
                     adminToken: adminCamTok,
                     rebuildTokenWithViewer: { viewerTok in
-                        var p = latestProfile
+                        var p = shareProfile
                         p.camReuseGateAuth = false
                         p.camHeaderName = CamProxyDefaults.headerName
                         p.camHeaderValue = viewerTok
@@ -334,7 +342,8 @@ struct KeyManagementView: View {
             HapticsManager.shared.successDoublePulse()
 
             // Best-effort LAN-only cascade delete of linked viewer cam_tokens (never touches Slot 0 / admin).
-            let lanUrl = dev.camLanUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawLan = dev.camLanUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lanUrl = rawLan.isEmpty ? "" : CamProxyTokenParser.replacePortWith1986(rawLan)
             let adminToken = appModel.store.localCamAdminToken(for: dev.deviceId)
             if !lanUrl.isEmpty && !adminToken.isEmpty && (1...15).contains(slot.slotId) {
                 do {

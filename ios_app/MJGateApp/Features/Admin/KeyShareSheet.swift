@@ -22,6 +22,7 @@ struct KeyShareSheet: View {
     var camViewerContext: CamViewerMintContext?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var activeTokenString: String = ""
     @State private var blePeripheral = BleSharePeripheral()
     @State private var showBleSender = false
@@ -56,12 +57,16 @@ struct KeyShareSheet: View {
                     if let warningNote, !warningNote.isEmpty {
                         Label(warningNote, systemImage: "exclamationmark.triangle.fill")
                             .font(.caption)
-                            .foregroundStyle(Color.mjAmber)
+                            .foregroundStyle(Color.mjAmberText)
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(12)
                             .adaptiveGlassCard(cornerRadius: 14, tint: .mjAmber)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(Color.mjAmber.opacity(colorScheme == .dark ? 0.35 : 0.45), lineWidth: 0.75)
+                            }
                     }
 
                     if let ctx = camViewerContext {
@@ -73,7 +78,7 @@ struct KeyShareSheet: View {
                                 systemImage: viewerTokenBound ? "checkmark.shield.fill" : "video.badge.plus"
                             )
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(viewerTokenBound ? Color.mjSage : .primary)
+                            .foregroundStyle(viewerTokenBound ? Color.mjSageText : .primary)
                             .fixedSize(horizontal: false, vertical: true)
 
                             HStack(spacing: 10) {
@@ -107,7 +112,7 @@ struct KeyShareSheet: View {
                     if let statusText {
                         Label(statusText, systemImage: statusIsError ? "xmark.circle.fill" : "checkmark.circle.fill")
                             .font(.caption.weight(.medium))
-                            .foregroundStyle(statusIsError ? Color.mjCoral : Color.mjSage)
+                            .foregroundStyle(statusIsError ? Color.mjCoralText : Color.mjSageText)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity)
@@ -115,10 +120,10 @@ struct KeyShareSheet: View {
 
                     VStack(spacing: 12) {
                         PrimaryGlassButton {
-                            UIPasteboard.general.string = currentToken
+                            SensitivePasteboard.copy(currentToken, expirationSeconds: 120)
                             copied = true
                             HapticsManager.shared.successDoublePulse()
-                            setStatus("已复制 MJG1: 口令到剪贴板", error: false)
+                            setStatus("已复制 MJG1: 口令到本机剪贴板（2 分钟后过期）", error: false)
                         } label: {
                             Label(copied ? "已复制 MJG1: 口令" : "复制 MJG1: 口令", systemImage: copied ? "checkmark" : "doc.on.doc")
                                 .frame(maxWidth: .infinity)
@@ -145,18 +150,20 @@ struct KeyShareSheet: View {
                         .disabled(isPushingLan)
                         .frame(maxWidth: .infinity)
 
-                        if showBleSender && blePeripheral.isAdvertising {
+                        if showBleSender {
                             VStack(spacing: 8) {
-                                Text("蓝牙 6 位配对码（请保持屏幕常亮）")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text(blePeripheral.sessionPin)
-                                    .font(.system(size: 34, weight: .bold, design: .monospaced))
-                                    .tracking(6)
-                                    .foregroundStyle(.primary)
+                                if blePeripheral.isAdvertising {
+                                    Text("蓝牙 6 位配对码（请保持屏幕常亮）")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Text(blePeripheral.sessionPin)
+                                        .font(.system(size: 34, weight: .bold, design: .monospaced))
+                                        .tracking(6)
+                                        .foregroundStyle(.primary)
+                                }
                                 Text(blePeripheral.statusText)
                                     .font(.caption)
-                                    .foregroundStyle(blePeripheral.transferredSuccessfully ? Color.mjSage : .secondary)
+                                    .foregroundStyle(blePeripheral.transferredSuccessfully ? Color.mjSageText : .secondary)
                                     .multilineTextAlignment(.center)
                                     .fixedSize(horizontal: false, vertical: true)
                                 Button("停止蓝牙广播", role: .destructive) {
@@ -232,7 +239,7 @@ struct KeyShareSheet: View {
                 role: "viewer",
                 slotHint: ctx.slotId
             )
-            applyViewerToken(issued.token)
+            applyViewerToken(issued.token, minted: true)
             AppEventLog.shared.record("CAM", "随 Slot \(ctx.slotId) 签发 viewer token id=\(issued.id)")
         } catch {
             HapticsManager.shared.errorThud()
@@ -240,7 +247,7 @@ struct KeyShareSheet: View {
         }
     }
 
-    private func applyViewerToken(_ raw: String) {
+    private func applyViewerToken(_ raw: String, minted: Bool = false) {
         let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, let ctx = camViewerContext else { return }
         do {
@@ -248,7 +255,7 @@ struct KeyShareSheet: View {
             viewerTokenBound = true
             copied = false
             HapticsManager.shared.successDoublePulse()
-            setStatus("✓ 已签发并写入独立 viewer 监控令牌（二维码已更新）", error: false)
+            setStatus(minted ? "✓ 已签发并写入独立 viewer 监控令牌（二维码已更新）" : "✓ 已写入独立 viewer 监控令牌（二维码已更新）", error: false)
         } catch {
             HapticsManager.shared.errorThud()
             setStatus("重建口令失败：\(error.localizedDescription)", error: true)

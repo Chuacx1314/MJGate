@@ -181,7 +181,7 @@ struct CameraFullscreenView: View {
 
     private var triggerToastColor: Color {
         switch appModel.bannerTone {
-        case .success: return .mjSage
+        case .success: return Color.mjLinkColor(for: appModel.bannerLink ?? appModel.activeLink)
         case .error: return .mjCoral
         default: return .white
         }

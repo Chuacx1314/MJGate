@@ -27,7 +27,7 @@ public enum BackupCrypto {
         iterations: Int,
         dkLen: Int = keyLength
     ) throws -> Data {
-        guard iterations >= 1 else {
+        guard (1...Int(UInt32.max)).contains(iterations) else {
             throw MJGateCoreError.outOfRange("PBKDF2 迭代次数无效")
         }
         guard dkLen >= 1 else {
@@ -41,6 +41,9 @@ public enum BackupCrypto {
 
         #if canImport(CommonCrypto)
         var derived = [UInt8](repeating: 0, count: dkLen)
+        defer {
+            for i in derived.indices { derived[i] = 0 }
+        }
         let status = pwBytes.withUnsafeBufferPointer { pwBuf in
             saltBytes.withUnsafeBufferPointer { saltBuf in
                 let rawPwBase = UnsafeRawPointer(pwBuf.baseAddress)?.assumingMemoryBound(to: Int8.self)
@@ -97,6 +100,9 @@ public enum BackupCrypto {
         guard password.count >= minPasswordLength else {
             throw MJGateCoreError.invalidFormat("备份密码至少 \(minPasswordLength) 位")
         }
+        guard (1_000...1_000_000).contains(iterations) else {
+            throw MJGateCoreError.outOfRange("备份迭代次数必须在 1000~1000000 之间")
+        }
         let salt = GateCrypto.randomBytes(count: saltLength)
         let iv = GateCrypto.randomBytes(count: ivLength)
         var keyData = try pbkdf2HmacSha256(password: password, salt: salt, iterations: iterations, dkLen: keyLength)
@@ -135,9 +141,11 @@ public enum BackupCrypto {
             throw MJGateCoreError.invalidFormat("备份文件格式无效（非有效 .mjgbak 文件）")
         }
         let m = obj["magic"] as? String ?? ""
-        let v = (obj["v"] as? NSNumber)?.intValue ?? 0
+        let vNum = obj["v"] as? NSNumber
+        let v = (vNum != nil && CFGetTypeID(vNum!) != CFBooleanGetTypeID()) ? vNum!.intValue : 0
         let kdf = obj["kdf"] as? String ?? ""
-        let iter = (obj["iter"] as? NSNumber)?.intValue ?? 0
+        let iterNum = obj["iter"] as? NSNumber
+        let iter = (iterNum != nil && CFGetTypeID(iterNum!) != CFBooleanGetTypeID()) ? iterNum!.intValue : 0
 
         guard m == magic, v == version, kdf == kdfName else {
             throw MJGateCoreError.invalidFormat("不支持的备份文件格式或版本")

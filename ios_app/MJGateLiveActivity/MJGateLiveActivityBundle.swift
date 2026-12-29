@@ -53,6 +53,7 @@ struct GateLiveActivityWidget: Widget {
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(spacing: 8) {
                         if let endDate = context.state.endDate,
+                           endDate > context.state.startDate,
                            context.state.kind == .countdown || context.state.kind == .cooldown {
                             ProgressView(timerInterval: context.state.startDate...endDate, countsDown: true) {
                                 EmptyView()
@@ -71,7 +72,9 @@ struct GateLiveActivityWidget: Widget {
                             Spacer()
                             if context.state.showQuickAction {
                                 Button(intent: GateLiveActivityActionIntent(
+                                    deviceId: context.attributes.deviceId,
                                     channel: context.attributes.channel,
+                                    actionKind: (context.state.kind == .latchOpen || context.state.kind == .countdown) ? "close" : "trigger",
                                     isDemo: context.attributes.isDemo
                                 )) {
                                     Text(context.state.quickActionTitle)
@@ -145,6 +148,7 @@ private struct LockScreenBannerView: View {
             }
 
             if let endDate = context.state.endDate,
+               endDate > context.state.startDate,
                context.state.kind == .countdown || context.state.kind == .cooldown {
                 ProgressView(timerInterval: context.state.startDate...endDate, countsDown: true) {
                     EmptyView()
@@ -159,7 +163,9 @@ private struct LockScreenBannerView: View {
                 HStack {
                     Spacer()
                     Button(intent: GateLiveActivityActionIntent(
+                        deviceId: context.attributes.deviceId,
                         channel: context.attributes.channel,
+                        actionKind: (context.state.kind == .latchOpen || context.state.kind == .countdown) ? "close" : "trigger",
                         isDemo: context.attributes.isDemo
                     )) {
                         Text(context.state.quickActionTitle)

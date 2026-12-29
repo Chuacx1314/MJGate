@@ -37,10 +37,15 @@ final class AppEventLog: @unchecked Sendable {
         return Array(entries.reversed())
     }
 
-    func formattedText() -> String {
+    private static let timeFormatter: DateFormatter = {
         let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
         df.dateFormat = "HH:mm:ss.SSS"
-        return snapshot().map { "[\(df.string(from: $0.timestamp))] [\($0.tag)] \($0.message)" }.joined(separator: "\n")
+        return df
+    }()
+
+    func formattedText() -> String {
+        snapshot().map { "[\(Self.timeFormatter.string(from: $0.timestamp))] [\($0.tag)] \($0.message)" }.joined(separator: "\n")
     }
 
     func clear() {

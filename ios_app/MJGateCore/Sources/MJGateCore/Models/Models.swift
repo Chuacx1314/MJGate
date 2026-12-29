@@ -239,8 +239,10 @@ public struct HomeWifiEntry: Equatable, Hashable, Codable, Sendable {
 
     public static func normalizeSsid(_ raw: String?) -> String {
         var clean = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if clean.hasPrefix("\"") { clean.removeFirst() }
-        if clean.hasSuffix("\"") { clean.removeLast() }
+        if clean.count >= 2 && clean.hasPrefix("\"") && clean.hasSuffix("\"") {
+            clean.removeFirst()
+            clean.removeLast()
+        }
         clean = clean.trimmingCharacters(in: .whitespacesAndNewlines)
         return clean.caseInsensitiveCompare("<unknown ssid>") == .orderedSame ? "" : clean
     }
@@ -394,7 +396,7 @@ public struct GateDeviceProfile: Equatable, Identifiable, Codable, Sendable {
         camRemoteUrl: String = "",
         camStreamSd: String = "",
         camStreamHd: String = "",
-        camHeaderName: String = GateDeviceProfile.defaultRemoteHeader,
+        camHeaderName: String = CamProxyDefaults.headerName,
         camHeaderValue: String = "",
         camReuseGateAuth: Bool = true,
         camBasicUser: String = "",
@@ -443,7 +445,7 @@ public struct GateDeviceProfile: Equatable, Identifiable, Codable, Sendable {
         self.camStreamSd = camStreamSd
         self.camStreamHd = camStreamHd
         let ch = camHeaderName.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.camHeaderName = ch.isEmpty ? Self.defaultRemoteHeader : ch
+        self.camHeaderName = ch.isEmpty ? CamProxyDefaults.headerName : ch
         self.camHeaderValue = camHeaderValue
         self.camReuseGateAuth = camReuseGateAuth
         self.camBasicUser = camBasicUser
@@ -540,7 +542,7 @@ public struct GateDeviceProfile: Equatable, Identifiable, Codable, Sendable {
             "camRemoteUrl": camRemoteUrl,
             "camStreamSd": camStreamSd,
             "camStreamHd": camStreamHd,
-            "camHeaderName": camHeaderName.isEmpty ? Self.defaultRemoteHeader : camHeaderName,
+            "camHeaderName": camHeaderName.isEmpty ? CamProxyDefaults.headerName : camHeaderName,
             "camHeaderValue": camHeaderValue,
             "camReuseGateAuth": camReuseGateAuth,
             "camBasicUser": camBasicUser,
@@ -561,8 +563,11 @@ public struct GateDeviceProfile: Equatable, Identifiable, Codable, Sendable {
         guard let id = j["id"] as? String, !id.isEmpty,
               let deviceId = j["deviceId"] as? String, !deviceId.isEmpty,
               let keyB64 = j["keyB64"] as? String, !keyB64.isEmpty,
-              let slotNum = j["slotId"] as? NSNumber else {
-            throw MJGateCoreError.invalidFormat("设备配置缺少必要字段")
+              let slotNum = j["slotId"] as? NSNumber,
+              CFGetTypeID(slotNum) != CFBooleanGetTypeID(),
+              (0...15).contains(slotNum.intValue),
+              (try? Base64Codec.decode(keyB64))?.count == GateCrypto.keyLength else {
+            throw MJGateCoreError.invalidFormat("设备配置缺少必要字段或密钥无效")
         }
         let rawLat = (j["gateLat"] as? NSNumber)?.doubleValue
         let rawLng = (j["gateLng"] as? NSNumber)?.doubleValue
@@ -582,6 +587,22 @@ public struct GateDeviceProfile: Equatable, Identifiable, Codable, Sendable {
 
         let displayNameRaw = (j["displayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let keyLabelRaw = (j["keyLabel"] as? String) ?? "MJGate"
+        let safeCounter: UInt64 = {
+            guard let num = j["lastSentCounter"] as? NSNumber,
+                  CFGetTypeID(num) != CFBooleanGetTypeID() else { return 0 }
+            let d = num.doubleValue
+            guard d.isFinite, d >= 0 else { return 0 }
+            if d >= Double(UInt32.max) { return UInt64(UInt32.max) }
+            return UInt64(d)
+        }()
+        let reuseGate = (j["camReuseGateAuth"] as? Bool) ?? true
+        let rawCamHeader = (j["camHeaderName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedCamHeader: String
+        if rawCamHeader.isEmpty || (!reuseGate && rawCamHeader.caseInsensitiveCompare(defaultRemoteHeader) == .orderedSame) {
+            resolvedCamHeader = CamProxyDefaults.headerName
+        } else {
+            resolvedCamHeader = rawCamHeader
+        }
         return GateDeviceProfile(
             id: id,
             displayName: displayNameRaw.isEmpty ? "MJGate" : displayNameRaw,
@@ -589,7 +610,7 @@ public struct GateDeviceProfile: Equatable, Identifiable, Codable, Sendable {
             slotId: slotNum.intValue,
             role: KeyRole.parse(j["role"] as? String),
             keyB64: keyB64,
-            lastSentCounter: (j["lastSentCounter"] as? NSNumber)?.uint64Value ?? 0,
+            lastSentCounter: safeCounter,
             staticIp: j["staticIp"] as? String ?? "",
             mdnsHost: j["mdnsHost"] as? String ?? "mjgate.local",
             apSsid: j["apSsid"] as? String ?? "",
@@ -622,9 +643,9 @@ public struct GateDeviceProfile: Equatable, Identifiable, Codable, Sendable {
             camRemoteUrl: j["camRemoteUrl"] as? String ?? "",
             camStreamSd: j["camStreamSd"] as? String ?? "",
             camStreamHd: j["camStreamHd"] as? String ?? "",
-            camHeaderName: j["camHeaderName"] as? String ?? defaultRemoteHeader,
+            camHeaderName: resolvedCamHeader,
             camHeaderValue: j["camHeaderValue"] as? String ?? "",
-            camReuseGateAuth: (j["camReuseGateAuth"] as? Bool) ?? true,
+            camReuseGateAuth: reuseGate,
             camBasicUser: j["camBasicUser"] as? String ?? "",
             camBasicPass: j["camBasicPass"] as? String ?? "",
             homeWifis: parsedHws
@@ -790,7 +811,7 @@ public enum RelayConfigValidator {
         guard (1...2).contains(channel.ch) else { return "通道编号必须为 1 或 2" }
         guard (100...60_000).contains(channel.inchingMs) else { return "点动时长范围 100~60000 ms" }
         guard (0...10_000).contains(channel.cooldownMs) else { return "防连击冷却范围 0~10000 ms" }
-        guard channel.maxOnSec >= 0 else { return "最长通电保护不能为负数" }
+        guard (0...Int(Int32.max)).contains(channel.maxOnSec) else { return "最长通电保护范围 0~\(Int32.max) 秒" }
         guard (50...5_000).contains(channel.interlockDeadMs) else { return "互锁死区延时范围 50~5000 ms" }
         guard (1...86_400).contains(channel.countdownSec) else { return "倒计时范围 1~86400 秒" }
         return nil

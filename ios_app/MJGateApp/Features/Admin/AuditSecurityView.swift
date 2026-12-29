@@ -110,6 +110,7 @@ struct AuditSecurityView: View {
                                 HapticsManager.shared.selection()
                                 activeFilter = f
                             }
+                            .buttonStyle(.plain)
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)

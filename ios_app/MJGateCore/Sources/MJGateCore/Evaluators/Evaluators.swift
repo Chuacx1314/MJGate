@@ -223,16 +223,13 @@ public enum NetworkDirtyChecker {
 
     private static func computeNetChanged(_ loaded: NetConfigModel, _ cur: NetworkFormState) -> Bool {
         func t(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
-        let mdns = t(cur.mdns).isEmpty ? "mjgate.local" : t(cur.mdns)
-        let loadedMdns = t(loaded.mdnsHost).isEmpty ? "mjgate.local" : t(loaded.mdnsHost)
         return cur.wifiEnabled != loaded.wifiEnabled ||
             t(cur.wifiSsid) != t(loaded.staSsid) ||
             !cur.wifiPass.isEmpty ||
             cur.dhcp != (!loaded.useStaticIp) ||
             t(cur.ip) != t(loaded.staticIp) ||
             t(cur.gw) != t(loaded.staticGw) ||
-            t(cur.mask) != t(loaded.staticMask) ||
-            mdns != loadedMdns ||
+            (t(cur.mask).isEmpty ? "255.255.255.0" : t(cur.mask)) != (t(loaded.staticMask).isEmpty ? "255.255.255.0" : t(loaded.staticMask)) ||
             t(cur.apSsid) != t(loaded.apSsid) ||
             !cur.apPass.isEmpty ||
             cur.apAlwaysOn != loaded.apAlwaysOn ||
@@ -319,11 +316,12 @@ public enum OtaPollEvaluator {
     public static func evaluate(_ status: OtaStatusModel) -> OtaPollDecision {
         let stateUp = status.state.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let pct = min(max(status.progress, 0), 100)
-        if !status.err.isEmpty || stateUp.contains("FAIL") || stateUp.contains("ERROR") || stateUp.contains("ERR") {
+        if !status.err.isEmpty || stateUp.contains("FAIL") || stateUp.contains("ERROR") || stateUp.hasPrefix("ERR") {
             let msg = status.err.isEmpty ? (status.state.isEmpty ? "升级失败" : status.state) : status.err
             return OtaPollDecision(action: .failed, displayStage: "升级失败：\(msg)", progress: pct)
         }
-        if stateUp == "DONE" || stateUp == "SUCCESS" || stateUp == "REBOOTING" || stateUp == "OK" || pct >= 100 {
+        let inIntermediateStage = stateUp.contains("DOWNLOAD") || stateUp.contains("FETCH") || stateUp.contains("VERIFY")
+        if stateUp == "DONE" || stateUp == "SUCCESS" || stateUp == "REBOOTING" || stateUp == "OK" || (pct >= 100 && !inIntermediateStage) {
             return OtaPollDecision(action: .successRebooting, displayStage: "下载校验完成，设备重启中...", progress: 100)
         }
         let stage: String
@@ -402,7 +400,8 @@ public enum AppUpdateParser {
         }
         var best: AppReleaseInfo?
         for item in arr {
-            guard (item["draft"] as? Bool) != true else { continue }
+            guard (item["draft"] as? Bool) != true,
+                  (item["prerelease"] as? Bool) != true else { continue }
             guard let tag = (item["tag_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   tag.lowercased().hasPrefix("ios-v") else {
                 continue
@@ -454,7 +453,7 @@ public enum AppUpdateParser {
 
         if let tagRaw = j["tag_name"] as? String, let assets = j["assets"] as? [[String: Any]] {
             var ver = tagRaw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if ver.hasPrefix("ios-v") { ver = String(ver.dropFirst(5)) }
+            if ver.lowercased().hasPrefix("ios-v") { ver = String(ver.dropFirst(5)) }
             else if ver.hasPrefix("v") || ver.hasPrefix("V") { ver = String(ver.dropFirst()) }
             guard !ver.isEmpty else {
                 throw MJGateCoreError.invalidFormat("GitHub Release 缺少版本号 tag_name")
@@ -468,12 +467,13 @@ public enum AppUpdateParser {
             }
             guard let asset = chosen,
                   let dlUrl = (asset["browser_download_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  dlUrl.hasPrefix("https://") || dlUrl.hasPrefix("http://") else {
+                  dlUrl.lowercased().hasPrefix("https://") || dlUrl.lowercased().hasPrefix("http://") else {
                 throw MJGateCoreError.invalidFormat("最新 Release 中未找到 .ipa 安装包")
             }
             let releaseBody = (j["body"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let digestRaw = (asset["digest"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let fromDigest = extractHex64(digestRaw.replacingOccurrences(of: "sha256:", with: ""))
+            let digestStripped = digestRaw.lowercased().hasPrefix("sha256:") ? String(digestRaw.dropFirst(7)) : digestRaw
+            let fromDigest = extractHex64(digestStripped)
             let fromBody = extractShaFromText(releaseBody)
             return AppReleaseInfo(
                 versionCode: nil,
@@ -507,7 +507,8 @@ public enum AppUpdateParser {
             resolved = chosenRaw
         }
         let rawSha = (j["sha256"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let sha = extractHex64(rawSha.replacingOccurrences(of: "sha256:", with: ""))
+        let shaStripped = rawSha.lowercased().hasPrefix("sha256:") ? String(rawSha.dropFirst(7)) : rawSha
+        let sha = extractHex64(shaStripped)
         return AppReleaseInfo(
             versionCode: vCode,
             versionName: vName.isEmpty ? "v\(vCode ?? 0)" : vName,
@@ -522,7 +523,7 @@ public enum AppUpdateParser {
     public static func compareSemVer(_ a: String, _ b: String) -> Int {
         func parts(_ s: String) -> [Int] {
             var clean = s.trimmingCharacters(in: .whitespacesAndNewlines)
-            if clean.hasPrefix("ios-v") { clean = String(clean.dropFirst(5)) }
+            if clean.lowercased().hasPrefix("ios-v") { clean = String(clean.dropFirst(5)) }
             else if clean.hasPrefix("v") || clean.hasPrefix("V") { clean = String(clean.dropFirst()) }
             clean = clean.components(separatedBy: "-").first ?? clean
             clean = clean.components(separatedBy: "+").first ?? clean
@@ -742,10 +743,17 @@ public struct BackupPayload: Equatable, Sendable {
     public static func decodePlaintextJson(_ raw: String) throws -> BackupPayload {
         guard let data = raw.data(using: .utf8),
               let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let arr = j["devices"] as? [[String: Any]] else {
+              let rawArr = j["devices"] as? [Any] else {
             throw MJGateCoreError.invalidFormat("备份内容缺少设备列表")
         }
-        let devices = try arr.map { try GateDeviceProfile.fromJsonObject($0) }
+        if let vNum = j["v"] as? NSNumber, CFGetTypeID(vNum) != CFBooleanGetTypeID(), vNum.intValue > Self.payloadVersion {
+            throw MJGateCoreError.invalidFormat("备份版本较新 (v\(vNum.intValue))，请先升级 MJGate")
+        }
+        var devices: [GateDeviceProfile] = []
+        for elem in rawArr {
+            guard let item = elem as? [String: Any] else { continue }
+            devices.append(try GateDeviceProfile.fromJsonObject(item))
+        }
         guard !devices.isEmpty else {
             throw MJGateCoreError.invalidFormat("备份文件中没有可恢复的门控设备")
         }
@@ -753,7 +761,10 @@ public struct BackupPayload: Equatable, Sendable {
         let exported = (j["exportedAtMs"] as? NSNumber)?.int64Value ?? 0
 
         let parsedSecrets: BackupLocalSecrets?
-        if let s = j["localSecrets"] as? [String: Any] {
+        if let rawSecrets = j["localSecrets"], !(rawSecrets is NSNull) {
+            guard let s = rawSecrets as? [String: Any] else {
+                throw MJGateCoreError.invalidFormat("备份文件 localSecrets 格式无效")
+            }
             var camMap: [String: String] = [:]
             if let m = s["camAdminTokens"] as? [String: Any] {
                 for (rawKey, rawVal) in m {

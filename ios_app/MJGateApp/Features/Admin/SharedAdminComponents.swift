@@ -54,7 +54,7 @@ struct SyncStatusBanner: View {
                     .frame(width: 7, height: 7)
                 Text("显示本地缓存 · \(reason)")
                     .font(.caption)
-                    .foregroundStyle(Color.mjAmber)
+                    .foregroundStyle(Color.mjAmberText)
                     .lineLimit(2)
             }
             Spacer(minLength: 4)
@@ -66,10 +66,15 @@ struct SyncStatusBanner: View {
         .padding(.vertical, 2)
     }
 
-    private static func timeString(_ date: Date) -> String {
+    private static let timeFormatter: DateFormatter = {
         let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
         df.dateFormat = "HH:mm:ss"
-        return df.string(from: date)
+        return df
+    }()
+
+    private static func timeString(_ date: Date) -> String {
+        timeFormatter.string(from: date)
     }
 }
 
@@ -102,8 +107,8 @@ struct SaveActionButton: View {
 
     private var textColor: Color {
         switch state {
-        case .saved: return .mjSage
-        case .retry: return .mjAmber
+        case .saved: return .mjSageText
+        case .retry: return .mjAmberText
         case .saving: return .secondary
         case .idle: return .primary
         }

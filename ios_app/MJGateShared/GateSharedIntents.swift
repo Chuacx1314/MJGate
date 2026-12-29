@@ -9,23 +9,36 @@ public final class PendingIntentBus: @unchecked Sendable {
     public static let triggerNotification = Notification.Name("com.mjgate.intent.trigger")
 
     private let lock = NSLock()
-    private var pendingChannel: Int?
+    private var pending: (channel: Int, enqueuedAt: Date)?
 
     private init() {}
 
     public func enqueue(channel: Int) {
+        guard (1...2).contains(channel) else { return }
         lock.lock()
-        pendingChannel = channel
+        pending = (channel, Date())
         lock.unlock()
         NotificationCenter.default.post(name: Self.triggerNotification, object: nil)
+    }
+
+    public func peek() -> Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let item = pending else { return nil }
+        if Date().timeIntervalSince(item.enqueuedAt) > 15 {
+            pending = nil
+            return nil
+        }
+        return item.channel
     }
 
     public func consume() -> Int? {
         lock.lock()
         defer { lock.unlock() }
-        let ch = pendingChannel
-        pendingChannel = nil
-        return ch
+        guard let item = pending else { return nil }
+        pending = nil
+        if Date().timeIntervalSince(item.enqueuedAt) > 15 { return nil }
+        return item.channel
     }
 }
 

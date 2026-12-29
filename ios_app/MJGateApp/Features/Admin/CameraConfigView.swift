@@ -37,7 +37,7 @@ struct CameraConfigView: View {
                 Section {
                     Label(feedbackText, systemImage: feedbackIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                         .font(.footnote)
-                        .foregroundStyle(feedbackIsError ? Color.mjCoral : Color.mjSage)
+                        .foregroundStyle(feedbackIsError ? Color.mjCoralText : Color.mjSageText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -172,9 +172,9 @@ struct CameraConfigView: View {
         }
         .sheet(isPresented: $showTokenManager) {
             if let dev = appModel.store.activeDevice {
-                let effectiveLan = lanUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? CamProxyTokenParser.replacePortWith1986(dev.camLanUrl)
-                    : Go2RtcUrlBuilder.cleanBaseUrl(lanUrl, defaultScheme: "http")
+                let effectiveLan = CamProxyTokenParser.replacePortWith1986(
+                    lanUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? dev.camLanUrl : lanUrl
+                )
                 let effectiveAdmin = adminTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? appModel.store.localCamAdminToken(for: dev.deviceId)
                     : adminTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -339,7 +339,7 @@ private struct CamProxyTokenManagerSheet: View {
                     Section {
                         Label(feedback, systemImage: feedbackIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                             .font(.footnote)
-                            .foregroundStyle(feedbackIsError ? Color.mjCoral : Color.mjSage)
+                            .foregroundStyle(feedbackIsError ? Color.mjCoralText : Color.mjSageText)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -438,8 +438,8 @@ private struct CamProxyTokenManagerSheet: View {
             )) {
                 if let tok = issuedOnce {
                     Button("复制令牌") {
-                        UIPasteboard.general.string = tok.token
-                        feedback = "✓ 已复制 viewer 令牌"
+                        SensitivePasteboard.copy(tok.token, expirationSeconds: 120)
+                        feedback = "✓ 已复制 viewer 令牌（2 分钟后过期）"
                         feedbackIsError = false
                         issuedOnce = nil
                     }

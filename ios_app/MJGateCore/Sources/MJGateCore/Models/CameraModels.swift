@@ -5,19 +5,21 @@ import Foundation
 
 public enum ZoomMath {
     public static func clampScale(_ scale: Double, minScale: Double = 1.0, maxScale: Double = 4.0) -> Double {
-        min(max(scale, minScale), maxScale)
+        guard scale.isFinite else { return minScale }
+        return min(max(scale, minScale), maxScale)
     }
 
     public static func clampTranslation(offset: Double, contentSize: Double, viewSize: Double) -> Double {
-        guard contentSize > viewSize else { return 0.0 }
+        guard offset.isFinite, contentSize.isFinite, viewSize.isFinite, contentSize > viewSize else { return 0.0 }
         let maxOffset = (contentSize - viewSize) / 2.0
         return min(max(offset, -maxOffset), maxOffset)
     }
 
     public static func computeFitDimensions(videoW: Double, videoH: Double, viewW: Double, viewH: Double) -> (width: Double, height: Double) {
-        guard viewW > 0, viewH > 0 else { return (0, 0) }
-        let vw = (videoW > 0 && videoH > 0) ? videoW : 16.0
-        let vh = (videoW > 0 && videoH > 0) ? videoH : 9.0
+        guard viewW.isFinite, viewH.isFinite, viewW > 0, viewH > 0 else { return (0, 0) }
+        let validVideo = videoW.isFinite && videoH.isFinite && videoW > 0 && videoH > 0
+        let vw = validVideo ? videoW : 16.0
+        let vh = validVideo ? videoH : 9.0
         let videoAspect = vw / vh
         let viewAspect = viewW / viewH
         if videoAspect > viewAspect {
@@ -104,13 +106,22 @@ public enum Go2RtcUrlBuilder {
             let camVal = profile.camHeaderValue.trimmingCharacters(in: .whitespacesAndNewlines)
             let effectiveCamVal = camVal.isEmpty ? fallbackCamToken.trimmingCharacters(in: .whitespacesAndNewlines) : camVal
             if !effectiveCamVal.isEmpty {
-                let camName = profile.camHeaderName.trimmingCharacters(in: .whitespacesAndNewlines)
-                putHeaderIgnoreCase(camName.isEmpty ? CamProxyDefaults.headerName : camName, effectiveCamVal)
+                let rawCamName = profile.camHeaderName.trimmingCharacters(in: .whitespacesAndNewlines)
+                // Legacy profiles defaulted camHeaderName to "X-Gate-Key"; migrate safely so it never
+                // overwrites Cloudflare WAF's X-Gate-Key header on remote HTTPS.
+                let resolvedCamName: String
+                if rawCamName.isEmpty || rawCamName.caseInsensitiveCompare(GateDeviceProfile.defaultRemoteHeader) == .orderedSame {
+                    resolvedCamName = CamProxyDefaults.headerName
+                } else {
+                    resolvedCamName = rawCamName
+                }
+                putHeaderIgnoreCase(resolvedCamName, effectiveCamVal)
             }
         }
 
         let user = profile.camBasicUser.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !user.isEmpty {
+        if !user.isEmpty,
+           !out.keys.contains(where: { $0.caseInsensitiveCompare("Authorization") == .orderedSame }) {
             let cred = Data("\(user):\(profile.camBasicPass)".utf8)
             putHeaderIgnoreCase("Authorization", "Basic \(Base64Codec.encode(cred))")
         }
@@ -120,7 +131,7 @@ public enum Go2RtcUrlBuilder {
     private static func encodeQuery(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         var allowed = CharacterSet.urlQueryAllowed
-        allowed.remove(charactersIn: "&+=?#/")
+        allowed.remove(charactersIn: "&+=?#/%")
         return trimmed.addingPercentEncoding(withAllowedCharacters: allowed) ?? trimmed
     }
 }
@@ -184,8 +195,9 @@ public enum CamProxyTokenParser {
     public static func replacePortWith1986(_ rawUrl: String) -> String {
         let cleaned = Go2RtcUrlBuilder.cleanBaseUrl(rawUrl, defaultScheme: "http")
         guard !cleaned.isEmpty else { return "http://192.168.0.250:\(CamProxyDefaults.proxyPort)" }
-        guard var comps = URLComponents(string: cleaned), comps.host != nil else {
-            return cleaned.replacingOccurrences(of: ":1984", with: ":\(CamProxyDefaults.proxyPort)")
+        guard var comps = URLComponents(string: cleaned),
+              let host = comps.host, !host.isEmpty else {
+            return cleaned
         }
         if comps.scheme == nil || comps.scheme!.isEmpty { comps.scheme = "http" }
         comps.port = CamProxyDefaults.proxyPort
@@ -282,8 +294,8 @@ public struct DockPlacement: Equatable, Sendable {
         self.isExpanded = isExpanded
         self.dockedRight = dockedRight
         self.isSnappedToEdge = isSnappedToEdge
-        self.xFraction = min(max(xFraction, 0), 1)
-        self.yFraction = min(max(yFraction, 0), 1)
+        self.xFraction = xFraction.isFinite ? min(max(xFraction, 0), 1) : 1.0
+        self.yFraction = yFraction.isFinite ? min(max(yFraction, 0), 1) : 0.56
     }
 }
 
@@ -402,8 +414,8 @@ public enum FloatingDockMath {
             topClearance: topClearance,
             bottomClearance: bottomClearance
         )
-        let x = dockedRight ? (canvasWidth - safeInsets.trailing - tabWidth / 2.0) : (safeInsets.leading + tabWidth / 2.0)
-        let yf = min(max(yFraction, 0), 1)
+        let x = dockedRight ? b.maxX : b.minX
+        let yf = yFraction.isFinite ? min(max(yFraction, 0), 1) : 0.56
         let y = b.minY + yf * (b.maxY - b.minY)
         return (x, y)
     }

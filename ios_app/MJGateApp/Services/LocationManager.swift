@@ -8,6 +8,7 @@ final class LocationManager: NSObject, @unchecked Sendable {
     private let lock = NSLock()
     private var fixWaiter: CheckedContinuation<CLLocation?, Never>?
     private var timeoutWork: DispatchWorkItem?
+    private var authWaiters: [CheckedContinuation<CLAuthorizationStatus, Never>] = []
 
     override init() {
         super.init()
@@ -74,11 +75,26 @@ final class LocationManager: NSObject, @unchecked Sendable {
     }
 
     func captureCurrentLocation(timeoutSec: TimeInterval = 8.0) async -> (lat: Double, lng: Double, accuracyM: Int)? {
-        requestPermissionIfNeeded()
-        if !hasLocationPermission {
-            // Give the permission prompt a short window if just triggered.
-            try? await Task.sleep(for: .milliseconds(800))
-            guard hasLocationPermission else { return nil }
+        if authorizationStatus == .notDetermined {
+            let status = await withCheckedContinuation { cont in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else {
+                        cont.resume(returning: .denied)
+                        return
+                    }
+                    if self.manager.authorizationStatus != .notDetermined {
+                        cont.resume(returning: self.manager.authorizationStatus)
+                        return
+                    }
+                    self.lock.lock()
+                    self.authWaiters.append(cont)
+                    self.lock.unlock()
+                    self.manager.requestWhenInUseAuthorization()
+                }
+            }
+            guard status == .authorizedWhenInUse || status == .authorizedAlways else { return nil }
+        } else if !hasLocationPermission {
+            return nil
         }
         let loc: CLLocation? = await withCheckedContinuation { cont in
             DispatchQueue.main.async { [weak self] in
@@ -98,7 +114,7 @@ final class LocationManager: NSObject, @unchecked Sendable {
                 self.lock.lock()
                 self.fixWaiter = cont
                 let work = DispatchWorkItem { [weak self] in
-                    self?.completeWaiter(with: self?.manager.location)
+                    self?.completeWaiter(with: nil)
                 }
                 self.timeoutWork = work
                 self.lock.unlock()
@@ -107,6 +123,9 @@ final class LocationManager: NSObject, @unchecked Sendable {
                 self.manager.requestLocation()
                 DispatchQueue.main.asyncAfter(deadline: .now() + timeoutSec, execute: work)
             }
+        }
+        DispatchQueue.main.async { [weak self] in
+            self?.manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
         }
         guard let loc else { return nil }
         let acc = max(1, Int(GeoMath.normalizeAccuracyM(hasAccuracy: loc.horizontalAccuracy > 0, rawAccuracy: loc.horizontalAccuracy)))
@@ -131,7 +150,17 @@ extension LocationManager: CLLocationManagerDelegate {
         }
     }
 
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let st = manager.authorizationStatus
+        guard st != .notDetermined else { return }
+        lock.lock()
+        let waiters = authWaiters
+        authWaiters.removeAll()
+        lock.unlock()
+        waiters.forEach { $0.resume(returning: st) }
+    }
+
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        completeWaiter(with: manager.location)
+        completeWaiter(with: nil)
     }
 }

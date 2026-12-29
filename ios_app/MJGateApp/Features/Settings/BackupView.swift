@@ -131,7 +131,9 @@ struct BackupView: View {
                     setFeedback("✓ 已覆盖还原 \(payload.devices.count) 台设备", error: false)
                 }
             }
-            Button("取消", role: .cancel) {}
+            Button("取消", role: .cancel) {
+                pendingRestorePayload = nil
+            }
         } message: {
             Text(restorePreviewMessage)
         }
@@ -186,6 +188,11 @@ struct BackupView: View {
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
             do {
+                if let fileSize = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                   fileSize > BackupCrypto.maxFileBytes {
+                    setFeedback("备份文件超过 2MB 限制", error: true)
+                    return
+                }
                 let data = try Data(contentsOf: url)
                 guard data.count <= BackupCrypto.maxFileBytes else {
                     setFeedback("备份文件超过 2MB 限制", error: true)
