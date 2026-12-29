@@ -82,13 +82,14 @@ final class BonjourBrowser: @unchecked Sendable {
                     st.resolver = conn
                     st.lock.unlock()
 
-                    conn.stateUpdateHandler = { state in
+                    let matchedId = foundId ?? targetUpper
+                    conn.stateUpdateHandler = { [weak self] state in
                         if case .ready = state,
                            let remote = conn.currentPath?.remoteEndpoint,
                            case let .hostPort(host, _) = remote {
                             let hostStr = Self.extractIPv4(from: host)
                             if let hostStr {
-                                if let id = foundId ?? targetUpper, !id.isEmpty {
+                                if let id = matchedId, !id.isEmpty {
                                     self?.lock.lock()
                                     self?.cachedIps[id] = hostStr
                                     self?.lock.unlock()

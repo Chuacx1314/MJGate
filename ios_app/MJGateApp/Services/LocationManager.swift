@@ -76,7 +76,7 @@ final class LocationManager: NSObject, @unchecked Sendable {
 
     func captureCurrentLocation(timeoutSec: TimeInterval = 8.0) async -> (lat: Double, lng: Double, accuracyM: Int)? {
         if authorizationStatus == .notDetermined {
-            let status = await withCheckedContinuation { cont in
+            let status: CLAuthorizationStatus = await withCheckedContinuation { cont in
                 DispatchQueue.main.async { [weak self] in
                     guard let self else {
                         cont.resume(returning: .denied)

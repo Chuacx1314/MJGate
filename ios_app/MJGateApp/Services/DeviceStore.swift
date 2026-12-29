@@ -472,10 +472,11 @@ final class DeviceStore: @unchecked Sendable {
     /// Returns `nil` ONLY when Keychain read fails with a non-`NotFound` error (so callers never overwrite valid data).
     private func loadDevicesCheckedLocked() -> [GateDeviceProfile]? {
         switch keychain.getStringResult(account: Self.devicesAccount) {
-        case .failure:
+        case .failed:
             return nil
-        case .success(let raw):
-            guard let raw else { return [] }
+        case .notFound:
+            return []
+        case .found(let raw):
             guard let data = raw.data(using: .utf8),
                   let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else {
                 return nil
@@ -499,10 +500,11 @@ final class DeviceStore: @unchecked Sendable {
 
     private func loadStringMapCheckedLocked(account: String) -> [String: String]? {
         switch keychain.getStringResult(account: account) {
-        case .failure:
+        case .failed:
             return nil
-        case .success(let raw):
-            guard let raw else { return [:] }
+        case .notFound:
+            return [:]
+        case .found(let raw):
             guard let data = raw.data(using: .utf8),
                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: String] else {
                 return nil
